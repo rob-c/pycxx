@@ -1,0 +1,404 @@
+"""Functions, methods and lambdas as ``def``s; overload sets as one name that dispatches.
+
+A parameter taken by non-const reference to a number is a cell: the caller
+hands one over, and the function reads and writes ``.value``. A parameter
+whose address the function takes is put in a cell on entry. A global the
+function assigns is declared ``global``, and a lambda capturing by
+reference and assigning is given ``nonlocal``. Overloads are written as
+``f__1``, ``f__2``... and ``f`` becomes an :class:`Overloaded` over them,
+choosing by argument count and then by the Python types of the arguments.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable as Callable
+from typing import Any as Any
+
+from .base import Out as Out
+from .base import P as P
+from .ctype import CType as CType
+from .dialect import active as active
+from .emit_expr import is_container as is_container
+from .emit_vars import Context as Context
+from .emit_vars import VariableEmitter as VariableEmitter
+from .emit_vars import _mentions as _mentions
+from .emit_vars import _spelling as _spelling
+from .emit_vars import addressable as addressable
+from .labels import lower as lower
+from .nodes import Capture as Capture
+from .nodes import Expr as Expr
+from .nodes import Function as Function
+from .nodes import InitList as InitList
+from .nodes import Lambda as Lambda
+from .nodes import Literal as Literal
+from .nodes import Name as Name
+from .nodes import Param as Param
+from .nodes import Unary as Unary
+from .nodes import VarDecl as VarDecl
+from .nrvo import candidate as candidate
+from .program import by_reference as by_reference
+
+__all__ = ["FunctionEmitter", "kind_of"]
+
+#: The Python the overload dispatcher checks an argument of each kind of parameter against.
+KINDS = {"integral": "INTEGRAL", "floating": "REAL", "string": "str", "object": "AN_OBJECT"}
+
+
+def kind_of(ctype: CType) -> str:
+    """What Python type an argument for a ``ctype`` parameter must be, to pick an overload.
+
+    An integral *reference* is integral still - ``f(const int&)`` beside ``f(const double&)``
+    is picked by the number the argument is, where a candidate that takes any Python value
+    would take the call from both."""
+    if ctype.integral:
+        return KINDS["integral"]
+    if ctype.floating:
+        return KINDS["floating"]
+    if ctype.is_string:
+        return KINDS["string"]
+    if _object(ctype):
+        return KINDS["object"]
+    return "None"
+
+
+def _arity(func: Function, method: bool) -> tuple[int, int]:
+    """How many arguments a candidate takes with and without its defaults, counting ``self``
+    for a method - and a variadic one takes any number beyond its own."""
+    own = 1 if method else 0
+    fewest = own + sum(1 for param in func.params if param.default is None)
+    most = 255 if func.variadic else own + len(func.params)
+    return fewest, most
+
+
+def _matched(func: Function, method: bool) -> tuple[list[str], list[str]]:
+    """What Python type each parameter takes, and the C++ type each object one is declared
+    with - ``None`` for both where anything goes, and ``self`` for a method's first."""
+    kinds = [kind_of(param.ctype) for param in func.params]
+    declared = [_declared(param.ctype) for param in func.params]
+    return (["None", *kinds], ["None", *declared]) if method else (kinds, declared)
+
+
+def _listed(names: list[str]) -> str:
+    """A tuple of names as Python writes one: a single element keeps its trailing comma."""
+    return f"({', '.join(names)}{',' if len(names) == 1 else ''})"
+
+
+def _declared(ctype: CType) -> str:
+    """The C++ type an object parameter is declared with, as the dispatcher compares it.
+
+    A parameter of any other kind is ``None``: a number's and a string's Python kind
+    already tells them apart, and a type this emitter could not name would be a name
+    the generated module might not have.
+    """
+    return repr(_spelling(ctype)) if _object(ctype) and ctype.name else "None"
+
+
+def _object(ctype: CType) -> bool:
+    """Is a ``ctype`` parameter an object - held, referred or pointed to - which no number and
+    no string is, short of a string class a C string converts to?"""
+    if ctype.name in active().string_classes or ctype.dims:
+        return False
+    return ctype.is_object_pointer or (ctype.is_class and not ctype.pointer)
+
+
+class FunctionEmitter(VariableEmitter):
+    """The emitter's layer for functions."""
+
+    def parameters(self, params: list[Param], method: bool) -> list[str]:
+        """The Python parameter list, declaring each parameter in the scope just opened.
+
+        A default C++ works out at each call - a call, an increment, a variable, an object
+        - is ``UNGIVEN`` in the list and given its value as the body starts
+        (:meth:`given_defaults`): Python works a default out once, as the function is
+        defined, and would share one object among the calls."""
+        items = ["self"] if method else []
+        cells = self.cell_names()
+        self.deferred: list[tuple[str, str, Param]] = []
+        for index, param in enumerate(params):
+            name = param.name or f"arg{index}"
+            default = self._default(name, param) if param.default is not None else None
+            cell = by_reference(param.ctype) or (name in cells and addressable(param.ctype))
+            symbol = self.declare(name, "param", param.ctype.value(), cell=cell)
+            if default is not None and self._put_off(param, default):
+                self.deferred.append((symbol.py, default, param))
+                default = "UNGIVEN"
+            items.append(symbol.py + ("" if default is None else "=" + default))
+        return items
+
+    def _put_off(self, param: Param, default: str) -> bool:
+        """Is a default given in the body rather than in the list?
+
+        One C++ works out at each call is - a call, an increment, a variable, an object.
+        So is one ROOT's inheritance chain answers with ``self``, ``kIterForward`` being a
+        name a macro's class inherits: the list is built as the class is defined, where
+        there is no ``self`` to ask, and C++ reads the default in the class's own scope.
+        """
+        return not self._constant(param.default) or _mentions(default, "self")
+
+    def _constant(self, node: Expr | None) -> bool:
+        """Is a default the same at every call: a literal, or a name of a constant?"""
+        if isinstance(node, Unary) and node.op in ("-", "+", "~", "!"):
+            return self._constant(node.operand)
+        if isinstance(node, Literal):
+            return True
+        if not isinstance(node, Name):
+            return False
+        symbol = self.symbol(node)
+        variable = symbol is not None and symbol.kind in ("local", "param", "global", "field",
+                                                          "static", "member")  # fmt: skip
+        return not variable or bool(symbol is not None and symbol.ctype is not None
+                                    and symbol.ctype.const)  # fmt: skip
+
+    def given_defaults(self) -> None:
+        """Each default put off to the call, given as the body starts."""
+        for py, default, param in self.deferred:
+            self.out.line(f"if {py} is UNGIVEN: {py} = {default}", param.where)
+        self.deferred = []
+
+    def _default(self, name: str, param: Param) -> str:
+        """A parameter's default: ``std::vector<bool> opt = {1, 1}`` is a vector, as a
+        variable braced so is, and anything else what storing it into the type makes."""
+        ctype = param.ctype.value()
+        assert param.default is not None
+        if isinstance(param.default, InitList) and ctype.is_class and not ctype.pointer:
+            braced = VarDecl(param.where, name, ctype, init=param.default, style="=")
+            return self.initial(braced, ctype)
+        return self.store(ctype, param.default)
+
+    def function(
+        self,
+        func: Function,
+        py: str,
+        method: bool = False,
+        decorator: str | None = None,
+        prologue: Callable[[], None] | None = None,
+        epilogue: Callable[[], None] | None = None,
+    ) -> None:
+        """``def py(...):`` and the body of ``func``, in a scope of its own."""
+        context = Context(func, func.returns if func.kind != "constructor" else None)
+        context.nrvo_candidate = candidate(func, self.program, method)
+        context.cells = self.program.cell_names(func)
+        self.contexts.append(context)
+        try:
+            with self.scoped("function", function=func):
+                self._function_body(func, py, method, decorator, prologue, epilogue)
+        finally:
+            self.contexts.pop()
+
+    def _function_body(
+        self,
+        func: Function,
+        py: str,
+        method: bool,
+        decorator: str | None,
+        prologue: Callable[[], None] | None,
+        epilogue: Callable[[], None] | None = None,
+    ) -> None:
+        context = self.contexts[-1]
+        template = set(func.template or [])
+        self.template_names |= template
+        params = self.parameters(func.params, method)
+        if func.variadic:
+            params.append("*varargs")
+        params.extend(self._value_parameters(func, "*varargs" in params))
+        if decorator:
+            self.out.line(decorator, func.where)
+        self.out.line(f"def {py}({', '.join(params)}):", func.where)
+        with self.out.indented():
+            head = self.out.mark()
+            self.given_defaults()
+            self._wrap_parameters(func.params)
+            self._deduce_values(func)
+            if prologue is not None:
+                prologue()
+            assert func.body is not None, "only a function with a body is written"
+            lower(func.body, self.refuse)
+            self.statements(func.body.body)
+            self._declare_scopes(context, head, func)
+            if epilogue is not None:
+                epilogue()
+        self.template_names -= template
+
+    def _value_parameters(self, func: Function, starred: bool) -> list[str]:
+        """``template <unsigned N>``: ``N`` as a keyword the call's ``f<3>(...)`` gives."""
+        if not func.values:
+            return []
+        items = [] if starred else ["*"]
+        for param in func.values:
+            symbol = self.declare(str(param.name), "param", param.ctype.value())
+            default = self.value(param.default) if param.default is not None else "None"
+            items.append(f"{symbol.py}={default}")
+        return items
+
+    def _deduce_values(self, func: Function) -> None:
+        """A value parameter no call gave is deduced, as C++ deduces it, from an array's size."""
+        for value in func.values:
+            source = next((p for p in func.params if _sized_by(p, str(value.name))), None)
+            if source is None:
+                continue
+            own, array = self.lookup(str(value.name)), self.lookup(source.name or "")
+            assert own is not None and array is not None
+            self.out.line(f"if {own.py} is None:", value.where)
+            with self.out.indented():
+                self.out.line(f"{own.py} = len({array.py})", value.where)
+
+    def _wrap_parameters(self, params: list[Param]) -> None:
+        """A parameter passed by value whose address is taken goes into a cell on entry; one
+        of a dialect's string classes handed a string is built from it, as C++ converts the
+        argument."""
+        strings = active().string_classes
+        for param in params:
+            symbol = self.lookup(param.name or "")
+            if symbol is not None and symbol.cell and not by_reference(param.ctype):
+                self.out.line(f"{symbol.py} = Cell({symbol.py})", param.where)
+            elif symbol is not None and param.ctype.name in strings and not param.ctype.pointer:
+                made = self.host_name(param.ctype.name.split("::"))
+                line = f"if isinstance({symbol.py}, str): {symbol.py} = {made}({symbol.py})"
+                self.out.line(line, param.where)
+
+    def _container_parameters(self, params: list[Param]) -> None:
+        """A lambda's parameter of a standard container handed the list a braced list becomes
+        is that container, which is the ``initializer_list`` constructor C++ picks for it.
+
+        A function's call site converts instead, where the parameter's type is written down;
+        a lambda's call site has no signature to read, so the conversion is made in the body.
+        """
+        for param in params:
+            symbol = self.lookup(param.name or "")
+            if symbol is not None and _receives_a_list(param.ctype):
+                made = self.class_expr(param.ctype)
+                line = f"if isinstance({symbol.py}, list): {symbol.py} = {made}({symbol.py})"
+                self.out.line(line, param.where)
+
+    def _declare_scopes(self, context: Context, head: int, node: Any) -> None:
+        if context.nonlocals:
+            names = ", ".join(sorted(context.nonlocals))
+            self.out.insert(head, f"nonlocal {names}", node.where)
+        if context.globals:
+            self.out.insert(head, f"global {', '.join(sorted(context.globals))}", node.where)
+
+    # -- overloads ---------------------------------------------------------------
+
+    def overloaded(
+        self,
+        name: str,
+        py: str,
+        funcs: list[Function],
+        emit: Callable[[Function, str], None],
+        method: bool = False,
+    ) -> None:
+        """Every function of an overload set, and the dispatcher that chooses between them."""
+        if len(funcs) == 1:
+            emit(funcs[0], py)
+            return
+        candidates = []
+        ordered = sorted(funcs, key=_specificity)
+        for index, func in enumerate(ordered, start=1):
+            each = f"{py}__{index}"
+            emit(func, each)
+            self.out.blank()
+            candidates.append(self._candidate(func, each, method))
+        self.out.line(f"{py} = Overloaded({name!r}, {', '.join(candidates)})", funcs[0].where)
+
+    @staticmethod
+    def _candidate(func: Function, py: str, method: bool) -> str:
+        """``(f__1, fewest, most, kinds, declared)``, counting ``self`` for a method."""
+        fewest, most = _arity(func, method)
+        kinds, declared = _matched(func, method)
+        return f"({py}, {fewest}, {most}, {_listed(kinds)}, {_listed(declared)})"
+
+    # -- lambdas -----------------------------------------------------------------
+
+    def lambda_(self, node: Lambda) -> Out:
+        """A lambda as a ``def`` written just before the statement that uses it."""
+        py = self.fresh("lambda")
+        outer_cells = self.cell_names()
+        inits = self._initialised(node)
+        context = Context(node, node.returns, kind="lambda", cells=set(outer_cells))
+        self.contexts.append(context)
+        try:
+            with self.scoped("function", function=node):
+                params = self.parameters(node.params, False)
+                params.extend(self._captured(node))
+                for capture, value in inits:
+                    ctype = self.typeof(capture.init) if capture.init is not None else None
+                    symbol = self.declare(capture.name, "param", ctype)
+                    shared = self._shared_cell(capture)
+                    if shared is not None:  # ``[&i = n]``: the *same* cell ``n`` is
+                        symbol.cell = True
+                        value = shared
+                    elif node.mutable or capture.byref:
+                        symbol.cell = True
+                        value = f"Cell({value})"
+                    params.append(f"{symbol.py}={value}")
+                self.out.line(f"def {py}({', '.join(params)}):", node.where)
+                with self.out.indented():
+                    self._lambda_body(node, context)
+        finally:
+            self.contexts.pop()
+        return py, P.ATOM
+
+    def _lambda_body(self, node: Lambda, context: Context) -> None:
+        """A lambda's statements, with no loop around them for ``break`` to leave."""
+        head = self.out.mark()
+        self.given_defaults()
+        self._wrap_parameters(node.params)
+        self._container_parameters(node.params)
+        lower(node.body, self.refuse)
+        self.loops, saved = [], self.loops
+        try:
+            self.statements(node.body.body)
+        finally:
+            self.loops = saved
+        self._declare_scopes(context, head, node)
+
+    def _initialised(self, node: Lambda) -> list[tuple[Capture, str]]:
+        """``[n = expr]``: each new name and its value, worked out where the lambda is made -
+        bound as a default, as ``[x]`` is. A ``mutable`` lambda keeps a change to one for its
+        next call, which a default does not, so a mutable lambda's capture is bound as a
+        :class:`~cppstd.cells.Cell` instead and every use of it goes through ``.value``.
+        """
+        return [(capture, self.value(capture.init)) for capture in node.captures
+                if capture.init is not None]  # fmt: skip
+
+    def _shared_cell(self, capture: Any) -> str | None:
+        """What a ``[&i = name]`` capture shares, when it shares something.
+
+        A local of the macro's is shared through the cell it became. A name written with a
+        namespace - ``ROOT::Internal::RDF::Testing::myInt`` - is the kit's own global, which
+        the namespace holds as a cell already, so the expression itself is what is bound.
+        """
+        init = capture.init
+        if not isinstance(init, Name):
+            return None
+        found = self.symbol(init)
+        if found is not None:
+            return found.py if found.cell else None
+        return self.value(init) if len(init.parts) > 1 else None
+
+    def _captured(self, node: Lambda) -> list[str]:
+        """``[x]`` captures ``x`` by value: bound now, as a default, not looked up later."""
+        found = []
+        for capture in node.captures:
+            if capture.byref or capture.init is not None or capture.name in ("=", "&", "this"):
+                continue
+            symbol = self.lookup(capture.name)
+            if symbol is not None and symbol.kind in ("local", "param") and not symbol.cell:
+                found.append(f"{symbol.py}={symbol.py}")
+        return found
+
+
+def _receives_a_list(ctype: CType) -> bool:
+    """Is a parameter of this type built from a braced list: a standard container, by value?"""
+    return is_container(ctype) and not ctype.pointer and not ctype.dims and not ctype.reference
+
+
+def _sized_by(param: Param, name: str) -> bool:
+    """Is ``param`` an array whose first dimension is the template parameter ``name``?"""
+    dims = param.ctype.dims
+    return bool(dims) and isinstance(dims[0], Name) and dims[0].parts == [name]
+
+
+def _specificity(func: Function) -> tuple[int, ...]:
+    """Overloads with integer parameters are tried before ones taking any number."""
+    return tuple(0 if kind_of(p.ctype) == "INTEGRAL" else 1 for p in func.params)

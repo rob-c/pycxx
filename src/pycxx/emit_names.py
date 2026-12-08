@@ -1,0 +1,528 @@
+"""Names and literals: what Python a C++ name or constant stands for.
+
+A name the program declared is its symbol's Python (``x``, ``x.value`` for a
+cell, ``self.x`` for a member). One it did not declare is the standard
+library's - ``std::cout`` is the runtime's ``cout``, ``std::string`` is
+``str``, ``std::vector<double>`` is ``CXX.std.vector['double']`` - or C's,
+from the runtime (``printf``, ``sqrt``, ``M_PI``), or else the library's,
+found in the dialect's host: ``CXX.name``.
+"""
+
+from __future__ import annotations
+
+import keyword
+from collections.abc import Callable as Callable
+from dataclasses import replace as replace
+from typing import Any as Any
+
+from .base import Out as Out
+from .base import P as P
+from .base import taken as taken
+from .ctype import CType as CType
+from .dialect import active as active
+from .errors import Where as Where
+from .infer import Inference as Inference
+from .limits import is_limit as is_limit
+from .limits import limit_text as limit_text
+from .nodes import Binary as Binary
+from .nodes import Function as Function
+from .nodes import Literal as Literal
+from .nodes import Name as Name
+from .nodes import Node as Node
+from .nodes import SizeOf as SizeOf
+from .nodes import Unary as Unary
+from .operators import python_operator as python_operator
+from .sizes import size_of as size_of
+from .symbols import Symbol as Symbol
+from .symbols import member_name as member_name
+from .traits import is_trait as is_trait
+from .traits import trait as trait
+
+__all__ = ["NameEmitter", "STD", "type_text"]
+
+#: ``std::`` names that the runtime (or Python) provides, and what they are called there.
+STD = {
+    **{
+        name: name
+        for name in """cout cerr clog endl flush fixed scientific left right
+        boolalpha noboolalpha hex dec oct showpos noshowpos setw setprecision setfill
+        defaultfloat ostringstream ofstream ifstream istringstream sqrt cbrt exp exp2 expm1 log
+        log10 log2 log1p pow sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh fabs
+        floor ceil trunc fmod hypot erf erfc tgamma lgamma isnan isinf isfinite copysign
+        fmin fmax to_string stoi stod min max strlen strcmp atoi atof tolower toupper thread mutex
+        recursive_mutex lock_guard unique_lock scoped_lock atomic condition_variable ref
+        cref""".split()
+    },
+    "string": "str",
+    "string_view": "str",
+    "abs": "cabs",
+    "round": "cround",
+    "stof": "stod",
+    "stol": "stoi",
+    "stoll": "stoi",
+    "pair": "Pair",
+    "make_pair": "Pair",
+    "runtime_error": "RuntimeError",
+    "logic_error": "RuntimeError",
+    "invalid_argument": "ValueError",
+    "out_of_range": "IndexError",
+    "exception": "Exception",
+    "stringstream": "ostringstream",
+}
+
+#: The ``std::`` namespaces whose members the runtime has, as objects of those names.
+STD_NAMESPACES = frozenset({"chrono", "this_thread"})
+
+#: C's names that are the runtime's under another name.
+C_NAMES = {
+    "abs": "cabs",
+    "round": "cround",
+    "assert": "cassert",
+    "time": "c_time",
+    "stdout": "'stdout'",
+    "stderr": "'stderr'",
+}
+
+#: The methods a GoogleTest fixture inherits and calls unqualified: ``GetParam()`` in a
+#: ``TEST_P`` body is the fixture's own, not a free function of the library's.
+INHERITED = frozenset({"GetParam", "HasFailure", "HasFatalFailure", "HasNonfatalFailure",
+                       "IsSkipped", "RecordProperty"})  # fmt: skip
+
+#: The standard's containers a macro's class may derive from - ``class Ex : public vector<int>``.
+SEQUENCE_BASES = frozenset({
+    "vector", "list", "deque", "forward_list", "array", "set", "multiset", "map", "multimap",
+    "unordered_set", "unordered_multiset", "unordered_map", "unordered_multimap",
+})
+
+#: What such a base gives the class it derives from, which C++ looks in the class for before the
+#: namespace: ``size()`` in a method is the object's own, never ``std::size(...)``, which wants an
+#: argument.
+SEQUENCE_MEMBERS = frozenset({
+    "size", "empty", "clear", "push_back", "pop_back", "push_front", "pop_front", "front", "back",
+    "at", "resize", "reserve", "capacity", "assign", "insert", "erase", "count", "find",
+})
+
+
+def _known_plain(name: str) -> str | None:
+    """An unqualified name C, the dialect or the runtime itself gives a Python for."""
+    dialect = active()
+    if name in C_NAMES:
+        return C_NAMES[name]
+    found = dialect.functions.get(name) or dialect.constants.get(name)
+    if found is not None:
+        return found
+    return name if name in taken() else None
+
+
+def type_text(ctype: Any, spellings: dict[str, str] | None = None) -> str:
+    """A type as C++ spells it, for a template argument: ``double``, ``std::pair<int,float>``,
+    an instance of a template as the template-id it is, ``Box<int>``."""
+    if not isinstance(ctype, CType):
+        return str(getattr(ctype, "value", ctype))
+    text = (spellings or {}).get(ctype.name, ctype.name)
+    if ctype.args:
+        text += "<" + ",".join(type_text(arg, spellings) for arg in ctype.args) + ">"
+    return text + "*" * ctype.pointer
+
+
+class NameEmitter(Inference):
+    """The emitter's layer for names and literals."""
+
+    def expr(self, node: Any) -> Out:
+        raise NotImplementedError
+
+    def value(self, node: Any) -> str:
+        return self.expr(node)[0]
+
+    def at(self, node: Any, precedence: int) -> str:
+        """``node`` as Python, bracketed if it binds more loosely than ``precedence``."""
+        text, own = self.expr(node)
+        return text if own >= precedence else f"({text})"
+
+    # -- resolving -----------------------------------------------------------
+
+    def symbol(self, name: Name) -> Symbol | None:
+        """The macro's own declaration ``name`` refers to, or ``None`` if it is not the macro's."""
+        parts = self._unqualified(name.parts)
+        if len(parts) == 1:
+            return self.scope.global_lookup(parts[0]) if name.rooted else self.lookup(parts[0])
+        owner = self.program.classes.get(parts[-2])
+        if owner is not None:
+            return self._class_member(owner.name, parts[-1])
+        enum = self.program.enums.get(parts[-2])
+        if enum is not None:
+            py = f"{parts[-2]}.{parts[-1]}" if enum.scoped else parts[-1]
+            return Symbol(parts[-1], "constant", py, CType("int"))
+        return None
+
+    def _unqualified(self, parts: list[str]) -> list[str]:
+        """``ns::f`` as ``f`` when ``ns`` is one of the macro's own (flattened) namespaces."""
+        known = self.program.classes.keys() | self.program.enums.keys()
+        while len(parts) > 1 and parts[0] not in known and self._own_namespace(parts[0]):
+            parts = parts[1:]
+        return parts
+
+    def _own_namespace(self, name: str) -> bool:
+        return name in self.namespaces
+
+    def nested(self, name: str) -> str | None:
+        """``Outer::Inner`` of a class the macro declares, as the name that class has here.
+
+        A nested class is a class of the program like any other, written at the top level
+        under its own name - C++ spells it ``Outer::Inner``, and both spellings are it.
+        """
+        parts = name.split("::")
+        owner = self.program.classes.get(parts[-2]) if len(parts) > 1 else None
+        if owner is None or parts[-1] not in self.program.classes:
+            return None
+        return parts[-1] if any(member.name == parts[-1] for member in owner.types) else None
+
+    #: The namespaces the macro declares.
+    namespaces: set[str]
+
+    def _class_member(self, klass: str, name: str) -> Symbol | None:
+        info = self.program.classes[klass]
+        if name == klass:
+            return self.lookup(klass)
+        if name in info.statics or name in info.constants:
+            found = info.statics.get(name)
+            return Symbol(name, "static", self._class_body_name(klass, name),
+                          found.ctype if found else None)  # fmt: skip
+        if name in info.methods:
+            kind = self._method_kind(info.methods[name])
+            return Symbol(name, kind, f"{klass}.{python_operator(name)}", owner=klass)
+        return None
+
+    def _method_kind(self, overloads: list[Any]) -> str:
+        """How ``Cls::method`` is reached: ``member`` when it is called on the object C++
+        gives it, ``static`` when there is no object to give.
+
+        A member function named through its own class - ``Init()`` of ``TJsonEx4`` calling
+        ``TJsonEx1::Init()`` - is called on ``*this`` in C++, and ``this`` is what the call
+        has to hand over: ``Base.Init`` is the plain Python function, not a method of an
+        object, so writing ``Base.Init()`` loses the object and is the ``TypeError`` of a
+        missing ``self``. A static member is reached through the class and takes no object,
+        and one named where ``this`` is no object - a static member function, a free
+        function - is left as it was, since such a call is not one C++ allows either.
+        """
+        if all(func.static for func in overloads):
+            return "static"
+        function = self.scope.function
+        if self.scope.klass is None or getattr(function, "static", False):
+            return "static"
+        return "member"
+
+    def _class_body_name(self, klass: str, name: str) -> str:
+        """Where ``klass``'s member ``name`` is read from in the body of ``klass`` itself.
+
+        A class's Python body runs before its name is bound, so ``A::k`` written in it -
+        ``static int n = A::k;`` - could not be read by the name ``A``; the body's own name
+        for it is ``k``, which C++'s lookup in the class finds first anyway. A static is a
+        body name as an attribute is spelled, an enumerator as the body writes it.
+        """
+        if self.scope.kind == "class" and self.scope.klass == klass:
+            return member_name(name) if name in self.program.classes[klass].statics else name
+        return f"{klass}.{name}"
+
+    def use(self, symbol: Symbol) -> Out:
+        """What a use of ``symbol`` reads: its Python name, through a cell or ``self``."""
+        if symbol.alias is not None:
+            return self.expr(symbol.alias)
+        if symbol.kind == "field":
+            return f"self.{symbol.py}{'.value' if symbol.cell else ''}", P.POSTFIX
+        if symbol.kind == "method":
+            return f"self.{symbol.py}", P.POSTFIX
+        if symbol.cell:
+            return f"{symbol.py}.value", P.POSTFIX
+        return symbol.py, P.ATOM if "." not in symbol.py else P.POSTFIX
+
+    def name(self, node: Name) -> Out:
+        if len(node.parts) == 1 and node.last in self.vector_names:
+            return self.vector_names[node.last], P.ATOM  # the array a fill loop draws into
+        symbol = self.symbol(node)
+        if symbol is not None:
+            return self.use(symbol)
+        return self.library(node)
+
+    def library(self, node: Name) -> Out:
+        """A name the program did not declare: the standard library's, C's, or the host's."""
+        parts = node.parts
+        if is_limit(parts, node.targs):
+            return self.limit(node, node, ""), P.ATOM
+        known = self.trait_value(node) if is_trait(node) else None
+        if known is not None:
+            return str(known), P.ATOM
+        found = self._standard(node) if parts[0] == "std" else None
+        if found is not None:
+            return found
+        if len(parts) == 1:
+            return self._plain(node)
+        return self._in_host(node), P.POSTFIX
+
+    def _in_host(self, node: Name) -> str:
+        """A qualified name of the library's, its parts joined in the host - or, for a template
+        instance's member, the member of the class the arguments make."""
+        # The class the member is reached through is the part before it, which is the first
+        # part for ``TCpu<double>::SetRandomSeed`` and the last-but-one for a qualified one,
+        # ``ROOT::Math::SMatrix<double,4,4>::kSize`` after an alias of that instance.
+        if node.scope_targs and node.parts[-2] in active().templates:
+            return self._member_of_instance(node)
+        return self.host_name(node.parts) + self.targs(node.targs)
+
+    def _member_of_instance(self, node: Name) -> str:
+        """``TCpu<double>::SetRandomSeed``: the member of the instance ``ROOT.TCpu['double']``.
+
+        A library template's member is reached through the class the arguments make, as the
+        host builds it on a subscript - so the arguments go on the template's name, not after
+        the member's."""
+        text = self.host_name(node.parts[:-1]) + self.targs(node.scope_targs)
+        text += "".join(f".{python_operator(part)}" for part in node.parts[-1:])
+        own = None if node.targs is node.scope_targs else node.targs
+        return text + self.targs(own)
+
+    def trait_value(self, node: Name) -> bool | None:
+        """A type trait of types all known here - not a parameter of a template being written
+        for every use - as the constant it is."""
+        args = [*(node.targs or []), *(node.scope_targs or [])]
+        if any(self.generic_type(arg) for arg in args if isinstance(arg, CType)):
+            return None
+        return trait(node, self.program)
+
+    def generic_type(self, arg: CType) -> bool:
+        """Does a type name a parameter of a template being written generically?"""
+        if {arg.name, arg.name.split("::")[0]} & self.template_names:
+            return True
+        return any(self.generic_type(inner) for inner in arg.args if isinstance(inner, CType))
+
+    #: Template parameter names in scope, in a template written for every use.
+    template_names: set[str]
+    #: The functions (and lambdas) being written, outermost first.
+    contexts: list[Any]
+
+    def constant_value(self, node: Any) -> Any:
+        """``node``'s value, if it is a constant known here - a number, a trait, ``sizeof`` -
+        or ``None``: what ``if constexpr`` chooses its branch by."""
+        rule = _CONSTANTS.get(type(node))
+        return rule(self, node) if rule is not None else None
+
+    def _constant_literal(self, node: Literal) -> Any:
+        return node.value if node.kind in ("int", "bool", "char") else None
+
+    def _constant_name(self, node: Name) -> Any:
+        return self.trait_value(node) if is_trait(node) else None
+
+    def _constant_size(self, node: SizeOf) -> Any:
+        if node.ctype is None or self.generic_type(node.ctype):
+            return None
+        return size_of(node.ctype, self.program)
+
+    def _constant_unary(self, node: Unary) -> Any:
+        inner = self.constant_value(node.operand) if node.op in ("!", "-") else None
+        if inner is None:
+            return None
+        return not inner if node.op == "!" else -inner
+
+    def _constant_binary(self, node: Binary) -> Any:
+        operation = CONSTANT_OPERATIONS.get(node.op)
+        left, right = self.constant_value(node.left), self.constant_value(node.right)
+        if operation is None or left is None or right is None:
+            return None
+        return operation(left, right)
+
+    def limit(self, name: Name, node: Node, called: str) -> str:
+        """``std::numeric_limits<T>::member``, the constant it is - or refused, when ``T`` is
+        no arithmetic type or not one known yet."""
+        assert name.targs
+        kind = name.targs[0]
+        found = limit_text(kind, name.last)
+        if found is None:
+            why = f"std::numeric_limits<{type_text(kind)}>::{name.last}{called}"
+            raise self.refuse(why, node)
+        return found
+
+    def _standard(self, node: Name) -> Out | None:
+        """A ``std::`` name the runtime has - ``cout``, ``npos``, ``chrono::seconds`` - if it is."""
+        parts = node.parts
+        if len(parts) == 2 and parts[1] in STD:
+            return STD[parts[1]], P.ATOM
+        if parts[-1] == "npos":
+            return "npos", P.ATOM
+        if len(parts) < 3 or parts[1] not in STD_NAMESPACES:
+            return None
+        # ``std::chrono::milliseconds``, ``std::this_thread::sleep_for``: the runtime's.
+        text = parts[1]
+        for part in parts[2:]:
+            text = f"getattr({text}, {part!r})" if keyword.iskeyword(part) else f"{text}.{part}"
+        return text + self.targs(node.targs), P.POSTFIX
+
+    def _plain(self, node: Name) -> Out:
+        name = node.last
+        dialect = active()
+        known = _known_plain(name)
+        if known is not None:
+            return known, P.ATOM
+        inherited = dialect.member_pattern.match(name) or name in INHERITED
+        if self.scope.klass and inherited and self.derives_from_library():
+            return f"self.{name}", P.POSTFIX
+        if self._library_member(name):
+            # A library base's member, or else the library's own name: C++ looks in the
+            # class and its bases first, and only the object knows what its base has.
+            return f"inherited(self, {name!r}, {dialect.host})" + self.targs(node.targs), P.POSTFIX
+        return self.host_name([name]) + self.targs(node.targs), P.POSTFIX
+
+    def _library_member(self, name: str) -> bool:
+        """Is an undeclared ``name`` in a method of a class derived from a library's class,
+        where it may be a member that base has? Not a type's name, nor in a static method."""
+        if not self.scope.klass or active().class_pattern.match(name):
+            return False
+        owner = self.contexts[0].owner if self.contexts else None
+        if not isinstance(owner, Function) or owner.static:
+            return False
+        return self.derives_from_library()
+
+    def is_sequence_member(self, func: Name) -> bool:
+        """Is ``func`` a member a **standard container base** gives the class this method is in?
+
+        C++ looks in the class and its bases before the namespace, so ``size()`` written in a
+        method of a class deriving from ``std::vector`` is the object's own - never the library's
+        ``std::size``, which takes one argument and cannot be the call a program writes with none.
+
+        This is a **predicate and nothing else**: it must not emit, because inference asks the same
+        questions while it is working out a type, and an argument emitted there lands in the macro
+        being built (round 95's lesson). The emission belongs to the caller.
+        """
+        if len(func.parts) != 1 or func.targs or func.last not in SEQUENCE_MEMBERS:
+            return False
+        function = self.scope.function
+        if not self.scope.klass or function is None or getattr(function, "static", False):
+            return False
+        return any(name.split("::")[-1] in SEQUENCE_BASES for name in self.library_bases())
+
+    def inherited_call(self, func: Name) -> str | None:
+        """What ``f`` names, called in a method of a class derived from a library's class: as
+        C++ looks in the class before the namespace, the object's own ``f`` - its class's, or
+        one the library's base gives it - if it has one, else the library's function ``f``.
+        ``Base::f`` of a library's base is ``Base``'s ``f`` called on the object."""
+        function = self.scope.function
+        if not self.scope.klass or function is None or getattr(function, "static", False):
+            return None
+        if func.targs or not self.derives_from_library():
+            return None
+        if len(func.parts) == 1:
+            return self._inherited_name(func.last)
+        owner = func.parts[:-1]
+        if "::".join(owner) not in self.library_bases():
+            return None
+        return f"base_member({self.host_name(owner)}, {func.last!r}, self)"
+
+    def _inherited_name(self, name: str) -> str | None:
+        dialect = active()
+        known = (C_NAMES, dialect.functions, dialect.constants, INHERITED)
+        if any(name in names for names in known) or name in taken():
+            return None
+        if dialect.member_pattern.match(name):
+            return None  # a member of the library's class's, which ``self`` has
+        return f"inherited(self, {name!r}, {dialect.host})"
+
+    def library_bases(self) -> set[str]:
+        """The library's classes the class whose method is being written derives from."""
+        found: set[str] = set()
+        queue = [self.scope.klass]
+        seen: set[str] = set()
+        while queue:
+            klass = queue.pop()
+            if klass is None or klass in seen:
+                continue
+            seen.add(klass)
+            info = self.program.classes.get(klass)
+            for base in info.decl.bases if info is not None else ():
+                name = base.ctype.name
+                (queue.append if name in self.program.classes else found.add)(name)
+        return found
+
+    def derives_from_library(self) -> bool:
+        """Is the class whose method is being written derived, somewhere up, from a class of
+        the library's - one the program did not declare?"""
+        klass = self.scope.klass
+        seen: set[str] = set()
+        while klass is not None and klass not in seen:
+            seen.add(klass)
+            info = self.program.classes.get(klass)
+            if info is None:
+                return True
+            bases = [base.ctype.name for base in info.decl.bases]
+            if not bases:
+                return False
+            klass = next((b for b in bases if b not in self.program.classes), bases[0])
+        return False
+
+    def spelled(self, ctype: CType) -> str:
+        """``ctype`` as a library's template is given it: instances of the program's templates
+        by their C++ names."""
+        return type_text(self.worked_out(ctype), self.program.templates.spellings)
+
+    def worked_out(self, ctype: CType) -> CType:
+        """``ctype`` with every ``decltype(m)`` in it, at any depth, the type ``m`` was declared
+        with - ``MakeField<decltype(Event::id)>`` is given the member's type, not a word to
+        guess from. One naming nothing the macro declares is ``auto``, as before."""
+        if ctype.name == "decltype" and ctype.args:
+            found = self.typeof(Name(Where("<decltype>", 0), str(ctype.args[0]).split("::")))
+            return found if found is not None else CType("auto")
+        if not ctype.args:
+            return ctype
+        args = [self.worked_out(arg) if isinstance(arg, CType) else arg for arg in ctype.args]
+        return replace(ctype, args=args)
+
+    def targs(self, targs: list[Any] | None) -> str:
+        """``<double, 3>`` as the subscript ``['double', 3]`` a library's template takes."""
+        if not targs:
+            return ""
+        items = [
+            repr(self.spelled(arg)) if isinstance(arg, CType) else self.value(arg) for arg in targs
+        ]
+        return "[" + ", ".join(items) + "]"
+
+    # -- literals ------------------------------------------------------------
+
+    def literal(self, node: Literal) -> Out:
+        return _LITERALS[node.kind](node), P.ATOM
+
+
+#: The operators a constant condition is written with, as Python computes them.
+CONSTANT_OPERATIONS: dict[str, Callable[[Any, Any], Any]] = {
+    "&&": lambda a, b: bool(a and b),
+    "||": lambda a, b: bool(a or b),
+    "==": lambda a, b: a == b,
+    "!=": lambda a, b: a != b,
+    "<": lambda a, b: a < b,
+    ">": lambda a, b: a > b,
+    "<=": lambda a, b: a <= b,
+    ">=": lambda a, b: a >= b,
+}
+
+
+def _character(node: Literal) -> str:
+    value = node.value
+    if 32 <= value < 127 and chr(value) not in "'\\":
+        return f"ord({chr(value)!r})"
+    return str(value)
+
+
+_LITERALS: dict[str, Callable[[Literal], str]] = {
+    "int": lambda node: str(node.value),
+    "float": lambda node: repr(float(node.value)),
+    "str": lambda node: repr(node.value),
+    "char": _character,
+    "bool": lambda node: "True" if node.value else "False",
+    "null": lambda node: "None",
+}
+
+
+#: How each kind of expression gives its constant value, if it has one.
+_CONSTANTS: dict[type, Callable[[NameEmitter, Any], Any]] = {
+    Literal: NameEmitter._constant_literal,
+    Name: NameEmitter._constant_name,
+    SizeOf: NameEmitter._constant_size,
+    Unary: NameEmitter._constant_unary,
+    Binary: NameEmitter._constant_binary,
+}

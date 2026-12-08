@@ -1,0 +1,1131 @@
+"""Calls, and the stores C converts: where a program meets its library and itself.
+
+A call to one of the program's functions is a Python call, with a variable
+handed to a ``double&`` parameter handed as its cell. A call to a library
+method is ``obj.Method(args)`` - the library's names are kept exactly - with
+the variables the dialect says it writes through handed as cells. The
+standard library's calls that have no Python counterpart are rewritten:
+``std::string``'s members become Python's, ``std::make_unique<T>(a)`` is
+``T(a)``, ``std::sort(v.begin(), v.end())`` sorts ``v`` in place.
+
+:meth:`CallEmitter.store` is C's conversion on assignment, written out: an
+``int`` stored from a ``double`` is truncated, a ``float`` rounded, an
+``unsigned`` wrapped, an object copied.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable as Callable
+from typing import Any as Any
+from typing import ClassVar as ClassVar
+
+from .base import Out as Out
+from .base import P as P
+from .ctype import SMART as SMART
+from .ctype import STD_TYPEDEFS as STD_TYPEDEFS
+from .ctype import CType as CType
+from .cursor import looks_like_type as looks_like_type
+from .dialect import active as active
+from .emit_expr import ExprEmitter as ExprEmitter
+from .emit_expr import _copy_store as _copy_store
+from .emit_expr import _is_null as _is_null
+from .emit_expr import _lvalue as _lvalue
+from .emit_expr import is_container as is_container
+from .emit_expr import zero as zero
+from .limits import FUNCTIONS as LIMIT_FUNCTIONS
+from .limits import is_limit as is_limit
+from .literals import suffixes as suffixes
+from .nodes import (
+    Assign as Assign,
+)
+from .nodes import (
+    Binary as Binary,
+)
+from .nodes import (
+    Call as Call,
+)
+from .nodes import (
+    Expr as Expr,
+)
+from .nodes import (
+    Function as Function,
+)
+from .nodes import (
+    Index as Index,
+)
+from .nodes import (
+    InitList as InitList,
+)
+from .nodes import (
+    Lambda as Lambda,
+)
+from .nodes import (
+    Literal as Literal,
+)
+from .nodes import (
+    Member as Member,
+)
+from .nodes import (
+    Name as Name,
+)
+from .nodes import (
+    Unary as Unary,
+)
+from .operators import _dunder_of as _dunder_of
+from .operators import conversion as conversion
+from .program import by_reference as by_reference
+from .symbols import Symbol as Symbol
+
+__all__ = ["CallEmitter", "WRAPS"]
+
+#: The integer types a store must wrap to their width, and the runtime helper that does.
+WRAPS = {
+    "unsigned int": "u32",
+    "unsigned long": "u64",
+    "unsigned long long": "u64",
+    "unsigned short": "u16",
+    "unsigned char": "u8",
+    "short": "i16",
+    "char": "i8",
+    "signed char": "i8",
+}
+
+#: ``std::max_element`` and ``std::min_element``, and the Python of what the one found holds.
+EXTREMES = {"max_element": "max", "min_element": "min"}
+
+#: C's functions that write text into character arrays, and the index their first such
+#: argument has: a scan writes into each of its targets, ``fgets`` into the buffer it fills.
+TEXT_TARGETS = {"fgets": 0, "scanf": 1, "fscanf": 2, "sscanf": 2}
+
+#: A container's iterator functions, and the index each stands for in a slice.
+ITERATOR_ENDS = {"begin": "0", "cbegin": "0", "end": "None", "cend": "None"}
+
+#: ``std::begin(x)`` and ``std::end(x)``, the free functions a range is written with, as
+#: the two positions ``x.begin()`` and ``x.end()`` are.
+FREE_ENDS: dict[str, str] = {"begin": "0", "end": "None"}
+#: The names of them, for the check above.
+FREE_ENDS_NAMES = frozenset(FREE_ENDS)
+
+def _tuple(items: list[str]) -> str:
+    """Python's spelling of a tuple of ``items``: ``()``, ``(a,)``, ``(a, b)``."""
+    return f"({items[0]},)" if len(items) == 1 else f"({', '.join(items)})"
+
+
+def _not_by_value(ctype: CType) -> bool:
+    """Is ``ctype`` anything but a class held by value - a pointer, a reference, a callable?"""
+    held = ctype.pointer or ctype.is_smart or ctype.reference or ctype.callable
+    return bool(held or not ctype.is_class or ctype.dims or ctype.is_auto)
+
+
+def _takes_a_value(node: Expr) -> bool:
+    """Is ``node`` a lambda of one parameter that is no cell - ``(int x)``, ``(const TH1F &h)``?
+
+    Such a lambda reads the element and never writes it back through its
+    parameter, so ``std::for_each`` hands it the element itself rather than a
+    reference to it: an object is then the object, whose own methods a call
+    on it reaches. ``auto`` says nothing of how the element is used, and keeps
+    the reference a writing lambda would need.
+    """
+    if not isinstance(node, Lambda) or len(node.params) != 1:
+        return False
+    ctype = node.params[0].ctype
+    return not ctype.is_auto and not by_reference(ctype)
+
+
+def _plain(node: Expr) -> bool:
+    """An argument evaluated twice to the same effect: a name, a literal, arithmetic on them."""
+    if isinstance(node, Binary):
+        return _plain(node.left) and _plain(node.right)
+    return isinstance(node, (Name, Literal))
+
+
+class CallEmitter(ExprEmitter):
+    """The emitter's layer for calls and converting stores."""
+
+    # -- arguments -------------------------------------------------------------
+
+    def arguments(self, node: Call) -> str:
+        """A call's arguments, with those passed by reference passed as something writable."""
+        return self.argument_list(node.args, self.program.reference_positions(node))
+
+    def constructor_arguments(self, ctype: CType, args: list[Expr]) -> str:
+        """Arguments to a constructor of the macro's own, references passed as writable."""
+        positions = self.program.constructor_positions(ctype.name, len(args))
+        return self.argument_list(args, positions)
+
+    def argument_list(self, args: list[Expr], at: tuple[int, ...],
+                      replaced: dict[int, str] | None = None) -> str:
+        """``args``, with those at ``at`` passed as something writable and those ``replaced``
+        - by index - passed as what the caller worked out instead."""
+        positions = set(at)
+        items = []
+        for index, arg in enumerate(args):
+            if replaced is not None and index in replaced:
+                items.append(replaced[index])
+            elif index in positions and _lvalue(arg) and not self._object(arg):
+                items.append(self.reference(arg))
+            else:
+                items.append(self.value(arg))
+        return ", ".join(items)
+
+    def _object(self, arg: Expr) -> bool:
+        """An object, or an array: what a callee writes into is already what is handed over."""
+        found = self.typeof(arg)
+        if found is not None and found.dims:
+            return True
+        return found is not None and found.is_class and not found.pointer
+
+    # -- the calls -------------------------------------------------------------
+
+    def call(self, node: Call) -> Out:
+        func = node.func
+        if isinstance(func, Name):
+            return self.named_call(func, node)
+        if isinstance(func, Member):
+            return self.method_call(func, node)
+        return f"{self.at(func, P.POSTFIX)}({self.arguments(node)})", P.POSTFIX
+
+    def named_call(self, func: Name, node: Call) -> Out:
+        symbol = self.symbol(func)
+        instance = self._instance_call(func, node, symbol)
+        if instance is not None:
+            return instance, P.POSTFIX
+        if symbol is not None:
+            return self._named_symbol_call(func, node, symbol), P.POSTFIX
+        if is_limit(func.parts, func.targs) and func.last in LIMIT_FUNCTIONS:
+            return self.limit(func, node, "()"), P.ATOM
+        member = self._own_member_call(func, node)
+        if member is not None:
+            return member, P.POSTFIX
+        if self._smart_alias(func):
+            return self._pointer_held(node)
+        special = self._special(func)
+        if special is not None:
+            found = special(self, func, node)
+            if found is not None:
+                return found
+        return self.library_call(func, node)
+
+    def _named_symbol_call(self, func: Name, node: Call, symbol: Symbol) -> str:
+        """A call of a name the program declared: a member function named through its class is
+        called on the object C++ gives it implicitly, ``Base::Init()`` in a method being
+        ``Base.Init(self)``, because the plain function is bound to nothing."""
+        own = ["self"] if symbol.kind == "member" else []
+        given = [*own, self.arguments(node), self._template_values(func, symbol)]
+        return f"{self.use(symbol)[0]}({', '.join(filter(None, given))})"
+
+    def _own_member_call(self, func: Name, node: Call) -> str | None:
+        """``size()`` in a method of a class derived from a standard container: the object's own
+        member, which C++ finds in the class before the namespace. The predicate that decides is
+        pure, so nothing is emitted while inference is asking for a type."""
+        if not self.is_sequence_member(func):
+            return None
+        return f"getattr(self, {func.last!r})({self.arguments(node)})"
+
+    def library_call(self, func: Name, node: Call) -> Out:
+        """A function the program did not declare: an inherited member's, a C text writer's
+        that has to give its character array its text back, or the library's own call."""
+        cast = self._typedef_cast(func, node)
+        if cast is not None:
+            return cast, P.POSTFIX
+        alias = self._alias_call(func, node)
+        if alias is not None:
+            return alias, P.POSTFIX
+        inherited = self.inherited_call(func)
+        if inherited is not None:
+            return f"{inherited}({self.arguments(node)})", P.POSTFIX
+        written = self.text_written(func, node)
+        if written is not None:
+            return written, P.POSTFIX
+        return f"{self.library(func)[0]}({self.arguments(node)})", P.POSTFIX
+
+    def _alias_call(self, func: Name, node: Call) -> str | None:
+        """``cv_milli_t(end - start)``: a name ``typedef`` or ``using`` gave a type *is* that type.
+
+        C++ makes one of it there, so the call is that type's own construction - and a template
+        instance's name is the runtime's call of the template with the arguments a declaration
+        writes (``std::chrono::duration<double, std::milli>`` is ``duration['double',
+        'std::milli']``). A smart pointer's alias is the pointer it holds and is
+        :meth:`_smart_alias`'s, so it is left alone here. A function's own ``using`` is
+        :meth:`~xrdroot.pycxx.program.Program.alias_in`'s, asked for the function whose body
+        this call is written in, since two functions may give one name two types.
+
+        This reads the arguments, so it belongs where a *value* is emitted: a type question about
+        the same call must not write into the macro being built.
+        """
+        if len(func.parts) != 1:
+            return None
+        alias = self.program.alias_in(self.scope.function, func.last) or self.program.aliases.get(
+            func.last
+        )
+        if alias is None or alias.name in SMART or alias.is_pointer:
+            return None
+        return f"{self.class_expr(alias)}({self.arguments(node)})"
+
+    def _typedef_cast(self, func: Name, node: Call) -> str | None:
+        """``std::size_t(1)`` or ``uint8_t(x)``: written as a call, a standard typedef's name
+        is the scalar cast it is in C++ - ``int(1)`` here - and not a name of the runtime."""
+        name = "::".join(func.parts)
+        if func.targs or len(node.args) != 1 or name not in STD_TYPEDEFS:
+            return None
+        return self.store(CType(STD_TYPEDEFS[name]), node.args[0])
+
+    def text_written(self, func: Name, node: Call) -> str | None:
+        """``sscanf(line, "%s %d", name, &n)`` where ``name`` is a ``char[]`` the translation
+        holds as a ``str``: C writes the field into that array's memory, which Python cannot
+        write into, so a cell takes its place in the call and the variable is given the text
+        once the call has run - by :func:`~xrdroot.cppstd.cstdio.written_after`, whose value
+        is the call's own: the fields stored, or the buffer ``fgets`` filled."""
+        start = self._text_start(func)
+        if start is None:
+            return None
+        targets = [(index, arg) for index, arg in enumerate(node.args)
+                   if index >= start and self._text_target(arg)]
+        if not targets:
+            return None
+        cells = {index: self.fresh("text") for index, _ in targets}
+        replaced = {index: f"{cells[index]} := Cell({self.value(arg)})" for index, arg in targets}
+        positions = self.program.reference_positions(node)
+        given = self.argument_list(node.args, positions, replaced)
+        assigned = [f"{self.value(arg)} := {cells[index]}.value" for index, arg in targets]
+        return f"written_after({self.library(func)[0]}({given}), {', '.join(assigned)})"
+
+    def _text_start(self, func: Name) -> int | None:
+        """Where the character arrays a C function writes into start among its arguments, if
+        the call is C's own function: a library's ``scanf`` is not this one."""
+        return TEXT_TARGETS.get(func.last) if len(func.parts) == 1 else None
+
+    def _text_target(self, arg: Expr) -> bool:
+        """Is ``arg`` a ``char[]`` variable the translation holds as a ``str`` - one a callee
+        writing text into it has to give the text back to through the variable? An array
+        handed to a library to write into is memory, which is written in place, and a
+        parameter's array belongs to the caller, who is the one to give it its text."""
+        if not isinstance(arg, Name):
+            return False
+        symbol = self.symbol(arg)
+        if symbol is None or symbol.kind != "local" or len(arg.parts) != 1:
+            return False
+        found = self.typeof(arg)
+        if found is None or found.name != "char" or len(found.dims) != 1:
+            return False
+        return arg.last not in self.program.buffers
+
+    def _instance_call(self, func: Name, node: Call, symbol: Symbol | None) -> str | None:
+        """A call of a function template's instance, a member template's handed ``self``."""
+        instance, written = self.function_instance(func, node, symbol) or (None, None)
+        if instance is None:
+            return None
+        own = "self" if symbol is not None and symbol.kind in ("method", "member") else ""
+        assert written is not None
+        arguments, given_back = self.instance_arguments(node, written)
+        call = f"{instance}({', '.join(filter(None, (own, arguments)))})"
+        return f"written_after({call}, {given_back})" if given_back else call
+
+    def instance_arguments(self, node: Call, written: Function) -> tuple[str, str]:
+        """The call's arguments, a parameter of the instance's that is a reference passed as
+        something writable - which for a variable the caller keeps by value means a cell of its
+        own, given back to that variable once the call has run: those assignments, and the
+        arguments."""
+        positions = tuple(
+            index for index, param in enumerate(written.params) if by_reference(param.ctype))
+        replaced: dict[int, str] = {}
+        given_back: list[str] = []
+        for index in positions:
+            arg = node.args[index] if index < len(node.args) else None
+            variable = self.local_name(arg) if arg is not None else None
+            if variable is None:
+                continue
+            held = self.fresh("ref")
+            replaced[index] = f"{held} := Cell({self.value(arg)})"
+            given_back.append(f"{variable} := {held}.value")
+        return self.argument_list(node.args, positions, replaced), ", ".join(given_back)
+
+    def method_instance(self, owner: CType | None, func: Member, node: Call) -> str | None:
+        """The instance of a member template a call of a method calls, if it is one."""
+        raise NotImplementedError
+
+    def function_instance(
+        self, func: Name, node: Call, symbol: Symbol | None
+    ) -> tuple[str, Function | None] | None:
+        """The instance of a function template a call calls, if it is one - and the instance's
+        declaration, whose parameters say which of the arguments it writes through."""
+        raise NotImplementedError
+
+    def _special(self, func: Name) -> Callable[[CallEmitter, Name, Call], Out | None] | None:
+        """How a library function is written when it is not a plain call: the standard's,
+        a user-defined literal's, or one the dialect writes - each by its unqualified name, or
+        qualified by ``std`` or one of the dialect's classes."""
+        dialect = active()
+        if len(func.parts) > 1 and func.parts[0] != "std":
+            if func.parts[0] not in dialect.call_classes:
+                return None
+        name = func.last
+        found = self._LIBRARY.get(name) or dialect.calls.get(name)
+        if found is None and name.startswith('operator""') and name[10:] in suffixes():
+            return CallEmitter._suffixed
+        return found
+
+    def _template_values(self, func: Name, symbol: Symbol) -> str:
+        """``f<3>(a)``: the value template arguments, as the keywords the function takes."""
+        chosen = self._valued(symbol) if func.targs else None
+        if chosen is None:
+            return ""
+        values = {str(param.name) for param in chosen.values}
+        pairs = zip(chosen.template or [], func.targs or [], strict=False)
+        return ", ".join(self._keyword(name, arg) for name, arg in pairs if name in values)
+
+    def _keyword(self, name: str, arg: Any) -> str:
+        """``N=3`` for a value argument; a type, written where a value is, passes nothing."""
+        return "" if isinstance(arg, CType) else f"{name}={self.value(arg)}"
+
+    def _valued(self, symbol: Symbol) -> Function | None:
+        """The function template with value parameters that ``symbol`` names, if it is one."""
+        if symbol.kind not in ("function", "static", "method", "member"):
+            return None
+        return next((f for f in self.function_named(symbol) if f.values), None)
+
+    def _make(self, func: Name, node: Call) -> Out | None:
+        """``std::make_shared<T>(args)``: a ``T`` built - a number in a cell, which ``*p``
+        reads and writes through, as it does the number a smart pointer holds."""
+        kind = func.targs[0] if func.targs else None
+        if not isinstance(kind, CType):
+            return None
+        if kind.scalar:
+            first = self.store(kind, node.args[0]) if node.args else zero(kind)
+            return f"Cell({first}, {kind.name!r})", P.POSTFIX
+        if kind.dims:
+            # ``std::make_unique<A[]>(n)``: n default-built objects, which the pointer owns and
+            # destroys as its scope ends - the array ``A a[n]`` is, built the same way.
+            count = self.value(node.args[0]) if node.args else "1"
+            element = kind.element()
+            if element.scalar:
+                return f"array({element.name!r}, {count})", P.POSTFIX
+            made = self.class_expr(element)
+            return f"array({self.spelled(element)!r}, {count}, make={made})", P.POSTFIX
+        return f"{self.class_expr(kind)}({self.arguments(node)})", P.POSTFIX
+
+    def _smart_alias(self, func: Name) -> bool:
+        """Is ``func`` a name ``using`` or ``typedef`` gave a smart pointer - ``Upvd_t(p)``?"""
+        alias = self.program.aliases.get(func.last) if len(func.parts) == 1 else None
+        return alias is not None and (alias.name in SMART or alias.is_pointer)
+
+    def _smart(self, func: Name, node: Call) -> Out | None:
+        """``std::unique_ptr<T>(p)``: the pointer it holds, which is all a Python name is."""
+        return self._pointer_held(node)
+
+    def _pointer_held(self, node: Call) -> Out:
+        if not node.args:
+            return "None", P.ATOM
+        return self.expr(node.args[0])
+
+    def _exit(self, func: Name, node: Call) -> Out | None:
+        return f"c_exit({self.arguments(node)})", P.POSTFIX
+
+    def _suffixed(self, func: Name, node: Call) -> Out | None:
+        """``0.1_normal``, ``100us``: the value the library's ``operator""`` makes of a number."""
+        suffix = func.last[len('operator""') :]
+        return f"user_literal({suffix!r}, {self.value(node.args[0])})", P.POSTFIX
+
+    def _getline_value(self, func: Name, node: Call) -> Out | None:
+        """``while (std::getline(in, line))``: the line stored, and the stream, to be tested."""
+        if len(node.args) < 2:
+            raise self.refuse("std::getline without a string to read into", node)
+        stream = self._stream(node.args[0])
+        delimiter = "".join(self.value(arg) for arg in node.args[2:3])
+        stored = self.store_expression(node.args[1], f"{stream}.getline({delimiter})")[0]
+        return f"stream_after({stream}, {stored})", P.POSTFIX
+
+    def extraction(self, node: Binary) -> Out:
+        """``while (in >> a >> b)``: each value read and stored in turn, then the stream."""
+        targets: list[Expr] = []
+        root: Expr = node
+        while isinstance(root, Binary) and root.op == ">>":
+            targets.insert(0, root.right)
+            root = root.left
+        stream = self._stream(root)
+        stores = []
+        for target in targets:
+            stores.append(self.store_expression(target, self.read_expression(stream, target))[0])
+        return f"stream_after({stream}, {', '.join(stores)})", P.POSTFIX
+
+    def read_expression(self, stream: str, target: Expr) -> str:
+        """``extracted(stream, target, 'kind')``: the next value, or the one ``target`` holds
+        where the stream has failed - C++ stores nothing through a failed extraction - of the
+        class the target is, when that is one of the dialect's string classes, since an
+        extraction alone gives the plain ``str`` a ``TString`` is not.
+        """
+        kind = self.typeof(target)
+        name = kind.name if kind is not None else "double"
+        read = f"extracted({stream}, {self.value(target)}, {name!r})"
+        if kind is not None and not kind.pointer and name in active().string_classes:
+            return f"{self.class_expr(kind.value())}({read})"
+        return read
+
+    def _stream(self, node: Expr) -> str:
+        """The stream a read in an expression reads from, which the Python names twice."""
+        if not isinstance(node, Name):
+            why = "reading inside an expression from a stream that is not a variable"
+            raise self.refuse(why, node)
+        return self.value(node)
+
+    def _find_if(self, func: Name, node: Call) -> Out | None:
+        """``std::find_if(first, last, pred)`` over library iterators: what it finds, or None."""
+        if len(node.args) != 3 or self._container_end(node.args[0]) is not None:
+            why = "std::find_if over a container, whose iterator Python has none of"
+            raise self.refuse(why, node)
+        args = ", ".join(self.value(arg) for arg in node.args)
+        return f"find_if({args})", P.POSTFIX
+
+    def _unsupported(self, func: Name, node: Call) -> Out | None:
+        raise self.refuse(f"{func.text}() where its result is used", node)
+
+    def extreme_element(self, operand: Expr) -> str | None:
+        func = operand.func if isinstance(operand, Call) else None
+        if not isinstance(func, Name) or func.last not in EXTREMES or self.symbol(func):
+            return None
+        assert isinstance(operand, Call)
+        if len(operand.args) != 2:
+            raise self.refuse(f"std::{func.last} with a comparison of its own", operand)
+        container, start, stop = self.iterator_range(operand.args[0], operand.args[1], operand)
+        return f"{EXTREMES[func.last]}({container}[{start}:{'' if stop == 'None' else stop}])"
+
+    def _sort(self, func: Name, node: Call) -> Out | None:
+        helper = "sort_range" if func.last in ("sort", "stable_sort") else "reverse_range"
+        if len(node.args) < 2:
+            raise self.refuse(f"std::{func.last} without a range", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        extra = "".join(f", {self.value(arg)}" for arg in node.args[2:3])
+        return f"{helper}({container}, {start}, {stop}{extra})", P.POSTFIX
+
+    def _replace(self, func: Name, node: Call) -> Out | None:
+        """``std::replace(first, last, old, new)``: every ``old`` in the range made ``new``.
+
+        A container's range is written where it lies. A ``std::string`` is Python's
+        ``str``, which no write reaches in place, so the variable keeps the text the call
+        leaves - as it does for a ``strcpy`` into a ``char`` array - and the range has to
+        be the whole of it.
+        """
+        if len(node.args) != 4:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        old, new = self._as_char(node.args[2]), self._as_char(node.args[3])
+        owner = self._whole_string(node.args[0], node.args[1], node)
+        if owner is not None:
+            return f"({owner} := {owner}.replace({old}, {new}))", P.POSTFIX
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return f"replace_range({container}, {start}, {stop}, {old}, {new})", P.POSTFIX
+
+    def _as_char(self, expr: Expr) -> str:
+        """A value of ``char`` type as the one-character string a ``str`` takes."""
+        found = self.typeof(expr)
+        if found is not None and found.is_char:
+            return f"chr({self.value(expr)})"
+        return self.value(expr)
+
+    def _whole_string(self, first: Expr, last: Expr, node: Expr) -> str | None:
+        """``s.begin(), s.end()`` of one string variable: its name, which keeps the text.
+
+        Only the whole of a string can be replaced this way - the text the call leaves goes
+        back into the variable - so any other range of one is refused rather than left to
+        fail as a write into a ``str``.
+        """
+        own = self._string_owner(first)
+        if own is None:
+            return None
+        text = self.value(own)
+        if self._container_end(first) != (text, "0") or self._container_end(last) != (text, "None"):
+            raise self.refuse("a range of a std::string that is not the whole of it", node)
+        return text
+
+    def _string_owner(self, first: Expr) -> Expr | None:
+        """The ``std::string`` variable a ``.begin()`` is called on, when that is what it is.
+
+        ``s.begin() + 1`` is still a place in ``s``, so the arithmetic is looked through.
+        """
+        while isinstance(first, Binary) and first.op in ("+", "-"):
+            first = first.left
+        if not isinstance(first, Call) or not isinstance(first.func, Member):
+            return None
+        own = first.func.obj
+        return own if isinstance(own, Name) and self._own_string(own) else None
+
+    def _own_string(self, expr: Expr) -> bool:
+        """Does ``expr`` hold a ``std::string``, which Python's ``str`` stands for?"""
+        kind = self.typeof(expr)
+        return kind is not None and kind.is_string and not kind.pointer and not kind.dims
+
+    def _sorted(self, func: Name, node: Call) -> Out | None:
+        """``std::is_sorted(begin, end[, less])``: whether the range is in order, as C++ asks it
+        - no element less than the one before it - which a range of this kit answers in one pass."""
+        if len(node.args) not in (2, 3):
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        extra = "".join(f", {self.value(arg)}" for arg in node.args[2:3])
+        return f"sorted_range({container}, {start}, {stop}{extra})", P.POSTFIX
+
+    def _size(self, func: Name, node: Call) -> Out | None:
+        """``std::size(x)``: how many elements ``x`` holds - a container, an array, a string."""
+        if len(node.args) != 1:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        return f"size_of({self.value(node.args[0])})", P.POSTFIX
+
+    def _equal(self, func: Name, node: Call) -> Out | None:
+        """``std::equal(first1, last1, first2[, pred])``: two ranges compared element by element."""
+        if len(node.args) not in (3, 4):
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        other, begin = self._iterator(node.args[2], node, "first")
+        extra = "".join(f", {self.value(arg)}" for arg in node.args[3:4])
+        return f"equal_ranges({container}, {start}, {stop}, {other}, {begin}{extra})", P.POSTFIX
+
+    def _accumulate(self, func: Name, node: Call) -> Out | None:
+        """``std::accumulate(first, last, init[, op])``: the sum, or the fold ``op`` makes."""
+        if len(node.args) not in (3, 4):
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        stop_text = "" if stop == "None" else stop
+        items = f"{container}[{start}:{stop_text}]"
+        first = self.value(node.args[2])
+        if len(node.args) == 4:
+            return f"accumulate_op({items}, {first}, {self.value(node.args[3])})", P.POSTFIX
+        return f"sum({items}, {first})", P.POSTFIX
+
+    def _for_each(self, func: Name, node: Call) -> Out | None:
+        """``std::for_each(first, last, f)``: ``f`` over the range, and ``f`` back."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        values = ", False" if _takes_a_value(node.args[2]) else ""
+        return (f"for_each_range({container}, {start}, {stop}, {self.value(node.args[2])}{values})",
+                P.POSTFIX)
+
+    def _count_if(self, func: Name, node: Call) -> Out | None:
+        """``std::count_if(first, last, pred)``: how many the predicate answers true for."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        predicate = self.value(node.args[2])
+        return f"count_if_range({container}, {start}, {stop}, {predicate})", P.POSTFIX
+
+    def _find(self, func: Name, node: Call) -> Out | None:
+        """``std::find(first, last, value)``: the index it stopped at - ``last`` for no match."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return (f"find_range({container}, {start}, {stop}, {self.value(node.args[2])})",
+                P.POSTFIX)
+
+    def _fill_n(self, func: Name, node: Call) -> Out | None:
+        """``std::fill_n(first, n, value)``: ``n`` elements set, and the index past them."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start = self._iterator(node.args[0], node, "begin")
+        count, value = self.value(node.args[1]), self.value(node.args[2])
+        return f"fill_n_at({container}, {start}, {count}, {value})", P.POSTFIX
+
+    def _advance(self, func: Name, node: Call) -> Out | None:
+        """``std::advance(it, n)``: the iterator moved ``n`` along, in place."""
+        if len(node.args) != 2:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        return f"advance({self.value(node.args[0])}, {self.value(node.args[1])})", P.POSTFIX
+
+    def _generate(self, func: Name, node: Call) -> Out | None:
+        """``std::generate(first, last, gen)``: each slot given ``gen()``'s next value."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return (f"generate_range({container}, {start}, {stop}, {self.value(node.args[2])})",
+                P.POSTFIX)
+
+    def _iota(self, func: Name, node: Call) -> Out | None:
+        """``std::iota(first, last, value)``: the range filled with counting numbers."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return (f"iota_range({container}, {start}, {stop}, {self.value(node.args[2])})",
+                P.POSTFIX)
+
+    def iterator_range(self, first: Expr, last: Expr, node: Expr) -> tuple[str, str, str]:
+        """``v.begin(), v.end()`` or ``a, a + n``: the container, start and stop they mean."""
+        container, start = self._iterator(first, node, "begin")
+        other, stop = self._iterator(last, node, "end")
+        if other != container:
+            raise self.refuse("a range whose two ends are in different containers", node)
+        return container, start, stop
+
+    def _iterator(self, it: Expr, node: Expr, end: str) -> tuple[str, str]:
+        ends = self._container_end(it)
+        if ends is not None:
+            return ends
+        if isinstance(it, Binary) and it.op == "+":
+            base, start = self._iterator(it.left, node, end)
+            moved = self.value(it.right)
+            return base, moved if start == "0" else f"{start} + {moved}"
+        addressed = self._element_pointer(it)
+        if addressed is not None:
+            return addressed
+        found = self.typeof(it)
+        if found is not None and (found.is_array or found.is_pointer):
+            return self.value(it), "0"
+        raise self.refuse("an iterator this translator cannot follow back to its container", node)
+
+    def _free_end(self, it: Expr) -> tuple[str, str] | None:
+        """``std::begin(v)``/``std::end(v)`` as ``(v, 0)``/``(v, None)``, or nothing.
+
+        The standard's free functions are the two positions ``v.begin()`` and ``v.end()``
+        are, and a one-argument call that is not one of them is no range at all.
+        """
+        if not (isinstance(it, Call) and isinstance(it.func, Name) and len(it.args) == 1):
+            return None
+        if it.func.last not in FREE_ENDS_NAMES:
+            return None
+        if len(it.func.parts) != 1 and it.func.parts[0] != "std":
+            return None
+        return self.value(it.args[0]), FREE_ENDS[it.func.last]
+
+    def _element_pointer(self, it: Expr) -> tuple[str, str] | None:
+        """``&v[i]`` and ``&v.front()`` as the range end they are: the vector, and the offset.
+
+        C++ hands an algorithm the pointer into the vector's own buffer, and the
+        algorithm writes back through it, so the range names the vector and an
+        index rather than a copy of the elements from there on.
+        """
+        if not isinstance(it, Unary) or it.op != "&":
+            return None
+        target = it.operand
+        if isinstance(target, Index):
+            return self.value(target.obj), self.value(target.index)
+        if isinstance(target, Call) and isinstance(target.func, Member):
+            return self._element_call_end(target)
+        return None
+
+    def _element_call_end(self, call: Call) -> tuple[str, str] | None:
+        """``&v.front()`` as ``(v, 0)`` and ``&v.at(i)`` as ``(v, i)``."""
+        assert isinstance(call.func, Member)
+        first = self.value(call.func.obj)
+        if call.func.name == "front" and not call.args:
+            return first, "0"
+        if call.func.name == "at" and len(call.args) == 1:
+            return first, self.value(call.args[0])
+        return None
+
+    def _container_end(self, it: Expr) -> tuple[str, str] | None:
+        """``v.begin()`` as ``(v, 0)`` and ``v.end()`` as ``(v, None)``: where a range starts.
+
+        The standard's free functions are the same two positions: ``std::begin(v)`` is
+        ``v.begin()`` and ``std::end(v)`` is ``v.end()``, which is what ROOT's own
+        ``for_each(std::begin(c), std::end(c), f)`` writes.
+        """
+        free = self._free_end(it)
+        if free is not None:
+            return free
+        if not isinstance(it, Call) or it.args or not isinstance(it.func, Member):
+            return None
+        position = ITERATOR_ENDS.get(it.func.name)
+        return (self.value(it.func.obj), position) if position is not None else None
+
+    _LIBRARY: ClassVar[dict[str, Callable[[CallEmitter, Name, Call], Out | None]]] = {
+        "unique_ptr": _smart,
+        "shared_ptr": _smart,
+        "make_unique": _make,
+        "make_shared": _make,
+        "exit": _exit,
+        "abort": _exit,
+        "sort": _sort,
+        "stable_sort": _sort,
+        "reverse": _sort,
+        "replace": _replace,
+        "size": _size,
+        "equal": _equal,
+        "accumulate": _accumulate,
+        "generate": _generate,
+        "iota": _iota,
+        "is_sorted": _sorted,
+        "for_each": _for_each,
+        "count_if": _count_if,
+        "find": _find,
+        "fill_n": _fill_n,
+        "advance": _advance,
+        "sprintf": _unsupported,
+        "snprintf": _unsupported,
+        "strcpy": _unsupported,
+        "strcat": _unsupported,
+        "swap": _unsupported,
+        "max_element": _unsupported,
+        "min_element": _unsupported,
+        "find_if": _find_if,
+        "getline": _getline_value,
+    }
+
+    # -- methods -----------------------------------------------------------------
+
+    def method_call(self, func: Member, node: Call) -> Out:
+        if node is self.vector_draw:  # the draw a fill loop takes all at once (see counted)
+            given = ", ".join(filter(None, (self.arguments(node), f"n={self.vector_count}")))
+            return f"{self.value(func)}({given})", P.POSTFIX
+        owner = self.typeof(func.obj)
+        instance = self.method_instance(owner, func, node)
+        if instance is not None:
+            return f"{instance}({self.value(func.obj)}, {self.arguments(node)})", P.POSTFIX
+        special = (
+            self._typed_method(owner, func, node)
+            if owner is not None
+            else self._untyped_method(func, node)
+        )
+        if special is not None:
+            return special
+        return f"{self.value(func)}({self.arguments(node)})", P.POSTFIX
+
+    def _untyped_method(self, func: Member, node: Call) -> Out | None:
+        """A method of an object whose type is not known, that only one kind of object has."""
+        if node.args or func.arrow:
+            return None
+        if func.name == "c_str":
+            # Only a std::string has c_str(), and a std::string is a str here, whoever made it.
+            return f"cstr({self.value(func.obj)})", P.POSTFIX
+        if func.name in ("release", "get"):
+            # A unique_ptr's: what it holds, unless the object has a method of its own by name.
+            return f"pointee({self.value(func.obj)}, {func.name!r})", P.POSTFIX
+        if func.name in ("empty", "size", "length"):
+            # A std::string or container a library handed back is a str or a list here.
+            return f"std_member({self.value(func.obj)}, {func.name!r})", P.POSTFIX
+        return None
+
+    def _typed_method(self, owner: CType, func: Member, node: Call) -> Out | None:
+        """A member of a string, a smart pointer or an exception, rewritten as Python's."""
+        if owner.is_string and not owner.dims:
+            return self._string_method(func, node)
+        if owner.is_smart and not func.arrow:
+            return self._smart_method(func, node)
+        if func.name == "what" and "exception" in owner.name:
+            return f"str({self.value(func.obj)})", P.POSTFIX
+        return None
+
+    def _string_method(self, func: Member, node: Call) -> Out:
+        obj = self.value(func.obj)
+        args = [self.value(arg) for arg in node.args]
+        rewrite = STRING_METHODS.get(func.name) or active().string_methods.get(func.name)
+        if rewrite is None:
+            raise self.refuse(f"std::string::{func.name}()", node)
+        return rewrite(obj, args), P.POSTFIX
+
+    def _smart_method(self, func: Member, node: Call) -> Out:
+        if func.name in ("get", "release", "operator->"):
+            return self.expr(func.obj)
+        raise self.refuse(f"the smart pointer's {func.name}() where its result is used", node)
+
+    # -- assigning through a returned reference ------------------------------------
+
+    def call_assignment(self, node: Assign, result: bool = True) -> str:
+        """``f(i) = v``: what the call returns a reference to, written through the runtime."""
+        target = node.target
+        assert isinstance(target, Call)
+        if node.op != "=" and not all(_plain(arg) for arg in target.args):
+            return self._compound_call(node, target, result)
+        func = target.func
+        into = isinstance(func, Name) and self._names_class(func)
+        value = self._called_value(node, into)
+        args = _tuple([self.value(arg) for arg in target.args])
+        if isinstance(func, Member):
+            return self._method_assignment(func, target, args, value)
+        self._own_reference(func, "its operator()", node)
+        if into:
+            # ``Column(a, 0) = 1.0``: a temporary built, and assigned into.
+            return f"assign_into({self.value(target)}, {value})"
+        return f"assign_call({self.at(func, P.POSTFIX)}, {args}, {value})"
+
+    def _called_value(self, node: Assign, into: bool) -> str:
+        """What ``f(i) = v`` stores. ``Column(a, 0) = x`` - ``into`` a temporary - goes to the
+        temporary's own operator=, which takes ``x`` as it is (a vector written into a matrix's
+        column), so ``x`` is not first made into the temporary's class."""
+        if into and node.op == "=":
+            return self.value(node.value)
+        return self.assigned_value(node)
+
+    def _compound_call(self, node: Assign, target: Call, result: bool) -> str:
+        """``v(v.GetUpb()) += 1``: the call's arguments evaluated once, not once to read and
+        again to write - through a reference to what it returns, which the runtime reads and
+        writes back. The right side goes first, as C++17 sequences ``E1 op= E2``."""
+        reference = self._call_reference(target, node)
+        return self.assigned_reference(node, reference) + (".value" if result else "")
+
+    def _call_reference(self, target: Call, node: Assign) -> str:
+        """What reads and writes, as ``.value``, the reference ``target`` returns."""
+        func = target.func
+        args = _tuple([self.value(arg) for arg in target.args])
+        if isinstance(func, Member):
+            self._own_reference(func.obj, f"its method {func.name}", target)
+            obj = self.value(func.obj)
+            if self._element_method(func, target):
+                return f"ItemRef({obj}, {self.value(target.args[0])})"
+            return f"CallRef({obj}, {args}, {func.name!r})"
+        self._own_reference(func, "its operator()", node)
+        if isinstance(func, Name) and self._names_class(func):
+            return f"HeldRef({self.value(target)})"
+        return f"CallRef({self.at(func, P.POSTFIX)}, {args})"
+
+    def _method_assignment(self, func: Member, target: Call, args: str, value: str) -> str:
+        """``obj.m(args) = v``: an element for ``at``, else through the runtime's ``Set``/copy."""
+        self._own_reference(func.obj, f"its method {func.name}", target)
+        obj = self.value(func.obj)
+        if self._element_method(func, target):
+            return f"set_item({obj}, {self.value(target.args[0])}, {value})"
+        return f"assign_method({obj}, {func.name!r}, {args}, {value})"
+
+    def _element_method(self, func: Member, target: Call) -> bool:
+        """``v.at(i)`` or a reader's ``At(i)``: an element of the object, stored as one."""
+        reader = self.reader_method(func, "array")
+        at_reader = func.name == "At" and reader is not None and reader.scalar
+        return (func.name == "at" or at_reader) and len(target.args) == 1
+
+    def _names_class(self, func: Name) -> bool:
+        symbol = self.symbol(func)
+        if symbol is not None:
+            return symbol.kind == "class"
+        return looks_like_type(func.parts, set(self.program.classes))
+
+    def _own_reference(self, obj: Expr, what: str, node: Expr) -> None:
+        """Refuse a reference one of the macro's own classes returns: Python returns a value."""
+        found = self.typeof(obj)
+        if found is not None and found.name in self.program.classes:
+            why = f"assigning to what the macro's class {found.name} returns from {what}"
+            raise self.refuse(why, node)
+
+    # -- converting stores ---------------------------------------------------------
+
+    def store(self, ctype: CType | None, node: Expr) -> str:
+        """``node`` as stored into a ``ctype``: converted as C converts on assignment."""
+        if ctype is None or ctype.is_array:
+            return self.value(node)
+        if isinstance(node, InitList) and node.ctype is None:
+            if is_container(ctype):
+                # ``fVec = {17., 18.}`` where ``fVec`` is a ``std::vector``: C++ picks the
+                # container's ``initializer_list`` assignment, so the target stays one.
+                items = ", ".join(self.value(item) for item in node.items)
+                return self._container_of(ctype, items)
+            if ctype.scalar:
+                return self.store(ctype, node.items[0]) if node.items else zero(ctype)
+        if ctype.scalar:
+            return self._arithmetic_store(ctype, node)
+        return self._object_store(ctype, node)
+
+    def _object_store(self, ctype: CType, node: Expr) -> str:
+        """``node`` stored into an object: a string class made of a C string, built to be
+        converted, copied - which Python would otherwise share - or shared as it is; a pointer
+        to an object set to ``0`` is null, which ``if (p)`` then finds it to be."""
+        streamed = self._rest_of_a_stream(ctype, node)
+        if streamed is not None:
+            return streamed
+        built = self._built_from(ctype, node)
+        if built is not None:
+            return built
+        if self._copied(ctype, node):
+            return f"value_copy({self.value(node)})"
+        if ctype.is_object_pointer and isinstance(node, Name) and self.symbol(node) is None:
+            # ``TDirectory *d = gDirectory;``: the pointer as it is now, not a library global
+            # that follows what is current.
+            return f"pointer_now({self.value(node)})"
+        return self.value(node)
+
+    def _rest_of_a_stream(self, ctype: CType, node: Expr) -> str | None:
+        """``s = std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>())``:
+        the rest of the stream, which is what the two iterators mean and what the *declaration*
+        form of the same construction already answered (``emit_vars._string_of``)."""
+        if ctype.pointer or not ctype.is_string or not isinstance(node, Call) or not node.args:
+            return None
+        from .emit_vars import _streambuf  # the two emitters are one module apart
+
+        stream = _streambuf(node.args[0])
+        return None if stream is None else f"stream_rest({self.value(stream)})"
+
+    def _built_from(self, ctype: CType, node: Expr) -> str | None:
+        """``node`` as the object ``ctype`` builds of it, or ``None`` when it builds none."""
+        braced = self._from_a_braced_list(ctype, node)
+        if braced is not None:
+            return braced
+        if ctype.pointer and _is_null(node):
+            # ``char *p = 0`` is the null pointer as much as ``TObject *o = 0`` is: ROOT's own
+            # MainEvent.C leaves an unused argument null and asks ``if (arg)`` before using it.
+            return "None"
+        if self._made_string(ctype, node):
+            return f"{self.host_name(ctype.name.split('::'))}({self.value(node)})"
+        if self._converted_from_pointer(ctype, node) or self._converted_from_class(ctype, node):
+            return f"{self.class_expr(ctype)}({self.value(node)})"
+        return None
+
+    def _from_a_braced_list(self, ctype: CType, node: Expr) -> str | None:
+        """``p = {1, 2}`` of a class: C++ builds a ``P`` from the braced list and assigns it, so
+        the variable keeps its class where a Python list would have taken its place."""
+        if not isinstance(node, InitList) or node.ctype is not None or ctype.pointer:
+            return None
+        items = ", ".join(self.value(item) for item in node.items)
+        return f"{self.class_expr(ctype)}({items})"
+
+    def _made_string(self, ctype: CType, node: Expr) -> bool:
+        """Is a C string stored into one of the dialect's string classes - ``TString s;
+        s = "a"`` - which builds one of the class rather than make the variable a ``str``?"""
+        if ctype.pointer or ctype.name not in active().string_classes:
+            return False
+        found = self.typeof(node)
+        return found is not None and found.is_string
+
+    def _converted_from_pointer(self, ctype: CType, node: Expr) -> bool:
+        """Is ``T x = p`` - or ``x = p`` - an object built from a pointer by ``T``'s converting
+        constructor or assignment? A pointer can be nothing else to an object held by value."""
+        if _not_by_value(ctype):
+            return False
+        found = self.typeof(node)
+        return found is not None and found.is_object_pointer and not found.is_smart
+
+    def _converted_from_class(self, ctype: CType, node: Expr) -> bool:
+        """Is ``T x = v`` a ``T`` built out of a class that is neither ``T`` nor one of its bases?
+
+        C++ copy-initialisation of a ``T`` from another class type is ``T``'s converting
+        constructor - ``TMatrixD m = THaarMatrixD(order)``, which forces the lazy matrix into
+        the one built here - or no C++ at all, so building the ``T`` is what the macro meant;
+        sharing the object, which Python would do, is neither.
+        """
+        if _not_by_value(ctype):
+            return False
+        found = self.typeof(node)
+        if found is None or found.pointer or not found.is_class:
+            return False
+        return not self._same_class(ctype, found)
+
+    def _same_class(self, ctype: CType, found: CType) -> bool:
+        """Is ``found`` the class ``ctype`` names, or one the program derives from it?
+
+        The walk goes up ``found``'s first bases, which ends because C++ has no cycle of them.
+        """
+        tail = ctype.name.split("::")[-1]
+        name: str | None = found.name
+        while name is not None:
+            if name.split("::")[-1] == tail:
+                return True
+            name = self._first_base(name)
+        return False
+
+    def _first_base(self, name: str) -> str | None:
+        """The class ``name``'s first base, or ``None`` when the program declares none."""
+        info = self.program.classes.get(name.split("::")[-1])
+        bases = [base.ctype.name for base in info.decl.bases] if info is not None else []
+        return bases[0] if bases else None
+
+    def _copied(self, ctype: CType, node: Expr) -> bool:
+        """Is ``T b = a`` a copy of an object - which Python would otherwise share, not copy?"""
+        return _copy_store(ctype, node, self.typeof(node))
+
+    def _arithmetic_store(self, ctype: CType, node: Expr) -> str:
+        source = self.typeof(node)
+        if ctype.is_bool:
+            return self._bool_store(source, node)
+        if ctype.integral:
+            return self._integral_store(ctype, source, node)
+        if ctype.name == "float":
+            value = self.value(node)
+            return value if self.single(node) else f"f32({value})"
+        return self._double_store(source, node)
+
+    def _bool_store(self, source: CType | None, node: Expr) -> str:
+        if source is not None and source.is_bool:
+            return self.value(node)
+        return f"bool({self.condition(node)})"
+
+    def _double_store(self, source: CType | None, node: Expr) -> str:
+        if isinstance(node, Literal) and node.kind in ("int", "char"):
+            return repr(float(node.value))
+        if source is not None and (source.integral or self._converts(source)):
+            return f"float({self.value(node)})"
+        return self.value(node)
+
+    def _converts(self, source: CType) -> bool:
+        """Is ``source`` a class of the program's that converts itself to a number?"""
+        info = self.program.classes.get(source.name) if not source.pointer else None
+        return info is not None and any(conversion(name) for name in info.methods)
+
+    def _integral_store(self, ctype: CType, source: CType | None, node: Expr) -> str:
+        text = self.value(node)
+        if source is not None and source.name == ctype.name and source.scalar:
+            return text
+        if isinstance(node, Literal) and node.kind in ("int", "char", "bool"):
+            return str(_wrapped(int(node.value), ctype))
+        if source is not None and not source.pointer and source.name in self.program.classes:
+            # A class of the program's converts to a number only by an ``operator`` of its own
+            # (or one it inherits): C++ refuses the cast outright where there is none, so the
+            # translation says so rather than leaving Python's ``int()`` to fail at run. The
+            # conversion makes the whole number first - by whatever operator the class has -
+            # and the target's width narrows it after, as C++ narrows a converted value.
+            dunders = self._number_conversions(source)
+            if "__int__" in dunders:
+                whole = f"int({text})"
+            elif "__float__" in dunders:
+                whole = f"int(float({text}))"
+            elif "__bool__" in dunders:
+                whole = f"int(bool({text}))"
+            else:
+                raise self.refuse(
+                    f"a conversion of {source.name} to {ctype.name}, which the class does not "
+                    f"declare - no operator of its own or of a base converts to a number, and "
+                    f"C++ refuses the same cast; cast a member, or give the class an "
+                    f"operator {ctype.name}",
+                    node,
+                )
+            wrap = WRAPS.get(ctype.name)
+            return f"{wrap}({whole})" if wrap is not None else whole
+        wrap = WRAPS.get(ctype.name)
+        if wrap is not None:
+            return f"{wrap}({text})"
+        return text if _plain_integer(source) else f"int({text})"
+
+    def _number_conversions(self, source: CType) -> frozenset[str]:
+        """The number conversions a class of the program's declares, its bases' inherited
+        with its own: the dunders the translation gives them - ``__int__``, ``__float__``,
+        ``__bool__``."""
+        info = self.program.classes.get(source.name)
+        if info is None:
+            return frozenset()
+        found = {dunder for name in info.methods if (dunder := _dunder_of(name)) is not None}
+        for base in info.decl.bases:
+            found |= self._number_conversions(base.ctype)
+        return frozenset(found)
+
+
+def _plain_integer(source: CType | None) -> bool:
+    return source is not None and source.integral and not source.is_bool
+
+
+def _wrapped(value: int, ctype: CType) -> int:
+    bits = {"u8": 8, "i8": 8, "u16": 16, "i16": 16, "u32": 32, "u64": 64}
+    wrap = WRAPS.get(ctype.name)
+    if wrap is None:
+        return value
+    width = bits[wrap]
+    value &= (1 << width) - 1
+    if wrap.startswith("i") and value >> (width - 1):
+        value -= 1 << width
+    return value
+
+
+def _runtime_method(name: str) -> Callable[[str, list[str]], str]:
+    """A string member the runtime has a function of the same name for, the string first."""
+    return lambda obj, args: f"{name}({', '.join([obj, *args])})"
+
+
+#: ``std::string``'s members, as the Python over a ``str`` that does what each does.
+STRING_METHODS: dict[str, Callable[[str, list[str]], str]] = {
+    "c_str": lambda obj, args: obj,
+    "data": lambda obj, args: obj,
+    "size": lambda obj, args: f"len({obj})",
+    "length": lambda obj, args: f"len({obj})",
+    "empty": lambda obj, args: f"(len({obj}) == 0)",
+    "substr": lambda obj, args: f"substr({', '.join([obj, *args])})",
+    "find": lambda obj, args: f"find({', '.join([obj, *args])})",
+    "rfind": lambda obj, args: f"rfind({', '.join([obj, *args])})",
+    **{
+        name: _runtime_method(name)
+        for name in ("find_first_of", "find_last_of", "find_first_not_of", "find_last_not_of")
+    },
+    "compare": lambda obj, args: f"strcmp({obj}, {args[0]})",
+    "at": lambda obj, args: f"char_at({obj}, {args[0]})",
+    "front": lambda obj, args: f"char_at({obj}, 0)",
+    "back": lambda obj, args: f"char_at({obj}, len({obj}) - 1)",
+}
