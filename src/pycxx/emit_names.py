@@ -49,8 +49,8 @@ STD = {
         defaultfloat ostringstream ofstream ifstream istringstream sqrt cbrt exp exp2 expm1 log
         log10 log2 log1p pow sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh fabs
         floor ceil trunc fmod hypot erf erfc tgamma lgamma isnan isinf isfinite copysign
-        fmin fmax to_string stoi stod min max strlen strcmp atoi atof tolower toupper thread mutex
-        recursive_mutex lock_guard unique_lock scoped_lock atomic condition_variable ref
+        fmin fmax to_string stoi stod min max strlen strcmp atoi atof tolower toupper getenv thread
+        mutex recursive_mutex lock_guard unique_lock scoped_lock atomic condition_variable ref
         cref""".split()
     },
     "string": "str",
@@ -357,6 +357,9 @@ class NameEmitter(Inference):
 
     def _plain(self, node: Name) -> Out:
         name = node.last
+        macro = self._function_macro(name)
+        if macro is not None:
+            return repr(macro), P.ATOM
         dialect = active()
         known = _known_plain(name)
         if known is not None:
@@ -369,6 +372,22 @@ class NameEmitter(Inference):
             # class and its bases first, and only the object knows what its base has.
             return f"inherited(self, {name!r}, {dialect.host})" + self.targs(node.targs), P.POSTFIX
         return self.host_name([name]) + self.targs(node.targs), P.POSTFIX
+
+    def _function_macro(self, name: str) -> str | None:
+        """``__func__``, ``__FUNCTION__``, ``__PRETTY_FUNCTION__`` inside a C++ function."""
+        if name not in ("__func__", "__FUNCTION__", "__PRETTY_FUNCTION__"):
+            return None
+        func = self.scope.function
+        if not isinstance(func, Function):
+            return ""
+        if name != "__PRETTY_FUNCTION__":
+            return func.name
+        qual = f"{self.scope.klass}::{func.name}" if self.scope.klass else func.name
+        params = ", ".join(type_text(param.ctype) for param in func.params)
+        if func.kind in ("constructor", "destructor"):
+            return f"{qual}({params})"
+        ret = type_text(func.returns) if func.returns is not None else "void"
+        return f"{ret} {qual}({params})"
 
     def _library_member(self, name: str) -> bool:
         """Is an undeclared ``name`` in a method of a class derived from a library's class,

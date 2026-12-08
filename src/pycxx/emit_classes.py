@@ -135,7 +135,7 @@ class ClassEmitter(FunctionEmitter):
         for nested in info.types:
             self.top(nested)
         py = self._class_symbol(decl.name).py
-        bases = [self._base(base.ctype) for base in decl.bases]
+        bases = self._ordered_bases(decl)
         self.out.blank(2 if self.scope.kind == "module" else 1)
         self.out.line(f"class {py}({', '.join(bases)}):" if bases else f"class {py}:", decl.where)
         template = set(decl.template or [])
@@ -156,6 +156,22 @@ class ClassEmitter(FunctionEmitter):
         symbol = self.class_symbols.get(name) or self.lookup(name)
         assert symbol is not None, f"every class is declared before it is written: {name}"
         return symbol
+
+    def _ordered_bases(self, decl: ClassDecl) -> list[str]:
+        """Base expressions in C3-consistent order: drop a base already inherited via another."""
+        ancestors: list[set[str]] = []
+        for base in decl.bases:
+            other = self.program.classes.get(base.ctype.name)
+            ancestors.append({k.name for k in self._lineage(other)[1:]} if other else set())
+        kept: list[str] = []
+        for index, base in enumerate(decl.bases):
+            if any(base.ctype.name in anc for other_idx, anc in enumerate(ancestors)
+                   if other_idx != index):
+                continue
+            expr = self._base(base.ctype)
+            if expr not in kept:
+                kept.append(expr)
+        return kept
 
     def _base(self, ctype: CType) -> str:
         if ctype.name in self.program.classes:
@@ -376,7 +392,11 @@ class ClassEmitter(FunctionEmitter):
             )
 
         if any(func.template is not None for func in funcs):
-            self.generic(write, lambda why: self._uninstantiated_method(funcs[0], py, why))
+            def wrapped() -> None:
+                write()
+                self.out.line(f"{py} = function_template({py})", funcs[0].where)
+
+            self.generic(wrapped, lambda why: self._uninstantiated_method(funcs[0], py, why))
         else:
             write()
 
