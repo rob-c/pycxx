@@ -13,6 +13,7 @@ from typing import Any as Any
 import numpy as np
 from pycppstd.buffers import CharBuffer as CharBuffer
 from pycppstd.buffers import text_into as text_into
+from pycppstd.containers import string as _std_string
 from pycppstd.objects import AN_OBJECT as AN_OBJECT
 from pycppstd.objects import DTYPES as DTYPES
 from pycppstd.objects import INTEGRAL as INTEGRAL
@@ -101,6 +102,8 @@ __all__ = [
     "AN_OBJECT",
     "uninstantiated",
     "what_of",
+    "char_joined",
+    "default_filled",
     "inherited",
     "base_member",
     "release",
@@ -263,6 +266,39 @@ def what_of(error: Any) -> Any:
         return own()
     given = getattr(error, "args", ())
     return str(given[0]) if len(given) == 1 else str(error)
+
+
+#: What a ``char`` is when a translated program runs: a number, of Python's or of an array's.
+_CHARS = (int, np.integer)
+
+#: What text is when one runs: Python's own, and the ``std::string`` a container holds.
+_TEXTS = (str, _std_string)
+
+
+def char_joined(left: Any, right: Any) -> Any:
+    """``left + right`` where one is a ``char`` and what the other is was not known when the
+    program was translated.
+
+    A ``char`` is the number of its character here. Added to a number it is that number, as
+    it is in C++; added to text - the element of a ``std::vector<std::string>``, what a
+    library's call gave - it is the character joined on, which is what the string's own
+    ``operator+`` does and Python's ``str`` would refuse a number.
+    """
+    if isinstance(right, _CHARS) and isinstance(left, _TEXTS):
+        return left + chr(right)
+    if isinstance(left, _CHARS) and isinstance(right, _TEXTS):
+        return chr(left) + right
+    return left + right
+
+
+def default_filled(made: Any, default: Any) -> Any:
+    """``std::vector<T> v(n)`` of a class the container does not know how to build: ``made``,
+    with each element it left empty the object ``default()`` builds - one each, as C++
+    constructs them, and none where the container built its own."""
+    for index in range(len(made)):
+        if made[index] is None:
+            made[index] = default()
+    return made
 
 
 def sizeof_value(value: Any) -> int:

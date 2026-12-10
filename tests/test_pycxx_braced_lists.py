@@ -1,0 +1,177 @@
+"""A braced list is built as what it is given to: the program's own class, or a container.
+
+``std::vector<Sample> data{{"a", 0u, {"f*.root"}, {{{"tree", "f.root"}}}}}`` names no type
+inside its braces: C++ works each one out from what it initialises - an element of the
+vector, a parameter of ``Sample``'s constructor, a field of an aggregate. A library's
+container can turn a list of numbers into its elements, and cannot build a class only the
+program knows, so the translation builds those where it can see the type. What each program
+prints here is what it prints compiled.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pycxx import run_program, translate
+
+#: A fixture as ROOT's ``dataframe_datasetspec.cxx`` writes its own: samples of file globs
+#: and, per glob, the trees it matches - a class with a constructor holding an aggregate.
+FIXTURE = r"""
+#include <cstdio>
+#include <string>
+#include <vector>
+typedef unsigned long long Entry;
+struct Tree { std::string tree; std::string file; Entry start; Entry end; };
+struct Sample {
+   std::string name;
+   std::vector<std::string> globs;
+   std::vector<std::vector<Tree>> trees;
+   Sample(const std::string &n, const std::vector<std::string> &g,
+          const std::vector<std::vector<Tree>> &t) : name(n), globs(g), trees(t) {}
+   unsigned long long Ends(const std::vector<Tree> &more) const {
+      unsigned long long n = 0;
+      for (const auto &group : trees) for (const auto &t : group) n += t.end;
+      for (const auto &t : more) n += t.end;
+      return n;
+   }
+};
+std::vector<Sample> data{
+   {"simulated", {"f0*.root"}, {{{"tree", "f0.root", 0u, 4u}, {"tree", "f00.root", 4u, 9u}}}},
+   {"real", {"f1.root", "f11*.root"},
+    {{{"subTree", "f1.root", 15u, 22u}}, {{"subTree", "f11.root", 22u, 30u}}}}};
+size_t count(const std::vector<std::string> &v) { return v.size(); }
+Tree made() { return {"m", "f", 5u, 6u}; }
+int main() {
+   for (const auto &d : data) {
+      printf("%s %zu %zu:", d.name.c_str(), d.globs.size(), d.trees.size());
+      for (const auto &group : d.trees)
+         for (const auto &t : group)
+            printf(" %s/%s[%llu,%llu]", t.file.c_str(), t.tree.c_str(), t.start, t.end);
+      printf("\n");
+   }
+   Sample s{"n", {"g", "h"}, {{{"t", "f", 0u, 1u}}}};
+   printf("%zu %zu %s %llu\n", count({"a", "b", "c"}), s.globs.size(), s.trees[0][0].file.c_str(),
+          s.Ends({{"u", "v", 2u, 3u}}));
+   std::vector<Tree> v;
+   v.push_back({"p", "q", 7u, 8u});
+   v.push_back(made());
+   printf("%zu %llu %llu\n", v.size(), v[0].end, v[1].end);
+   v = {{"x", "y", 11u, 12u}};
+   Tree one = {"c", "d", 3u, 4u};
+   one = {"e", "f", 13u, 14u};
+   printf("%zu %llu %llu\n", v.size(), v[0].end, one.end);
+   return 0;
+}
+"""
+
+#: What ``c++ -std=c++17`` makes of it prints.
+PRINTED = """simulated 1 1: f0.root/tree[0,4] f00.root/tree[4,9]
+real 2 2: f1.root/subTree[15,22] f11.root/subTree[22,30]
+3 2 f 4
+2 8 6
+1 12 14
+"""
+
+
+def test_a_fixture_of_nested_braced_lists_is_the_objects_cxx_builds(tmp_path: Path, capsys) -> None:
+    source = tmp_path / "fixture.cxx"
+    source.write_text(FIXTURE)
+    assert run_program([source], use_cache=False) == 0
+    assert capsys.readouterr().out == PRINTED
+
+
+def test_each_braced_list_is_built_as_the_class_or_container_it_fills() -> None:
+    python = translate(FIXTURE, "fixture.cxx")
+    assert "Sample('simulated', CXX.std.vector['std::string'](['f0*.root'])," in python
+    assert "CXX.std.vector['Tree']([Tree('tree', 'f0.root', 0, 4), Tree('tree'," in python
+    assert "count(CXX.std.vector['std::string'](['a', 'b', 'c']))" in python
+    assert "s.Ends(CXX.std.vector['Tree']([Tree('u', 'v', 2, 3)]))" in python
+    assert "v.push_back(Tree('p', 'q', 7, 8))" in python
+    assert "v = CXX.std.vector['Tree']([Tree('x', 'y', 11, 12)])" in python
+    assert "one = Tree('e', 'f', 13, 14)" in python
+
+
+def test_what_names_no_class_of_the_programs_is_left_the_list_it_was() -> None:
+    """A library builds its own from a list: a container of numbers, a class it declares,
+    an argument of a function of its own - and a pointer is no object to build."""
+    source = """
+    #include <vector>
+    struct Own { int a; };
+    void take(Own *p, int n);
+    void f(std::vector<Own> *held) {
+       std::vector<std::vector<int>> rows{{1, 2}, {3}};
+       std::map<std::string, Own> named{{"k", {1}}};
+       Lib made{1, {2, 3}};
+       Lib::Call({4, 5}, {{6}});
+       made.push_back({7, 8});
+       held->push_back({9});
+       take({}, {10});
+    }
+    """
+    python = translate(source, "f.C")
+    assert "CXX.std.vector['std::vector<int>']([[1, 2], [3]])" in python
+    assert "[['k', [1]]]" in python
+    assert "CXX.Lib(1, [2, 3])" in python and "CXX.Lib.Call([4, 5], [[6]])" in python
+    assert "made.push_back([7, 8])" in python and "push_back([9])" in python
+    assert "take([], [10])" in python
+
+
+def test_a_class_with_constructors_takes_the_one_of_as_many_parameters() -> None:
+    source = """
+    #include <vector>
+    struct In { int a; int b; };
+    struct Out {
+       Out(int n);
+       Out(const std::vector<In> &all, const In &one);
+       Out(int a, int b, int c);
+    };
+    void f() {
+       Out two{{{1, 2}, {3, 4}}, {5, 6}};
+       Out three{7, 8, 9};
+       Out more{1, 2, 3, {4}};
+    }
+    """
+    python = translate(source, "f.C")
+    assert "two = Out(CXX.std.vector['In']([In(1, 2), In(3, 4)]), In(5, 6))" in python
+    assert "three = Out(7, 8, 9)" in python
+    assert "more = Out(1, 2, 3, [4])" in python  # no constructor takes four: as written
+
+
+#: A vector given only a count is that many objects, each its own.
+COUNTED = r"""
+#include <cstdio>
+#include <string>
+#include <vector>
+struct Spec {
+   std::vector<std::string> names;
+   void Add(const std::string &name) { names.push_back(name); }
+};
+int main() {
+   std::vector<Spec> specs(3);
+   specs[0].Add("a");
+   specs[2].Add("b");
+   specs[2].Add("c");
+   std::vector<int> numbers(2);
+   std::vector<std::string> words(2);
+   std::vector<Spec *> pointers(2);
+   printf("%zu %zu %zu | %d %zu %d\n", specs[0].names.size(), specs[1].names.size(),
+          specs[2].names.size(), numbers[1], words[1].size(), pointers[0] == nullptr);
+   return 0;
+}
+"""
+
+
+def test_a_vector_given_a_count_holds_that_many_objects_each_its_own(
+    tmp_path: Path, capsys
+) -> None:
+    source = tmp_path / "counted.cxx"
+    source.write_text(COUNTED)
+    assert run_program([source], use_cache=False) == 0
+    assert capsys.readouterr().out == "1 0 2 | 0 0 1\n"  # as it prints compiled
+    python = translate(COUNTED, "counted.cxx")
+    assert "default_filled(CXX.std.vector['Spec'](3), lambda: Spec())" in python
+    assert "numbers = CXX.std.vector['int'](2)" in python
+    assert "words = CXX.std.vector['std::string'](2)" in python
+    assert "pointers = CXX.std.vector['Spec*'](2)" in python
+    filled = translate("void f(double x) { std::vector<LibBox> a(3), b(x), c(3, 4); }", "f.C")
+    assert filled.count("default_filled") == 1 and "lambda: CXX.LibBox()" in filled

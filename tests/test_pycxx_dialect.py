@@ -282,3 +282,25 @@ def test_a_function_templates_reference_parameter_is_a_cell_the_caller_gives_bac
     assert "def bump__double(e):\n    e.value += 1" in python
     assert "written_after(bump__double(ref_1 := Cell(x)), x := ref_1.value)" in python
 
+
+
+HOLDING = Dialect(**{
+    **{field: getattr(LAB, field) for field in LAB.__dataclass_fields__},
+    "name": "lab-holding",
+    "templates": frozenset({"LabResult"}),
+    "held_results": frozenset({"LabResult"}),
+})
+
+
+def test_a_held_result_says_itself_whether_it_is_null() -> None:
+    """``LabResult<T> r; r == nullptr`` is the class's ``operator==``: a result made with
+    nothing to hold is an object, which ``is None`` could never find null."""
+    source = """
+    bool f(LabResult<double> r, LabResult<double> *p, LabHist *h) {
+       return r == nullptr || nullptr != r || p == nullptr || h != nullptr;
+    }
+    """
+    python = translate(source, "f.cxx", HOLDING)
+    assert "r == None" in python and "r != None" in python
+    assert "p is None" in python and "h is not None" in python  # pointers are as they were
+    assert "r is None" in translate(source, "f.cxx", TEMPLATED)  # and so is any other class

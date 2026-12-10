@@ -225,6 +225,23 @@ def _is_null(node: Expr) -> bool:
     )
 
 
+def _joins(ctype: CType | None) -> bool:
+    """Is ``ctype`` a string object - a ``std::string``, or one of the dialect's string
+    classes - whose ``+`` takes a character, and not a pointer to one or an array of them?"""
+    if ctype is None or ctype.pointer or ctype.dims:
+        return False
+    return ctype.name in STRINGS or ctype.name in active().string_classes
+
+
+def _is_char(ctype: CType | None) -> bool:
+    return ctype is not None and ctype.is_char
+
+
+def _one_char_one_unknown(left: CType | None, right: CType | None) -> bool:
+    """Is one of the two a ``char`` and the other of a type the translation cannot tell?"""
+    return (left is None and _is_char(right)) or (_is_char(left) and right is None)
+
+
 def _cast_type(node: Expr) -> CType | None:
     """The type a ``(T *)`` cast names, which is the type of the value it makes - the operand's own
     type is what went in."""
@@ -517,16 +534,48 @@ class ExprEmitter(NameEmitter):
             return f"{self.at(node.left, P.ADD)} + str({self.value(node.right)})", P.ADD
         if node.op in ("<<", ">>") and self._streams(node):
             return self._shift(node)
+        return self._character_joined(node)
+
+    def _character_joined(self, node: Binary) -> Out | None:
+        """``s + '/'`` and ``'/' + s``: a string object with one character joined to it, or
+        ``None``.
+
+        A ``char`` is a number here, as it is in C++, and joined to a string object it is the
+        character that number names - a file's name, a slash and a tree's. Only an object
+        joins one: a ``const char *`` plus a ``char`` is a pointer moved along.
+        """
+        if node.op != "+":
+            return None
+        left, right = self.typeof(node.left), self.typeof(node.right)
+        if _joins(left) and _is_char(right):
+            return f"{self.at(node.left, P.ADD)} + cstr({self.value(node.right)})", P.ADD
+        if _is_char(left) and _joins(right):
+            return f"cstr({self.value(node.left)}) + {self.at(node.right, P.ADD + 1)}", P.ADD
+        if _one_char_one_unknown(left, right):
+            # an element of a container, a library's call: text or a number, known at run
+            return f"char_joined({self.value(node.left)}, {self.value(node.right)})", P.POSTFIX
         return None
 
     def _compare(self, node: Binary) -> Out:
         left, right = node.left, node.right
         if node.op in ("==", "!=") and self._null_test(left, right):
             subject = right if _is_null(left) else left
-            test = "is" if node.op == "==" else "is not"
-            return f"{self.at(subject, P.COMPARE + 1)} {test} None", P.COMPARE
+            return self._null_compared(subject, node.op), P.COMPARE
         level = P.COMPARE + 1
         return f"{self.at(left, level)} {node.op} {self.at(right, level)}", P.COMPARE
+
+    def _null_compared(self, subject: Expr, op: str) -> str:
+        """``p == nullptr``: is ``p`` the ``None`` a null pointer is here - or, of an object
+        that holds a result and has an ``operator==`` for ``nullptr``, what the object says.
+
+        Such an object is never ``None``: one made with nothing to hold is an object still,
+        and whether it is null is its own to answer.
+        """
+        text = self.at(subject, P.COMPARE + 1)
+        found = self.typeof(subject)
+        if found is not None and _is_held_result(found):
+            return f"{text} {op} None"
+        return f"{text} {'is' if op == '==' else 'is not'} None"
 
     def _null_test(self, left: Expr, right: Expr) -> bool:
         if isinstance(left, Literal) and left.kind == "null":
@@ -1393,6 +1442,11 @@ def _dynamic(ctype: CType | None, classes: Any) -> bool:
     return polymorphic(ctype.name, classes)
 
 
+def _is_held_result(ctype: CType) -> bool:
+    """Is ``ctype`` one of the dialect's objects that hold a result, itself and by value?"""
+    return ctype.name in active().held_results and not ctype.pointer and not ctype.dims
+
+
 def _holds_value(ctype: CType) -> bool:
     """Whether ``operator*`` reads a dialect's held result or a smart pointer's number or string.
 
@@ -1400,7 +1454,7 @@ def _holds_value(ctype: CType) -> bool:
     ``shared_ptr<int>`` may be a value holder, so reading through one is
     :func:`~.runtime.objects.deref`, which takes either.
     """
-    if ctype.name in active().held_results and not ctype.pointer and not ctype.dims:
+    if _is_held_result(ctype):
         return True
     held = ctype.args[0] if ctype.is_smart and ctype.args else None
     return isinstance(held, CType) and (held.scalar or held.is_string)

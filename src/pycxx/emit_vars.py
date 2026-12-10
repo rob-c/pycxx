@@ -315,8 +315,27 @@ class VariableEmitter(StmtEmitter):
             return self._held(ctype, args)
         if self._binds_an_object(ctype, args):
             return self.store(ctype, args[0])
-        items = self.constructor_arguments(ctype, args)
-        return self._built(ctype, items, decl.style == "{}")
+        if decl.style == "{}" and is_container(ctype):
+            return self._container_of(ctype, self.braced_items(ctype, args))
+        built = f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, args)})"
+        element = self._counted_class(ctype, args)
+        if element is None:
+            return built
+        # ``std::vector<T> v(n)`` is ``n`` objects of ``T``, which the container builds of
+        # the classes it knows; of any other the runtime builds each, when it finds none
+        return f"default_filled({built}, lambda: {self.class_expr(element)}())"
+
+    def _counted_class(self, ctype: CType, args: list[Expr]) -> CType | None:
+        """The class a container given only a count holds by value, when it holds one:
+        ``T`` of ``std::vector<T> v(4)`` - not a number, a string, or a pointer of any kind."""
+        first = ctype.args[0] if len(args) == 1 and len(ctype.args) == 1 else None
+        if not isinstance(first, CType) or not is_container(ctype):
+            return None
+        counted = self.typeof(args[0])
+        if counted is None or not counted.integral:
+            return None
+        held = first.is_class and not (first.pointer or first.is_smart or first.callable)
+        return first if held else None
 
     def _binds_an_object(self, ctype: CType, args: list[Expr]) -> bool:
         """Is this a reference taking the object it already refers to - nothing to build?"""
@@ -330,12 +349,6 @@ class VariableEmitter(StmtEmitter):
         if found is None or bool(found.pointer) != bool(ctype.pointer):
             return False
         return found.name.split("::")[-1] == ctype.name.split("::")[-1]
-
-    def _built(self, ctype: CType, items: str, braces: bool) -> str:
-        """An object built from ``items``; a container from a braced list is built from a list."""
-        if braces and is_container(ctype):
-            return self._container_of(ctype, items)
-        return f"{self.class_expr(ctype)}({items})"
 
     def _held(self, ctype: CType, args: list[Expr]) -> str:
         """A pointer, callable or string built from arguments: what the first one is."""
@@ -366,10 +379,9 @@ class VariableEmitter(StmtEmitter):
         """``T x = {a, b}``: the first item for a number, the class built from them otherwise."""
         if ctype.scalar:
             return self.store(ctype, init.items[0]) if init.items else zero(ctype)
-        items = ", ".join(self.value(item) for item in init.items)
         if is_container(ctype):
-            return self._container_of(ctype, items)
-        return f"{self.class_expr(ctype)}({items})"
+            return self._container_of(ctype, self.braced_items(ctype, init.items))
+        return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, init.items)})"
 
     def _converted_by_constructor(self, ctype: CType, init: Expr) -> bool:
         """Does C++ build a ``ctype`` from ``init`` - a string class from ``"a"`` - rather than

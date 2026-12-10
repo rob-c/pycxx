@@ -616,12 +616,47 @@ class Program:
     def _methods(self, name: str) -> list[Function]:
         return [f for info in self.classes.values() for f in info.methods.get(name, [])]
 
+    def braced_types(self, name: str, count: int) -> list[CType]:
+        """What each of ``count`` items of a braced list is given to in the macro's class
+        ``name``: the parameters of a constructor that takes that many, or - of a class with
+        no constructor, which C++ fills field by field - its fields in the order declared."""
+        info = self.classes.get(name)
+        if info is None:
+            return []
+        constructors = info.methods.get(name, [])
+        if not constructors:
+            return [var.ctype for var in info.fields.values()]
+        return _parameters(constructors, count)
+
+    def parameter_types(self, call: Call) -> list[CType]:
+        """The parameters of the macro's own function or constructor that a call by its plain
+        name reaches, which say what each argument is given to: none, of anything else."""
+        func = call.func
+        if not isinstance(func, Name) or len(func.parts) != 1:
+            return []
+        if func.last in self.classes:
+            return self.braced_types(func.last, len(call.args))
+        return _parameters(self.overloads(func.last), len(call.args))
+
+    def method_types(self, klass: str, name: str, count: int) -> list[CType]:
+        """The parameters of method ``name`` of the macro's class ``klass`` taking ``count``."""
+        info = self.classes.get(klass)
+        return [] if info is None else _parameters(info.methods.get(name, []), count)
+
     @staticmethod
     def _user_positions(funcs: list[Function], count: int) -> tuple[int, ...]:
         for func in funcs:
             if len(func.params) >= count:
                 return tuple(i for i, p in enumerate(func.params) if by_reference(p.ctype))
         return ()
+
+
+def _parameters(funcs: list[Function], count: int) -> list[CType]:
+    """The parameter types of the first of ``funcs`` that takes ``count`` arguments."""
+    for func in funcs:
+        if len(func.params) >= count:
+            return [param.ctype for param in func.params]
+    return []
 
 
 def _written(args: list[Expr], positions: tuple[int, ...]) -> Iterator[str]:

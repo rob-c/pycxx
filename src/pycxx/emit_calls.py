@@ -139,19 +139,88 @@ def _plain(node: Expr) -> bool:
     return isinstance(node, (Name, Literal))
 
 
+#: The methods that add the one element they are given to a container: a braced list given
+#: to one is an element, built as the container's element type.
+PUSHES = frozenset({"push_back", "push_front"})
+
+
 class CallEmitter(ExprEmitter):
     """The emitter's layer for calls and converting stores."""
 
     # -- arguments -------------------------------------------------------------
 
     def arguments(self, node: Call) -> str:
-        """A call's arguments, with those passed by reference passed as something writable."""
-        return self.argument_list(node.args, self.program.reference_positions(node))
+        """A call's arguments, with those passed by reference passed as something writable
+        and a braced list built as the parameter of the program's own it is given to."""
+        built = self._braced_arguments(node.args, self._parameter_types(node))
+        return self.argument_list(node.args, self.program.reference_positions(node), built)
 
     def constructor_arguments(self, ctype: CType, args: list[Expr]) -> str:
-        """Arguments to a constructor of the macro's own, references passed as writable."""
+        """Arguments to a constructor of the macro's own, references passed as writable and
+        a braced list built as the parameter - or, of an aggregate, the field - it fills."""
         positions = self.program.constructor_positions(ctype.name, len(args))
-        return self.argument_list(args, positions)
+        types = self.program.braced_types(self.own_class(ctype) or "", len(args))
+        return self.argument_list(args, positions, self._braced_arguments(args, types))
+
+    def _parameter_types(self, node: Call) -> list[CType]:
+        """What each argument of ``node`` is given to, where the program says: its own
+        function's parameters, its own class's method's, or the element of a container an
+        element is pushed onto."""
+        func = node.func
+        owner = self.typeof(func.obj) if isinstance(func, Member) else None
+        if owner is None or owner.pointer:
+            return self.program.parameter_types(node)
+        assert isinstance(func, Member)
+        if is_container(owner):
+            first = owner.args[0] if owner.args and func.name in PUSHES else None
+            return [first] if isinstance(first, CType) else []
+        klass = self.own_class(owner) or ""
+        return self.program.method_types(klass, func.name, len(node.args))
+
+    def _braced_arguments(self, args: list[Expr], types: list[CType]) -> dict[int, str] | None:
+        """The braced lists among ``args`` that C++ builds an object of: each as the class of
+        the program's, or the container, its parameter is - by index, for the others to be
+        passed as they are."""
+        found = {}
+        for index, (arg, kind) in enumerate(zip(args, types, strict=False)):
+            wanted = self.builds_own(kind) or (is_container(kind) and not kind.pointer)
+            if isinstance(arg, InitList) and arg.ctype is None and wanted:
+                found[index] = self.braced(kind, arg)
+        return found or None
+
+    def own_class(self, ctype: CType) -> str | None:
+        """The class of the program's that ``ctype`` names, by the name it is kept under."""
+        name = "::".join(self._unqualified(ctype.name.split("::")))
+        name = self.nested(name) or name
+        return name if name in self.program.classes else None
+
+    def builds_own(self, ctype: CType | None) -> bool:
+        """Is ``ctype`` a class of the program's held by value, or a container of such: what
+        a braced list has to be built into here, since no library knows the class?"""
+        if ctype is None or ctype.pointer:
+            return False
+        if is_container(ctype):
+            return any(isinstance(arg, CType) and self.builds_own(arg) for arg in ctype.args)
+        return self.own_class(ctype) is not None
+
+    def braced(self, ctype: CType, node: Expr) -> str:
+        """``node`` where a ``ctype`` is wanted - an element, an argument, a field. A braced
+        list is what C++ builds of it there: a container of its items, or the program's class
+        its items are the constructor's arguments of - and each item in its turn."""
+        if not isinstance(node, InitList) or node.ctype is not None:
+            return self.value(node)
+        if is_container(ctype):
+            return self._container_of(ctype, self.braced_items(ctype, node.items))
+        return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, node.items)})"
+
+    def braced_items(self, ctype: CType, items: list[Expr]) -> str:
+        """The items of a braced list that fills a container: each built as the element, where
+        the element is - or holds - a class of the program's, and as written otherwise."""
+        first = ctype.args[0] if len(ctype.args) == 1 else None
+        element = first if isinstance(first, CType) and self.builds_own(first) else None
+        return ", ".join(
+            self.value(item) if element is None else self.braced(element, item) for item in items
+        )
 
     def argument_list(self, args: list[Expr], at: tuple[int, ...],
                       replaced: dict[int, str] | None = None) -> str:
@@ -907,8 +976,7 @@ class CallEmitter(ExprEmitter):
             if is_container(ctype):
                 # ``fVec = {17., 18.}`` where ``fVec`` is a ``std::vector``: C++ picks the
                 # container's ``initializer_list`` assignment, so the target stays one.
-                items = ", ".join(self.value(item) for item in node.items)
-                return self._container_of(ctype, items)
+                return self._container_of(ctype, self.braced_items(ctype, node.items))
             if ctype.scalar:
                 return self.store(ctype, node.items[0]) if node.items else zero(ctype)
         if ctype.scalar:
@@ -964,8 +1032,7 @@ class CallEmitter(ExprEmitter):
         the variable keeps its class where a Python list would have taken its place."""
         if not isinstance(node, InitList) or node.ctype is not None or ctype.pointer:
             return None
-        items = ", ".join(self.value(item) for item in node.items)
-        return f"{self.class_expr(ctype)}({items})"
+        return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, node.items)})"
 
     def _made_string(self, ctype: CType, node: Expr) -> bool:
         """Is a C string stored into one of the dialect's string classes - ``TString s;
