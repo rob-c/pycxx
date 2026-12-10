@@ -442,7 +442,14 @@ class StmtEmitter(CallEmitter):
         if expr.op not in ("+=", "-="):
             return False
         operation = Binary(expr.where, expr.op[:-1], expr.target, expr.value)
-        return self.contraction(operation) is not None
+        if self.contraction(operation) is not None:
+            return True
+        # A product the translation cannot type is fused into a variable known to be a number.
+        # One that may be an object keeps its own ``+=``: stored anew it would be another object.
+        target = self.typeof(expr.target)
+        return (
+            target is not None and target.scalar and self.loose_contraction(operation) is not None
+        )
 
     def _in_place(self, expr: Assign) -> bool:
         """Can ``x op= v`` be written as Python's own ``op=`` - no C conversion to make?"""

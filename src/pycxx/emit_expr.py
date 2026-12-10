@@ -19,7 +19,9 @@ single precision would, so rounding each result is all it takes.
 A product added to or taken from something in the same expression is one call,
 ``fmuladd(a, b, c)``, because clang contracts the two operations into a fused
 multiply-add that rounds once - on the machines where it does, which the call
-decides when it runs (:mod:`xrdroot.cppstd.contraction`).
+decides when it runs (:mod:`xrdroot.cppstd.contraction`). Where the translation
+cannot type the operands - a library's call is among them - the call is
+``fmuladd_any``, which fuses them if they turn out to be numbers.
 """
 
 from __future__ import annotations
@@ -146,6 +148,9 @@ DIVISIONS = {
 #: The operators whose result in ``float`` is rounded to a float.
 SINGLE = frozenset({"+", "-", "*", "/"})
 
+#: The shape of a multiply-add that ``fmuladd_any`` takes when told no other: its default.
+PLAIN_FORM = "a*b+c"
+
 #: The operators whose Python is C's own, and their Python precedence.
 PLAIN = {
     "+": P.ADD,
@@ -195,6 +200,16 @@ def _characters(ctype: CType) -> bool:
     if ctype.is_string:
         return True
     return not ctype.pointer and not ctype.dims and ctype.name in active().string_classes
+
+
+def _product(operand: Expr) -> tuple[Binary, bool] | None:
+    """The product ``operand`` is - looked through one ``-`` in front of it, as clang looks -
+    and whether it was negated; ``None`` where it is not a product."""
+    negated = isinstance(operand, Unary) and operand.op == "-" and not operand.postfix
+    product = operand.operand if isinstance(operand, Unary) and negated else operand
+    if not isinstance(product, Binary) or product.op != "*":
+        return None
+    return product, negated
 
 
 def _constant(node: Expr) -> bool:
@@ -351,12 +366,75 @@ class ExprEmitter(NameEmitter):
         """
         parts = self.contraction(node)
         if parts is None:
-            return None
+            return self._loosely_contracted(node)
         first, second, addend = parts
         found = self.typeof(node)
         call = "fmuladdf" if found is not None and found.name == "float" else "fmuladd"
         operands = [self._signed(*first), self.value(second), self._signed(*addend)]
         return f"{call}({', '.join(operands)})", P.POSTFIX
+
+    def _loosely_contracted(self, node: Binary) -> Out | None:
+        """A multiply-add the translation cannot type - a library's call among its operands -
+        as the one call that fuses it if its operands turn out to be numbers, or ``None``.
+
+        ``fmuladd_any(a, b, c)`` is told the shape the three were written in, where that is
+        not ``a * b + c``, because what they are is only known when it runs: operands that
+        are not numbers are multiplied and added exactly as they were written.
+        """
+        parts = self.loose_contraction(node)
+        if parts is None:
+            return None
+        first, second, addend, form = parts
+        operands = [self.value(first), self.value(second), self.value(addend)]
+        if form != PLAIN_FORM:
+            operands.append(f'"{form}"')
+        return f"fmuladd_any({', '.join(operands)})", P.POSTFIX
+
+    def loose_contraction(self, node: Binary) -> tuple[Expr, Expr, Expr, str] | None:
+        """The two factors, the addend and the shape of a multiply-add clang may have fused
+        and the translation cannot tell: the sum's type is unknown, and nothing in it is
+        known to be other than a number. The left product is the one taken, as clang takes
+        it; ``None`` where there is no such product."""
+        if node.op not in ("+", "-") or self.typeof(node) is not None:
+            return None
+        sides = ((node.left, node.right, "a*b{}c"), (node.right, node.left, "c{}a*b"))
+        for operand, other, shape in sides:
+            found = self._loose_factors(operand)
+            if found is not None and self._may_be_double(other):
+                form = shape.format(node.op)
+                negated = form.replace("a*b", "-(a*b)")
+                return found[0], found[1], other, negated if found[2] else form
+        return None
+
+    def _loose_factors(self, operand: Expr) -> tuple[Expr, Expr, bool] | None:
+        """The two factors of ``operand`` where it is a product that may be one of doubles,
+        and whether it is negated: C++'s own multiplication, not of two numbers written out,
+        and either known to be a ``double`` or of factors that may each be one."""
+        split = _product(operand)
+        if split is None:
+            return None
+        product, negated = split
+        if _constant(product.left) and _constant(product.right):
+            return None
+        if self._free_call(product) is not None:
+            return None
+        found = self.typeof(product)
+        if found is not None:
+            wide = found.floating and found.name != "float"
+            return (product.left, product.right, negated) if wide else None
+        if self._may_be_double(product.left, True) and self._may_be_double(product.right, True):
+            return product.left, product.right, negated
+        return None
+
+    def _may_be_double(self, node: Expr, factor: bool = False) -> bool:
+        """Might ``node`` be a number a ``double`` multiply-add takes? Anything untyped might;
+        a number of a known type does, but for a ``float`` among the factors, whose product
+        would be a ``float`` or a ``double`` by what the other factor is - which is not known,
+        so it is left as it was written."""
+        found = self.typeof(node)
+        if found is None:
+            return True
+        return found.scalar and not (factor and found.name == "float")
 
     def contraction(self, node: Binary) -> tuple[Signed, Expr, Signed] | None:
         """The first factor, the second and the addend - each with whether it is negated - of
@@ -376,13 +454,10 @@ class ExprEmitter(NameEmitter):
     def _factors(self, operand: Expr, result: CType) -> tuple[Expr, Expr, bool] | None:
         """The two factors of ``operand`` where it is a product clang fuses into an add of
         ``result``'s type, and whether it is negated; ``None`` where it is not one."""
-        negated = isinstance(operand, Unary) and operand.op == "-" and not operand.postfix
-        product = operand.operand if isinstance(operand, Unary) and negated else operand
-        if not isinstance(product, Binary) or product.op != "*":
+        split = _product(operand)
+        if split is None or not self._fusable(split[0], result):
             return None
-        if not self._fusable(product, result):
-            return None
-        return product.left, product.right, negated
+        return split[0].left, split[0].right, split[1]
 
     def _fusable(self, product: Binary, result: CType) -> bool:
         """Is ``product`` of ``result``'s own width, of numbers that are not both written out,

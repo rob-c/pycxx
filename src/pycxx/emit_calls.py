@@ -788,16 +788,23 @@ class CallEmitter(ExprEmitter):
         if func.name in ("empty", "size", "length"):
             # A std::string or container a library handed back is a str or a list here.
             return f"std_member({self.value(func.obj)}, {func.name!r})", P.POSTFIX
+        if func.name == "what":
+            return f"what_of({self.value(func.obj)})", P.POSTFIX
         return None
 
     def _typed_method(self, owner: CType, func: Member, node: Call) -> Out | None:
-        """A member of a string, a smart pointer or an exception, rewritten as Python's."""
+        """A member of a string, a smart pointer or an exception, rewritten as Python's.
+
+        ``e.what()`` is asked of whatever was caught, and a library's error is caught as the
+        Python exception it raised, which has a message and no ``what``: so it is asked
+        through the runtime, whatever class the ``catch`` named.
+        """
         if owner.is_string and not owner.dims:
             return self._string_method(func, node)
         if owner.is_smart and not func.arrow:
             return self._smart_method(func, node)
-        if func.name == "what" and "exception" in owner.name:
-            return f"str({self.value(func.obj)})", P.POSTFIX
+        if func.name == "what" and not node.args and not func.arrow:
+            return f"what_of({self.value(func.obj)})", P.POSTFIX
         return None
 
     def _string_method(self, func: Member, node: Call) -> Out:

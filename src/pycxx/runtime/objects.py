@@ -100,6 +100,7 @@ __all__ = [
     "REAL",
     "AN_OBJECT",
     "uninstantiated",
+    "what_of",
     "inherited",
     "base_member",
     "release",
@@ -251,6 +252,17 @@ def held(pointer: Any) -> Any:
     if hasattr(pointer, "_position") and hasattr(pointer, "__deref__"):
         return pointer.__deref__()
     return pointer
+
+
+def what_of(error: Any) -> Any:
+    """``e.what()``: the object's own where it has one - a thrown value's, a class of the
+    program's - and else the message of the Python exception a library raised, which is
+    what the C++ exception it stands for would say."""
+    own = getattr(error, "what", None)
+    if callable(own):
+        return own()
+    given = getattr(error, "args", ())
+    return str(given[0]) if len(given) == 1 else str(error)
 
 
 def sizeof_value(value: Any) -> int:
