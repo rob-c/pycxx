@@ -8,9 +8,9 @@ Expected outputs are what ROOT 6.40.04's ``root.exe`` printed for the same C++.
 from __future__ import annotations
 
 import pytest
-from pycppstd.strings import with_char
 
 from pycxx import Refusal, run_source, translate
+from pycxx.std.strings import with_char
 
 #: A string's characters written one at a time, as C and C++ write them.
 CHARACTERS = r"""

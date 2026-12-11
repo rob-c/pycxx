@@ -41,7 +41,7 @@ def _empty() -> Any:
 
 def _standard() -> Any:
     """The standard library's ``std``: its containers and the rest of :mod:`xrdroot.cppstd`."""
-    from pycppstd.containers import std
+    from pycxx.std.containers import std
 
     return std
 

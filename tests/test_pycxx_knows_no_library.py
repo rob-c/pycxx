@@ -34,6 +34,7 @@ def test_no_string_in_the_translators_code_names_one_of_roots() -> None:
     found = [
         f"{path.relative_to(package)}:{line}: {text!r}"
         for path in sorted(package.rglob("*.py"))
+        if "std" not in path.relative_to(package).parts
         for line, text in _strings(path)
         if ROOTS.search(text)
     ]

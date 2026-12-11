@@ -14,11 +14,11 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from pycppstd import contraction
 
 from pycxx import run_source, translate
 from pycxx.runtime import fmuladd, fmuladd_any
 from pycxx.runtime.contraction import FORMS
+from pycxx.std import contraction
 
 #: ROOT's own test of a histogram's bins, in small: a weight worked out where the index is an
 #: integer the translation knows, and again where it is whatever a template's parameter gives.

@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 from typing import Any as Any
 
-from pycppstd.stdlib import FUNCTIONS as FUNCTIONS
-from pycppstd.stdlib import limit as limit
+from pycxx.std.stdlib import FUNCTIONS as FUNCTIONS
+from pycxx.std.stdlib import limit as limit
 
 from .ctype import CType as CType
 

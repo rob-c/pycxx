@@ -2,6 +2,6 @@
 
 import time as time
 
-from pycppstd.threads import *  # noqa: F403
-from pycppstd.threads import __all__ as __all__
-from pycppstd.threads import _ThisThread as _ThisThread
+from pycxx.std.threads import *  # noqa: F403
+from pycxx.std.threads import __all__ as __all__
+from pycxx.std.threads import _ThisThread as _ThisThread

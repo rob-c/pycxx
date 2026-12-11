@@ -6,5 +6,5 @@ plain runtime has it beside C's other library calls.
 
 from __future__ import annotations
 
-from pycppstd.unistd import *  # noqa: F403
-from pycppstd.unistd import __all__ as __all__
+from pycxx.std.unistd import *  # noqa: F403
+from pycxx.std.unistd import __all__ as __all__

@@ -13,8 +13,8 @@ from __future__ import annotations
 from numbers import Integral, Real
 from typing import Any
 
-from pycppstd.contraction import fmuladd as fmuladd
-from pycppstd.contraction import fmuladdf as fmuladdf
+from pycxx.std.contraction import fmuladd as fmuladd
+from pycxx.std.contraction import fmuladdf as fmuladdf
 
 __all__ = ["fmuladd", "fmuladd_any", "fmuladdf"]
 

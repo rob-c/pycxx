@@ -9,12 +9,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from pycppstd.buffers import CharBuffer, put_char, text_into
-from pycppstd.objects import array
-from pycppstd.strings import char_at, cstr, with_char
 
 from pycxx import run_program
 from pycxx.errors import MacroError, Refusal
+from pycxx.std.buffers import CharBuffer, put_char, text_into
+from pycxx.std.objects import array
+from pycxx.std.strings import char_at, cstr, with_char
 from pycxx.translation import translation
 
 

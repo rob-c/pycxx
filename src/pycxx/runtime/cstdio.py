@@ -3,11 +3,11 @@
 
 from __future__ import annotations
 
-from pycppstd.cstdio import *  # noqa: F403
-from pycppstd.cstdio import __all__ as _files
-from pycppstd.stdlib import RAND_MAX as RAND_MAX
-from pycppstd.stdlib import getenv as getenv
-from pycppstd.stdlib import rand as rand
-from pycppstd.stdlib import srand as srand
+from pycxx.std.cstdio import *  # noqa: F403
+from pycxx.std.cstdio import __all__ as _files
+from pycxx.std.stdlib import RAND_MAX as RAND_MAX
+from pycxx.std.stdlib import getenv as getenv
+from pycxx.std.stdlib import rand as rand
+from pycxx.std.stdlib import srand as srand
 
 __all__ = [*_files, "getenv", "rand", "srand", "RAND_MAX"]

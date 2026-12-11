@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from pycppstd.cmath import *  # noqa: F403
-from pycppstd.cmath import INF as INF
-from pycppstd.cmath import NAN as NAN
-from pycppstd.cmath import NUMBERS as NUMBERS
-from pycppstd.cmath import __all__ as __all__
-from pycppstd.cmath import _c as _c
-from pycppstd.cmath import _elementwise as _elementwise
-from pycppstd.cmath import _logarithm as _logarithm
-from pycppstd.cmath import _numbers as _numbers
-from pycppstd.cmath import _promoted as _promoted
+from pycxx.std.cmath import *  # noqa: F403
+from pycxx.std.cmath import INF as INF
+from pycxx.std.cmath import NAN as NAN
+from pycxx.std.cmath import NUMBERS as NUMBERS
+from pycxx.std.cmath import __all__ as __all__
+from pycxx.std.cmath import _c as _c
+from pycxx.std.cmath import _elementwise as _elementwise
+from pycxx.std.cmath import _logarithm as _logarithm
+from pycxx.std.cmath import _numbers as _numbers
+from pycxx.std.cmath import _promoted as _promoted

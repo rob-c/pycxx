@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from typing import Any as Any
 
-from pycppstd.units import DURATIONS as DURATIONS
-from pycppstd.units import duration_literal as duration_literal
+from pycxx.std.units import DURATIONS as DURATIONS
+from pycxx.std.units import duration_literal as duration_literal
 
 from ..errors import Unsupported as Unsupported
 

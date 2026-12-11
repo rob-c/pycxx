@@ -1,0 +1,2460 @@
+"""``ROOT.std``: the C++ standard library's containers, as PyROOT scripts use them.
+
+    >>> from xrdroot.pyroot.stl import std
+    >>> v = std.vector['float']()
+    >>> v.push_back(1.5); v.push_back(2.5)
+    >>> v.size(), list(v)
+    (2, [1.5, 2.5])
+    >>> std.vector('double')(3, 0.5).data()
+    array([0.5, 0.5, 0.5])
+
+A PyROOT script makes a ``std::vector<float>`` as ``ROOT.std.vector['float']()``
+or ``ROOT.std.vector('float')()`` - both spellings give the same class, one per
+element type - and hands it to ``TTree::Branch`` or ``SetBranchAddress``,
+which read it and fill it in place. That is what these are for, so the
+numbers are kept in a NumPy array that grows as C++'s does, and ``data()`` is
+a view of them rather than a copy.
+
+The spelling a C++ macro is translated to is exactly this one: ``std::vector<float>
+v;`` becomes ``v = std.vector['float']()``, ``std::vector<std::vector<int>>`` is
+``std.vector['std::vector<int>']``, ``std::map<std::string, int>`` is
+``std.map['std::string', 'int']`` and ``std::pair<int, double>(1, 2.)`` is
+``std.pair['int', 'double'](1, 2.)``. An element type may be spelled as C++
+does (``'float'``, ``'unsigned int'``, ``'std::string'``), as ROOT does
+(``'Float_t'``, ``'Long64_t'``), as a Python type (``float`` is ``double``,
+``int`` is ``int``) or as one of these classes (``std.string``,
+``std.vector['int']``). A vector of numbers is the fast kind; a vector of
+anything else - strings, vectors - keeps its elements in a list.
+
+What is not here - ``std.deque``, ``std.cout`` and the rest - is refused by
+name, as the rest of ``xrdroot.pyroot`` refuses what it does not have.
+"""
+
+from __future__ import annotations
+
+import copy
+import functools
+import operator
+import re
+import sys
+from collections.abc import Callable as Callable
+from collections.abc import Iterable as Iterable
+from collections.abc import Iterator as Iterator
+from collections.abc import Sequence as Sequence
+from typing import Any as Any
+from typing import ClassVar as ClassVar
+from typing import cast as cast
+
+import numpy as np
+
+from . import bitset as _bitset
+from . import filesystem as _filesystem
+from . import istreams as _istreams
+from . import random as _random
+from . import references as _references
+from . import span as _span
+from . import stdlib as _stdlib
+from . import streams as _streams
+from . import threads as _threads
+from .objects import advance as advance
+from .vectorassign import register as _register_vector_assignment
+from .vectorvalue import assigned as _assign_vector_value
+from .vectorvalue import converted as _vector_value
+from .vectorvalue import native as _native_vector_value
+from .vectorvalue import numeric_input as _numeric_vector_input
+from .vectorvalue import register as _register_vector_value
+
+__all__ = ["std"]
+
+#: Exact native NumPy storage; subclasses keep their indexing and item hooks.
+_ARRAY_TYPE = np.ndarray
+
+#: What ``find`` gives back when there is nothing to find: ``std::string::npos``.
+NPOS = 2**64 - 1
+
+#: Standard C++ numeric names and their NumPy storage.
+NUMBERS: dict[str, str] = {
+    "float": "float32",
+    "double": "float64",
+    "long double": "float64",
+    "char": "int8",
+    "signed char": "int8",
+    "int8_t": "int8",
+    "unsigned char": "uint8",
+    "uint8_t": "uint8",
+    "short": "int16",
+    "int16_t": "int16",
+    "unsigned short": "uint16",
+    "uint16_t": "uint16",
+    "int": "int32",
+    "int32_t": "int32",
+    "unsigned int": "uint32",
+    "unsigned": "uint32",
+    "uint32_t": "uint32",
+    "long": "int64",
+    "long long": "int64",
+    "int64_t": "int64",
+    "unsigned long": "uint64",
+    "unsigned long long": "uint64",
+    "uint64_t": "uint64",
+    "size_t": "uint64",
+    "ssize_t": "int64",
+    "ptrdiff_t": "int64",
+    "intptr_t": "int64",
+    "uintptr_t": "uint64",
+    "intmax_t": "int64",
+    "uintmax_t": "uint64",
+    "bool": "bool",
+}
+
+#: The C++ name each NumPy type is printed with, as ROOT prints a vector's class.
+CPP_NAMES: dict[str, str] = {
+    "float32": "float",
+    "float64": "double",
+    "int8": "char",
+    "uint8": "unsigned char",
+    "int16": "short",
+    "uint16": "unsigned short",
+    "int32": "int",
+    "uint32": "unsigned int",
+    "int64": "long",
+    "uint64": "unsigned long",
+    "bool": "bool",
+}
+
+#: Canonical numeric names avoid rebuilding NumPy dtype descriptions per event.
+_DTYPE_NAMES = {np.dtype(name).num: name for name in CPP_NAMES}
+
+#: These numeric dtype classes have no user-defined template conversion.
+_DTYPE_CLASSES = tuple(type(np.dtype(name)) for name in CPP_NAMES)
+_DTYPE_META = type(_DTYPE_CLASSES[0])
+
+
+def _numeric_dtype(value: Any) -> bool:
+    kind = type(value)
+    return type(kind) is _DTYPE_META and kind in _DTYPE_CLASSES
+
+
+def _canonical(kind: Any) -> Any:
+    """The one dtype a C++ number type's class is built with: native byte order, no metadata.
+
+    A specialization is cached by its C++ name, which a big-endian or annotated dtype shares
+    with the plain one, so building from whichever dtype came first would hand that one's
+    byte order to every later ``vector<unsigned long>``."""
+    if not isinstance(kind, np.dtype):
+        return kind
+    name = _DTYPE_NAMES.get(kind.num, kind.name)
+    return np.dtype(name) if name in CPP_NAMES else kind
+
+#: What a Python type given as an element type stands for, as cppyy takes it.
+PYTHON_TYPES: dict[type, str] = {float: "float64", int: "int32", bool: "bool"}
+
+#: The names a string is spelled with - a C string's too, which cppyy hands back as a ``str``.
+STRINGS: tuple[str, ...] = ("string", "std::string", "const char*", "const char *", "char*")
+
+#: Additional names are supplied by callers, never discovered through ROOT imports.
+TYPE_ALIASES: dict[str, str] = {}
+#: A higher layer can resolve opaque names when it explicitly installs its adapter.
+TYPE_RESOLVER: Callable[[str], type | None] | None = None
+
+
+def set_type_resolver(resolver: Callable[[str], type | None] | None) -> None:
+    """A caller resolves its opaque element classes without an upward runtime import."""
+    global TYPE_RESOLVER
+    TYPE_RESOLVER = resolver
+
+
+def _spelled(name: str) -> str:
+    """A C++ type name with its ``std::`` and spare spaces taken out."""
+    text = " ".join(name.replace("std::", "").split())
+    return re.sub(r"\s*([<>,])\s*", r"\1", text)
+
+
+def _split_arguments(text: str) -> list[str]:
+    """The template arguments inside ``<...>``, split at the commas outside any brackets."""
+    parts, depth, start = [], 0, 0
+    for at, char in enumerate(text):
+        depth += (char == "<") - (char == ">")
+        if char == "," and depth == 0:
+            parts.append(text[start:at])
+            start = at + 1
+    parts.append(text[start:])
+    return [part.strip() for part in parts]
+
+
+#: The classes standing for element types kept as they are given: ``TH1F*``, ``Interval*``.
+_OPAQUE: dict[str, type] = {}
+
+#: The smart pointers, whose elements are the objects they point to - ``None`` until set.
+SMART_POINTERS = frozenset({"unique_ptr", "shared_ptr"})
+
+
+def _opaque(text: str) -> type:
+    """An element type that is neither a number, a string nor a container: kept as given.
+
+    A ``std::vector<TMVA::Interval*>`` holds whatever objects are pushed into
+    it - the pointers C++ would hold are the objects themselves here.
+    """
+    made = _OPAQUE.get(text)
+    if made is None:
+        members = {"__cpp_name__": text, "opaque": True, "emplaced": _emplaced(text)}
+        made = type(text, (), members)
+        _OPAQUE[text] = made
+    return made
+
+
+def _emplaced(text: str) -> Any:
+    """The class ``emplace_back`` makes an element of, for the one kind a vector must make:
+    ``std::thread``, started from the function it is given."""
+    if text != "thread":
+        return None
+    from .threads import thread
+
+    return thread
+
+
+def _resolved_class(element: Any) -> Any:
+    """Resolve a declared opaque element through the caller's explicitly supplied adapter."""
+    if not getattr(element, "opaque", False):
+        return None
+    made = TYPE_RESOLVER(str(element.__cpp_name__)) if TYPE_RESOLVER is not None else None
+    element.emplaced = made
+    return made
+
+
+def _templated(text: str) -> Any:
+    """A type with template arguments: ``vector<float>``, ``map<string,int>``, ``pair<...>``."""
+    outer, _, inner = text.partition("<")
+    if (not inner and re.fullmatch(r"[A-Za-z_][\w:]*\s*\**", text)) or outer in SMART_POINTERS:
+        return _opaque(text)
+    if not inner.endswith(">"):
+        return _undeclared(text)
+    if outer == "array":
+        return _array_type(_split_arguments(inner[:-1]))
+    maker = TEMPLATES.get(outer)
+    return maker[tuple(_split_arguments(inner[:-1]))] if maker is not None else _undeclared(text)
+
+
+def _undeclared(text: str) -> Any:
+    """The class a library declared under the C++ name ``text``, or the refusal that none did."""
+    declared = TYPE_RESOLVER(text) if TYPE_RESOLVER is not None else None
+    if declared is not None:
+        return declared  # a class template a library declared, as C++ names it
+    raise TypeError(
+        f"{text!r} is not a type the std stand-ins know; they have vector, map and pair "
+        f"of numbers, strings and one another"
+    )
+
+
+def _arrayed(kind: Any) -> type:
+    """The class a ``std::array`` of ``kind`` is: the vector class of its element type.
+
+    ``std::array`` never grows, which the macro leaves to the code that fills it, so a
+    ``std::array<int,3>`` is a ``std::vector<int>`` of three: that is the class a
+    declaration's ``std.array['int', 3]()`` makes, and the one a
+    ``std::vector<std::array<int,3>>`` holds its elements as.
+    """
+    return cast(type, TEMPLATES["vector"][kind])
+
+
+def _array_type(arguments: list[str]) -> Any:
+    """``std::array<int,3>`` as an element type: the vector of three ints that it is.
+
+    The second template argument is the size, not a type, so it is not something
+    :func:`element_type` can resolve; only the element type is resolved here, and
+    the size is what the declaration in the macro already gives its ``std.array``.
+    """
+    if len(arguments) != 2 or not arguments[1].isdigit():
+        raise TypeError(
+            f"std::array takes an element type and a size, and {', '.join(arguments)} is not that"
+        )
+    return _arrayed(element_type(arguments[0]))
+
+
+def class_for(typename: str) -> type | None:
+    """The class a C++ container's name is - ``vector<int>``, ``map<string,int>`` - or ``None``
+    for a name the stand-ins have no container for.
+
+    A file names a collection it holds as its own class, so a reader given a key called
+    ``vector<int>`` has to make the very class a macro's ``std::vector<int>`` is, which is what
+    :data:`TEMPLATES` builds. A name of another shape - a ROOT class, a class a macro declared -
+    is no container here, and ``None`` lets the caller refuse it in its own words.
+    """
+    text = "".join(typename.split()).replace("std::", "")
+    try:
+        found = _templated(text)
+    except TypeError:
+        return None
+    return found if isinstance(found, type) else None
+
+
+def is_container_class(typename: str) -> bool:
+    """Does ``typename`` name one of the standard containers - not a class merely standing
+    beside them among the stand-ins?
+
+    A branch of a container is read into the container's own address, and a ROOT class that
+    happens to be registered among the stand-ins - ``TLorentzVector`` - is still an
+    object, read whole.
+    """
+    found = class_for(typename)
+    return found is not None and issubclass(found, _Container)
+
+
+def element_spelling(typename: str) -> str | None:
+    """The one type parameter of a container that holds a single kind of element - ``double``
+    for ``vector<double>``, for ``list<double>``, for a set - or ``None`` for anything else.
+
+    A branch's record names the container it holds, so what one item holds is taken back out
+    of the name - as spelled, with the spacing the name carries, which is what a reader of a
+    four-vector's ``LorentzVector<PxPyPzE4D<double> >`` looks its class up by. The question
+    is the name's shape alone: the elements may be a class no stand-in knows, and the name
+    still names what they are. A container whose elements are two-typed - a map, a pair -
+    has no one spelling to give, and a wrapper with a type parameter holds nothing to
+    iterate, so neither answers.
+    """
+    if "<" not in typename or not typename.endswith(">"):
+        return None
+    head = typename.split("<", 1)[0].replace("std::", "")
+    if head not in _CONTAINER_HEADS or TEMPLATES[head]._arity != 1:
+        return None
+    inner = typename[typename.index("<") + 1 : -1]
+    return inner or None
+
+
+def element_type(given: Any) -> Any:
+    """What an element type is: a NumPy dtype for a number, or a class for anything else.
+
+    A string's element type is :class:`string`; a vector's, map's or pair's is
+    its class, so a ``vector<vector<int>>`` holds ``vector<int>`` objects.
+    """
+    if isinstance(given, type):
+        return _class_type(given)
+    if isinstance(given, np.dtype):
+        return given
+    if not isinstance(given, str):
+        raise TypeError(f"{given!r} is not a type an STL container can hold")
+    text = _spelled(given)
+    text = TYPE_ALIASES.get(text, text)
+    if text in NUMBERS:
+        return np.dtype(NUMBERS[text])
+    if text in STRINGS:
+        return string
+    return _templated(text)
+
+
+def _class_type(given: type) -> Any:
+    """An element type given as a class: a Python or NumPy number, a string, a container."""
+    if given in PYTHON_TYPES:
+        return np.dtype(PYTHON_TYPES[given])
+    if issubclass(given, np.generic):
+        return np.dtype(given)
+    if issubclass(given, (string, _Container)):
+        return given
+    if issubclass(given, str):
+        return string
+    raise TypeError(f"{given.__name__} is not a type an STL container can hold")
+
+
+def cpp_name(kind: Any) -> str:
+    """How C++ spells an element type: ``float``, ``string``, ``vector<int>`` - and a class a
+    translation declared by the name its own layout carries."""
+    if isinstance(kind, np.dtype):
+        name = _DTYPE_NAMES.get(kind.num)
+        return CPP_NAMES[name if name is not None else kind.name]
+    spelled = getattr(kind, "__cpp_name__", None)
+    if spelled is None:
+        layout = getattr(kind, "_cxx_layout_", None)
+        spelled = layout[0] if layout is not None else kind.__name__
+    return str(spelled)
+
+
+def _converted(kind: Any, value: Any) -> Any:
+    """A value as an element of this type is kept: a string, or a container made from it.
+
+    A braced list is C++'s list-initialisation of the element, so its values are the
+    constructor's arguments - ``std::array<Holder,3> a; a[0] = {1,2,3};`` builds the
+    element from the three, as ``Holder(1,2,3)`` builds it.
+    """
+    if kind is string:
+        return string(value)
+    if getattr(kind, "opaque", False):
+        return value
+    if isinstance(value, kind):
+        return value
+    if isinstance(value, (list, tuple)) and not issubclass(kind, _Container):
+        return kind(*value)  # the values of a brace-enclosed initialiser, as C++ passes them
+    if issubclass(kind, _Pair):  # a pair made elsewhere - make_pair's, a tuple - as two
+        return kind(*value)
+    return kind(value)
+
+
+class string:
+    """``std::string``: text that can be changed where it is, as C++'s can.
+
+        >>> s = std.string("hello")
+        >>> s += " world"
+        >>> s.size(), s.find("world"), s.find("nothing") == std.string.npos
+        (11, 6, True)
+
+    A branch of ``/C`` or of ``std::string`` reads what it holds and a tree's
+    ``GetEntry`` puts the entry's text into it, which a Python ``str`` could
+    not have done in place.
+    """
+
+    __slots__ = ("_text",)
+    __cpp_name__ = "string"
+    #: ``std::string::npos``: what ``find`` gives when it finds nothing.
+    npos = NPOS
+
+    def __init__(self, text: Any = "") -> None:
+        self._text = text.decode() if isinstance(text, bytes) else str(text)
+
+    def __str__(self) -> str:
+        return self._text
+
+    def __repr__(self) -> str:
+        return repr(self._text)
+
+    def __eq__(self, other: object) -> bool:
+        return self._text == str(other) if isinstance(other, (str, string)) else False
+
+    def __hash__(self) -> int:
+        return hash(self._text)
+
+    def __len__(self) -> int:
+        return len(self._text)
+
+    def __add__(self, other: Any) -> string:
+        return string(self._text + str(other))
+
+    def __radd__(self, other: Any) -> string:
+        return string(str(other) + self._text)
+
+    def __iadd__(self, other: Any) -> string:
+        self._text += str(other)
+        return self
+
+    def __getitem__(self, index: Any) -> str:
+        return self._text[index]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._text)
+
+    def __lt__(self, other: Any) -> bool:
+        return self._text < str(other)
+
+    def size(self) -> int:
+        return len(self._text)
+
+    length = size
+
+    def empty(self) -> bool:
+        return not self._text
+
+    def c_str(self) -> str:
+        return self._text
+
+    data = c_str
+
+    def clear(self) -> None:
+        self._text = ""
+
+    def assign(self, text: Any) -> None:
+        self._text = str(text)
+
+    def append(self, text: Any) -> string:
+        self._text += str(text)
+        return self
+
+    def find(self, what: Any, start: int = 0) -> int:
+        """Where ``what`` first is from ``start`` on, or :attr:`npos`."""
+        found = self._text.find(str(what), start)
+        return NPOS if found < 0 else found
+
+    def rfind(self, what: Any) -> int:
+        found = self._text.rfind(str(what))
+        return NPOS if found < 0 else found
+
+    def substr(self, start: int = 0, count: int = NPOS) -> string:
+        return string(self._text[start : start + count])
+
+    def compare(self, other: Any) -> int:
+        text = str(other)
+        return (self._text > text) - (self._text < text)
+
+
+class _Container:
+    """What every container class here shares: the name C++ gives it."""
+
+    __slots__ = ()
+    __cpp_name__ = ""
+
+
+class _DeclaredIterator:
+    """``std::list<T>::iterator it;``: the iterator a macro declares before it walks.
+
+    A macro keeps the iterator outside the loop and assigns a container's
+    ``begin()`` to it - ``std::list<T>::iterator i; for (i = l.begin(); ...)`` - so
+    what the declaration makes has to exist, be compared and stepped, and is
+    replaced by the value assigned to it. The translator drops the template
+    arguments of a nested type name, so one class stands for the iterator of every
+    container and for its ``const_iterator``; reading through one that was never
+    assigned refuses, there being no element it is at.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "<iterator, no container given>"
+
+    def __eq__(self, other: object) -> bool:
+        """Equal to another unassigned one, as two default-made C++ iterators are."""
+        return isinstance(other, _DeclaredIterator)
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __iadd__(self, step: int) -> _DeclaredIterator:
+        return self
+
+    def __add__(self, step: int) -> _DeclaredIterator:
+        return self
+
+    def __deref__(self) -> Any:
+        raise TypeError(
+            "an iterator made by a declaration points at no element; assign it a "
+            "container's begin() before reading through it"
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self.__deref__(), name)
+
+
+def _wrapped(value: int, dtype: Any) -> int:
+    """``value`` as C++ converts one to ``dtype``: modulo its width, then signed.
+
+    ``std::int8_t(300)`` is 44 and ``std::uint8_t(-1)`` is 255, which is what the standard says a
+    conversion to a fixed-width type is. NumPy 2 refuses an out-of-range integer instead of wrapping
+    it, so the arithmetic is done here rather than left to it.
+    """
+    bits = dtype.itemsize * 8
+    value &= (1 << bits) - 1
+    return value - (1 << bits) if dtype.kind == "i" and value >> (bits - 1) else value
+
+
+class _Typedef:
+    """``std::uintptr_t(x)``: the value as that typedef's own type keeps it.
+
+    C++ writes a conversion to a fixed-width type as a call - ``std::int8_t(n)`` - so the
+    name is called here too, and the value wrapped to the width and sign the typedef stands for.
+    """
+
+    __slots__ = ("dtype", "__cpp_name__")
+
+    def __init__(self, name: str) -> None:
+        self.dtype = np.dtype(NUMBERS[name])
+        self.__cpp_name__ = name
+
+    def __call__(self, value: Any = 0) -> Any:
+        if isinstance(value, str):  # a character, as ``std::int8_t('a')`` converts one
+            value = ord(value[0]) if value else 0
+        return self.dtype.type(_wrapped(int(value), self.dtype)).item()
+
+    def __repr__(self) -> str:
+        return f"<std::{self.__cpp_name__} typedef>"
+
+
+class _Template:
+    """``std.vector``: a class for each element type, by ``[...]`` or by ``(...)``.
+
+    Both spellings give the one class for the one type, so ``isinstance``
+    and a tree's check of what it was handed work whichever was used.
+    """
+
+    #: C++'s nested iterator names, which a macro declares a variable of
+    #: (``std::vector<int>::iterator``) - by the class the declaration makes, and the
+    #: ``const_iterator``, which differs from it only in what it may be assigned.
+    iterator = _DeclaredIterator
+    const_iterator = _DeclaredIterator
+
+    def __init__(self, name: str, arity: int, build: Any) -> None:
+        self._name = name
+        self._arity = arity
+        self._build = build
+        self._made: dict[tuple[Any, ...], type] = {}
+
+    def __repr__(self) -> str:
+        return f"<std.{self._name} template>"
+
+    def __getitem__(self, arguments: Any) -> Any:
+        if self._arity == 1 and _numeric_dtype(arguments):
+            key = (cpp_name(arguments),)
+            if key not in self._made:
+                self._made[key] = self._build(_canonical(arguments))
+            return self._made[key]
+        return self._general(arguments)
+
+    def _general(self, arguments: Any) -> Any:
+        given = arguments if isinstance(arguments, tuple) else (arguments,)
+        if len(given) != self._arity:
+            raise TypeError(
+                f"std::{self._name} takes {self._arity} template argument"
+                f"{'' if self._arity == 1 else 's'}, and was given {len(given)}"
+            )
+        kinds = tuple(element_type(each) for each in given)
+        key = _template_key(given, kinds)
+        if key not in self._made:
+            made = self._build(*(_canonical(kind) for kind in kinds))
+            if key[0].startswith("char:") and isinstance(made, type) and issubclass(made, _Vector):
+                # Set on a character class only: a number's class keeps the attributes it had, so
+                # the exact-shape checks a fast path makes of one (`vectorrows._vector`) hold.
+                made.chars = True
+            self._made[key] = made
+        return self._made[key]
+
+    def __call__(self, *arguments: Any) -> Any:
+        """``std.vector(int)``: the class; ``std::vector{1, 2, 3}``, a list: one made from it,
+        its element type deduced as C++17 deduces it - from a list, or from the range two
+        iterators span."""
+        if self._arity == 1 and len(arguments) == 1 and isinstance(arguments[0], list):
+            return self[deduced(arguments[0])](arguments[0])
+        if self._name == "vector" and len(arguments) == 2 and not any(map(_is_type, arguments)):
+            return _ranged_vector(self, arguments[0], arguments[1])
+        return self[arguments]
+
+
+def deduced(values: list[Any]) -> str:
+    """The element type C++17 deduces from a braced list of values: ``{1, 2}`` is ``int``."""
+    if values and all(isinstance(value, bool) for value in values):
+        return "bool"
+    if all(isinstance(value, (int, np.integer)) for value in values):
+        return "int"
+    if all(isinstance(value, str) for value in values):
+        return "std::string"
+    return "double"
+
+
+def _is_type(given: Any) -> bool:
+    """Whether a template argument names a type - by name, class or NumPy type."""
+    return isinstance(given, (str, type, np.dtype))
+
+
+def _ranged_vector(template: _Template, first: Any, last: Any) -> Any:
+    """``std::vector(first, last)``: a vector of the range, its element type deduced from
+    what the iterators give - a number's or a string's as a braced list's is, else the
+    class of the first element."""
+    values: list[Any] = []
+    at = copy.copy(first)
+    while at != last:
+        deref = getattr(at, "__deref__", None)
+        values.append(deref() if deref is not None else at.value)
+        at += 1  # ++it on the copy
+    plain = all(isinstance(value, (int, float, np.number, str)) for value in values)
+    return template[deduced(values) if plain else type(values[0]).__name__](values)
+
+
+class _Vector(_Container):
+    """``std::vector`` of numbers: a NumPy array that grows by doubling, as C++'s does."""
+
+    __slots__ = ("_data", "_size")
+    #: The element type, as NumPy calls it.
+    dtype: np.dtype[Any] = np.dtype("float64")
+    value_type = "double"
+    #: Whether the elements are ``char``s, which PyROOT hands out as one-character strings. Set
+    #: on the class a ``char`` spelling makes, so ``vector['int8']`` keeps its numbers.
+    chars: bool = False
+
+    def __init__(self, *arguments: Any) -> None:
+        self._data = np.zeros(0, dtype=self.dtype)
+        self._size = 0
+        if arguments:
+            self._construct(*arguments)
+
+    def _construct(self, first: Any, *rest: Any) -> None:
+        """``vector(n[, value])`` - a real ``n`` taken as C++ converts it, whole - ``vector
+        (values)``, or ``vector(begin, end)`` of another's range."""
+        if isinstance(first, (int, float, np.integer, np.floating)) and not isinstance(first, bool):
+            self.resize(int(first), *rest)
+        else:
+            self.assign(_ranged(first, rest))
+
+    def _stored(self, value: Any) -> Any:
+        """A value as this vector keeps it: for a ``char``, the byte of the character it is."""
+        if self.chars and isinstance(value, str):
+            return ord(value[0]) if value else 0
+        return value
+
+    def _shown(self, value: Any) -> Any:
+        """A stored element as a read of it gives it: a ``char``'s character, else the value."""
+        return chr(int(value) & 0xFF) if self.chars else value
+
+    def _view(self) -> Any:
+        """The elements as a NumPy view of the storage - or what a ``data`` replacement gives.
+
+        A class or a test that replaces ``data`` replaces what a read of an element goes
+        through, so a replaced one is asked rather than the storage read behind it.
+        """
+        if self.chars or type(self).data is _NUMERIC_READERS["data"]:
+            return self._data[: self._size]
+        return self.data()
+
+    def __repr__(self) -> str:
+        """``repr`` of a vector is PyROOT's: its elements between braces, as C++ prints them.
+
+        ``python -c "print(ROOT.std.vector['float']([0, 1]))"`` in ROOT prints ``{ 0, 1 }``,
+        and a test in ROOT's own suite asserts exactly that, so the elements are rendered the
+        way the ``<<`` of a vector renders them rather than as a Python list.
+        """
+        return self.__str__()
+
+    def __str__(self) -> str:
+        """The elements between braces, each as C++'s ``<<`` prints it: ``{ 0, 1, 2 }``."""
+        return "{ " + ", ".join(_printed(value) for value in self) + " }"
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __iter__(self) -> Iterator[Any]:
+        if self.chars:
+            return iter([self._shown(value) for value in self._view().tolist()])
+        return iter(self._view().tolist())
+
+    def _fast_int(self, index: Any) -> Any:
+        """The plain-int index read by the shortest road, or ``NotImplemented``.
+
+        A translated per-event loop indexes every element of every event
+        (``pt[i1]`` in df103's reconstruction helpers, millions of times over),
+        so when neither the storage nor the bounds check has been replaced it
+        takes no view and calls no helper: the same IndexError if the index is
+        outside, and the same Python scalar out. A subclass that has replaced
+        either - the stl vectors with foreign or byte-swapped storage, and the
+        ones a test watches - keeps the whole original protocol instead, since
+        its replacements are the contract.
+        """
+        if type(index) is not int:
+            return NotImplemented
+        if _Vector.data is not type(self).data or _Vector._checked is not type(self)._checked:
+            return NotImplemented
+        size = self._size
+        if 0 <= index < size:
+            return self._shown(self._data[index].item())
+        if -size <= index < 0:
+            return self._shown(self._data[index + size].item())
+        raise IndexError(f"{index} is outside this {self.__cpp_name__} of {size}")
+
+    def __getitem__(self, index: Any) -> Any:
+        found = self._fast_int(index)
+        if found is not NotImplemented:
+            return found
+        if isinstance(index, slice):
+            return self._view()[index].copy()
+        values = self._view()
+        at = self._checked(index)
+        if (
+            type(values) is _ARRAY_TYPE
+            and values.ndim == 1
+            and values.dtype.kind in "biuf"
+            and type(at) is int
+            and -values.size <= at < values.size
+        ):
+            return self._shown(values.item(at))
+        return self._shown(values[at].item())
+
+    def __setitem__(self, index: Any, value: Any) -> None:
+        if isinstance(index, slice):  # std::sort's range, written back where it was
+            self._view()[index] = [self._stored(one) for one in value]
+            return
+        self._data[self._checked(index)] = self._stored(value)
+
+    def __eq__(self, other: object) -> bool:
+        try:
+            given = np.asarray(list(other))  # type: ignore[call-overload]
+        except TypeError:
+            return False
+        return bool(len(given) == self._size and np.array_equal(given, self._view()))
+
+    def __hash__(self) -> int:
+        """What a hashed container hashing this one computes: the same read ``__eq__`` compares,
+        so two sequences ``==`` says are equal hash the same. A number hashes as its value;
+        an object as the hash of the object it is - which an element of a class defined only
+        by its members still hashes, as its own identity."""
+        return hash(tuple(self._view()))
+
+    @property
+    def __array_interface__(self) -> dict[str, Any]:
+        """The memory this vector holds, as NumPy's array interface describes it.
+
+        ROOT gives a vector of numbers one of these so that ``numpy.asarray`` adopts the
+        storage instead of copying it - ``_rvec.py``'s ``get_array_interface`` - and it is
+        the *vector's* memory the array is a view of, so a write through either is seen by
+        both. An empty vector reports the address 1 rather than its own, which is what ROOT
+        does because *"Numpy breaks for data pointer of 0 even though the array is empty"* -
+        nothing ever reads through it - and the flag beside the address is ``False``, so the
+        array is writable and a write through it lands in the vector, as ROOT's does.
+        """
+        endianness = "<" if sys.byteorder == "little" else ">"
+        pointer = 1 if not self._size else self._data.__array_interface__["data"][0]
+        return {
+            "shape": (self._size,),
+            "typestr": f"{endianness}{self.dtype.kind}{self.dtype.itemsize}",
+            "version": 3,
+            "data": (pointer, False),
+        }
+
+    def _checked(self, index: Any) -> int:
+        at = int(index)
+        at = at + self._size if at < 0 else at
+        if not 0 <= at < self._size:
+            raise IndexError(f"{index} is outside this {self.__cpp_name__} of {self._size}")
+        return at
+
+    def _room(self, size: int) -> None:
+        if size > len(self._data):
+            grown = np.zeros(max(size, 2 * len(self._data)), dtype=self.dtype)
+            grown[: self._size] = self._data[: self._size]
+            self._data = grown
+
+    def push_back(self, value: Any) -> None:
+        # a fill loop pushes millions of these: the room is only made when it runs out
+        size = self._size
+        if size >= len(self._data):
+            self._room(size + 1)
+        self._data[size] = self._stored(value) if self.chars else value
+        self._size = size + 1
+
+    def __iadd__(self, values: Any) -> Any:
+        """``v += values``: PyROOT's ``insert`` of each of them at the end - an ``RVec`` adds
+        element by element instead, as its arithmetic does."""
+        for value in list(values):
+            self.push_back(value)
+        return self
+
+    emplace_back = push_back
+
+    def pop_back(self) -> None:
+        self._checked(-1)
+        self._size -= 1
+
+    def size(self) -> int:
+        return self._size
+
+    def empty(self) -> bool:
+        return self._size == 0
+
+    def capacity(self) -> int:
+        return len(self._data)
+
+    def reserve(self, size: int) -> None:
+        self._room(int(size))
+
+    def clear(self) -> None:
+        self._size = 0
+
+    def resize(self, size: int, value: Any = 0) -> None:
+        size = int(size)
+        self._room(size)
+        if size > self._size:
+            self._data[self._size : size] = self._stored(value)
+        self._size = size
+
+    def assign(self, values: Iterable[Any]) -> None:
+        """Replace everything held with ``values``: any sequence, array or vector."""
+        values = _numeric_vector_input(type(self), values, _NUMERIC_READERS, _ARRAY_TYPE)
+        if self.chars and isinstance(values, str):
+            values = [ord(letter) for letter in values]
+        given = np.asarray(values if isinstance(values, np.ndarray) else list(values))
+        if self.chars and given.ndim == 1 and given.dtype.kind in "OU":
+            given = np.asarray([self._stored(one) for one in given])
+        self._data = given.astype(self.dtype, copy=True).reshape(-1)
+        self._size = len(self._data)
+
+    def data(self) -> Any:
+        """The elements as a NumPy view - or, for a ``char`` vector, the text it holds.
+
+        C++'s ``std::vector<char>::data()`` is a ``char*``, which PyROOT gives back as a
+        ``str``; one of ROOT's own tests reads the text of one back that way.
+        """
+        if self.chars:
+            return "".join(chr(int(value) & 0xFF) for value in self._data[: self._size])
+        return self._data[: self._size]
+
+    def at(self, index: int) -> Any:
+        return self[index]
+
+    def front(self) -> Any:
+        return self[0]
+
+    def back(self) -> Any:
+        return self[-1]
+
+    def begin(self) -> _VectorIterator:
+        """``begin()``: an iterator at the first element, which ``*it`` and ``it += 1`` use."""
+        return _VectorIterator(self, 0)
+
+    def end(self) -> _VectorIterator:
+        return _VectorIterator(self, self._size)
+
+    #: ``cbegin()`` and ``cend()``: the same iterators, as C++'s const spellings of them.
+    cbegin = begin
+    cend = end
+
+    def insert(self, position: Any, *what: Any) -> _VectorIterator:
+        """``insert(pos, value)``, ``insert(pos, n, value)`` or ``insert(pos, first, last)``:
+        an iterator at the first element put in."""
+        at = position._position if isinstance(position, _VectorIterator) else int(position)
+        items = list(self)
+        items[at:at] = _insertion(what)
+        self.assign(items)
+        return _VectorIterator(self, at)
+
+
+#: The ``char`` spellings: PyROOT reads such an element as a one-character string, and
+#: ``data()`` as the text of the whole vector, because C++'s ``data()`` is a ``char*``.
+_CHAR_TYPES = frozenset({"char", "signed char", "unsigned char"})
+
+#: The element types a ``char`` spelling shares with a number: ``int8_t`` *is* ``char`` in C++,
+#: so the spelling decides which of the two a vector of it is here.
+_ONE_BYTE = (np.dtype("int8"), np.dtype("uint8"))
+
+
+def _template_key(given: tuple[Any, ...], kinds: tuple[Any, ...]) -> tuple[str, ...]:
+    """The key a template's one class is cached under: the type's C++ spelling, and - for a
+    one-byte element - whether it was asked for as a character rather than as a number."""
+    spelled = tuple(cpp_name(kind) for kind in kinds)
+    if len(kinds) != 1 or kinds[0] not in _ONE_BYTE:
+        return spelled
+    chary = isinstance(given[0], str) and given[0] in _CHAR_TYPES
+    return (("char:" if chary else "number:") + spelled[0],)
+
+#: Original numeric reading protocols; later user overrides keep the iterable conversion.
+_NUMERIC_READERS = {
+    name: getattr(_Vector, name)
+    for name in ("__iter__", "__len__", "data", "__getattribute__", "_data", "_size")
+}
+#: Copy-assignment may bypass only the unchanged native access and custom-operator protocols.
+_NUMERIC_ASSIGN_READERS = {
+    **_NUMERIC_READERS, "__setattr__": object.__setattr__, "_assign": None,
+}
+
+
+class _ObjectVector(_Container):
+    """``std::vector`` of strings or of other containers, kept in a list."""
+
+    __slots__ = ("_items",)
+    #: The class every element is made into.
+    element: Any = string
+    value_type = "string"
+    dtype = np.dtype(object)
+
+    def __init__(self, *arguments: Any) -> None:
+        self._items: list[Any] = []
+        if arguments:
+            self._construct(*arguments)
+
+    def _construct(self, first: Any, *rest: Any) -> None:
+        if isinstance(first, (int, np.integer)):
+            self.resize(int(first), *rest)
+        else:
+            self.assign(_ranged(first, rest))
+
+    def __repr__(self) -> str:
+        return f"<{self.__cpp_name__} {self._items!r}>"
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._items)
+
+    def __getitem__(self, index: Any) -> Any:
+        return self._items[index]
+
+    def _stored(self, value: Any) -> Any:
+        """The element the vector keeps: C++ copies what ``push_back``, ``insert``,
+        ``assign``, ``resize`` and ``operator=`` are given, so a caller that goes on
+        changing its own object - one ``Electron e`` refilled between its ``push_back``es
+        (roottest's cms-00 rename trio) - does not change the vector's items. A native
+        element's conversion already copied it; a string and a class held by value are
+        copied here, the law a set and a map hold theirs with (``_held``); a pair copies
+        as C++'s does, member by member, so a pointer it holds keeps naming its original
+        object (roottest's ``readauto`` pushes a branch and its ``TClonesArray`` as one);
+        one of the kit's own containers - a user subclass, an object-storage vector, a
+        nested container a factory made - keeps the reference it was given, the protocol
+        those adapters measured."""
+        kept = _vector_value(self.element, value, _converted)
+        if self.element is string:
+            return string(kept)
+        if _native_vector_value(self.element):
+            return kept
+        if issubclass(self.element, _Pair):
+            one, two = self.element.kinds
+            return self.element(_held(one, kept.first), _held(two, kept.second))
+        if issubclass(self.element, _Container):
+            return kept  # one of the kit's own containers: its protocol keeps the reference
+        return _held(self.element, kept)
+
+    def __setitem__(self, index: Any, value: Any) -> None:
+        if isinstance(index, slice):
+            # ``std::sort`` writes its sorted range back with a whole slice, and each of the
+            # values in it is one element: converting the *list* as one element would build a
+            # pair of pairs - a vector of two ``pair<int, TH1F>`` read as one
+            # ``pair<pair<...>, pair<...>>`` - and then fail converting an element that is no
+            # number.
+            self._items[index] = [self._stored(one) for one in value]
+            return
+        if self._assign_element(index, value):
+            return
+        self._items[index] = self._stored(value)
+
+    def _assign_element(self, index: int, value: Any) -> bool:
+        if (type(index) is not int or type(value) is not self.element
+                or not _native_vector_value(self.element)):
+            return False
+        if not -len(self._items) <= index < len(self._items):
+            return False
+        target = self._items[index]
+        return _assign_vector_value(self.element, target, value, _converted)
+
+    def __eq__(self, other: object) -> bool:
+        try:
+            return bool(self._items == list(other))  # type: ignore[call-overload]
+        except TypeError:
+            return False
+
+    def __hash__(self) -> int:
+        """The items hashed one by one - the same elements ``__eq__`` compares - so that a
+        hashed container can hold this one as an element."""
+        return hash(tuple(self._items))
+
+    def push_back(self, value: Any) -> None:
+        self._items.append(self._stored(value))
+
+    def __iadd__(self, values: Any) -> Any:
+        """``v += values``: PyROOT's ``insert`` of each of them at the end."""
+        for value in list(values):
+            self.push_back(value)
+        return self
+
+    def emplace_back(self, *args: Any) -> None:
+        """``emplace_back(args...)``: an element made of ``args`` - a thread started from a
+        function, a four-vector of its components - or the one value given."""
+        made = getattr(self.element, "emplaced", None) or _resolved_class(self.element)
+        if made is not None and not (len(args) == 1 and isinstance(args[0], made)):
+            self._items.append(made(*args))
+            return
+        if len(args) != 1:
+            self._items.append(self.element(*args))
+            return
+        self.push_back(*args)
+
+    def pop_back(self) -> None:
+        self._items.pop()
+
+    def size(self) -> int:
+        return len(self._items)
+
+    def empty(self) -> bool:
+        return not self._items
+
+    def reserve(self, size: int) -> None:
+        """``reserve``: room made ahead, which a Python list makes as it grows."""
+
+    def capacity(self) -> int:
+        return len(self._items)
+
+    def clear(self) -> None:
+        self._items.clear()
+
+    def resize(self, size: int, value: Any = None) -> None:
+        del self._items[size:]
+        while len(self._items) < size:
+            self._items.append(_default(self.element) if value is None else
+                               self._stored(value))  # fmt: skip
+
+    def assign(self, values: Iterable[Any]) -> None:
+        self._items = [self._stored(value) for value in values]
+
+    def data(self) -> list[Any]:
+        return self._items
+
+    def at(self, index: int) -> Any:
+        return self._items[index]
+
+    def front(self) -> Any:
+        return self._items[0]
+
+    def back(self) -> Any:
+        return self._items[-1]
+
+    def begin(self) -> _VectorIterator:
+        """``begin()``: an iterator at the first element, which ``*it`` and ``it += 1`` use."""
+        return _VectorIterator(self, 0)
+
+    def end(self) -> _VectorIterator:
+        return _VectorIterator(self, len(self._items))
+
+    #: ``cbegin()`` and ``cend()``: the same iterators, as C++'s const spellings of them.
+    cbegin = begin
+    cend = end
+
+    def insert(self, position: Any, *what: Any) -> _VectorIterator:
+        """``insert(pos, value)``, ``insert(pos, n, value)`` or ``insert(pos, first, last)``:
+        an iterator at the first element put in."""
+        at = position._position if isinstance(position, _VectorIterator) else int(position)
+        items = list(self)
+        items[at:at] = _insertion(what)
+        self.assign(items)
+        return _VectorIterator(self, at)
+
+
+class _VectorIterator:
+    """A ``std::vector`` iterator: ``*it`` - here the iterator itself - is the element it is at.
+
+    A translated macro writes ``(*it)->GetMin()`` as ``it.GetMin()`` and
+    ``cout << *it`` as ``cout << it``, so the element's attributes are the
+    iterator's, and :meth:`__deref__` is what a stream writes.
+    """
+
+    def __init__(self, owner: Any, position: int) -> None:
+        self._owner, self._position = owner, position
+
+    def _element(self) -> Any:
+        """The thing at :attr:`_position` - read through the owner, which is what an
+        iterator of another container overrides, as a set's does."""
+        return self._owner[self._position]
+
+    def __deref__(self) -> Any:
+        return self._element()
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return getattr(self.__deref__(), name)
+
+    def __float__(self) -> float:
+        return float(self.__deref__())
+
+    def __int__(self) -> int:
+        """``printf("%d", *it)``: the number the iterator is at, as ``%g`` reads it through
+        :meth:`__float__`."""
+        return int(self.__deref__())
+
+    def __iadd__(self, step: int) -> _VectorIterator:
+        self._position += int(step)
+        return self
+
+    def __add__(self, step: int) -> _VectorIterator:
+        return type(self)(self._owner, self._position + int(step))
+
+    def __radd__(self, step: int) -> _VectorIterator:
+        """``n + it``: the same iterator ``it + n`` is, since C++ writes both."""
+        return self.__add__(step)
+
+    def __sub__(self, other: Any) -> Any:
+        if isinstance(other, _VectorIterator):
+            return self._position - other._position
+        return type(self)(self._owner, self._position - int(other))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _VectorIterator):
+            return NotImplemented
+        return self._owner is other._owner and self._position == other._position
+
+    def __ne__(self, other: object) -> bool:
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
+
+    def __lt__(self, other: _VectorIterator) -> bool:
+        return self._position < other._position
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _SetIterator(_VectorIterator):
+    """A ``std::set`` iterator: the element at a place among the elements in order.
+
+    A set holds its elements unordered here, so an iterator counts off the sorted
+    ones instead of indexing the container as a vector's does, and
+    ``for (std::set<float>::const_iterator i = s.begin(); i != s.end(); ++i)`` steps
+    them in the order iteration gives.
+    """
+
+    def _element(self) -> Any:
+        return self._owner._ordered()[self._position]
+
+
+def _insertion(what: Sequence[Any]) -> list[Any]:
+    """What ``insert`` puts in: one value, ``n`` copies of one, or another vector's range."""
+    if len(what) == 2 and isinstance(what[0], _VectorIterator):
+        return list(_ranged(what[0], what[1:]))
+    if len(what) == 2:
+        return [what[1]] * int(what[0])
+    return [what[0]]
+
+
+def _ranged(first: Any, rest: Sequence[Any]) -> Any:
+    """What a vector is made of: ``first``, or the elements from iterator ``first`` up to
+    iterator ``rest[0]`` of the same vector - C++'s ``vector(begin, end)``."""
+    if not (rest and isinstance(first, _VectorIterator) and isinstance(rest[0], _VectorIterator)):
+        return first
+    return [first._owner[at] for at in range(first._position, rest[0]._position)]
+
+
+def _printed(value: Any) -> str:
+    """``value`` as C++'s ``<<`` prints it: an integer as it is, a float to six significant
+    digits, a bool as ``1``/``0``, a string as its characters - what a PyROOT test reads back
+    from ``str(vector)``."""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return f"{value:g}"
+    return str(value)
+
+
+def _vector_class(kind: Any) -> type:
+    """The class ``std::vector<kind>`` is, made once per element type."""
+    name = f"vector<{cpp_name(kind)}>"
+    if isinstance(kind, np.dtype):
+        members = {"dtype": kind, "value_type": cpp_name(kind), "__cpp_name__": name}
+        made = _register_vector_value(type(name, (_Vector,), {"__slots__": (), **members}),
+                                      kind, True)
+        return _register_vector_assignment(made, "std", _NUMERIC_ASSIGN_READERS)
+    members = {"element": kind, "value_type": cpp_name(kind), "__cpp_name__": name}
+    return _register_vector_value(type(name, (_ObjectVector,), {"__slots__": (), **members}),
+                                  kind, False)
+
+
+def _element(kind: Any, value: Any) -> Any:
+    """A value as an element of type ``kind`` is kept in a map or pair."""
+    if isinstance(kind, np.dtype):
+        return np.asarray(value, dtype=kind).item()
+    return _converted(kind, value)
+
+
+def _held(kind: Any, value: Any) -> Any:
+    """``value`` as a set or a map keeps it: C++ stores a *copy* of what ``insert`` and
+    ``m[k] = v`` are given, so a caller that goes on changing its own object - the
+    ``TJsonEx1`` ``TJsonEx13::Init`` inserts four times, each turn with other members -
+    does not change what the container holds. A number, a string and a pointer stand for
+    themselves; a class held by value and a container are copied."""
+    if isinstance(kind, np.dtype) or value is None or kind is string:
+        return value
+    if getattr(kind, "opaque", False) and str(kind.__cpp_name__).rstrip().endswith("*"):
+        return value  # a pointer is copied as the pointer, and the pointer here is the object
+    return copy.deepcopy(value)
+
+
+def _default(kind: Any) -> Any:
+    """What a new element of type ``kind`` is before anything is put in it: zero, or empty."""
+    if isinstance(kind, np.dtype):
+        return np.zeros((), dtype=kind).item()
+    if getattr(kind, "opaque", False):
+        return _constructed(kind)
+    return kind()
+
+
+def _constructed(kind: Any) -> Any:
+    """A default-made object of an opaque element type the adapter names a class for -
+    ``RBinIndex()`` - or ``None``: a null pointer, or a type made only from arguments."""
+    if str(kind.__cpp_name__).rstrip().endswith("*"):
+        return None
+    made = _resolved_class(kind)
+    try:
+        return made() if made is not None else None
+    except TypeError:
+        return None
+
+
+class _Pair(_Container):
+    """``std::pair``: ``first`` and ``second``, and unpacked as two things."""
+
+    __slots__ = ("first", "second")
+    kinds: tuple[Any, Any] = (np.dtype("float64"), np.dtype("float64"))
+    #: Where each member starts, as a ``pair<int,double>`` is laid out - the same table the
+    #: plain :class:`~pycxx.std.objects.Pair` carries, so every pair value answers a
+    #: member's offset the one way, whichever of the two classes holds it.
+    _cxx_offsets_: ClassVar[dict[str, int]] = {"first": 0, "second": 8}
+
+    def __init__(self, first: Any = None, second: Any = None) -> None:
+        one, two = self.kinds
+        self.first = _default(one) if first is None else _element(one, first)
+        self.second = _default(two) if second is None else _element(two, second)
+
+    def __repr__(self) -> str:
+        return f"<{self.__cpp_name__} ({self.first!r}, {self.second!r})>"
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter((self.first, self.second))
+
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, index: int) -> Any:
+        return (self.first, self.second)[index]
+
+    def __eq__(self, other: object) -> bool:
+        try:
+            return tuple(self) == tuple(other)  # type: ignore[arg-type]
+        except TypeError:
+            return False
+
+    def __hash__(self) -> int:
+        """The two members, hashed as the tuple ``__eq__`` compares - a pair may be the
+        element a hashed container holds."""
+        return hash(tuple(self))
+
+
+def _pair_class(first: Any, second: Any) -> type:
+    name = f"pair<{cpp_name(first)},{cpp_name(second)}>"
+    members = {"kinds": (first, second), "__cpp_name__": name}
+    return type(name, (_Pair,), {"__slots__": (), **members})
+
+
+class _Map(_Container):
+    """``std::map``: kept in key order, with ``operator[]`` making what it does not find.
+
+    Iterating gives pairs, as cppyy's does - ``for key, value in m`` unpacks
+    them - and ``m[key]`` of a key not there puts a zero or an empty one in,
+    as C++'s does.
+    """
+
+    __slots__ = ("_items",)
+    kinds: tuple[Any, Any] = (string, np.dtype("float64"))
+
+    def __init__(self, items: Any = None) -> None:
+        self._items: dict[Any, Any] = {}
+        if items is not None:
+            pairs = items.items() if isinstance(items, dict) else items
+            for key, value in pairs:
+                self[key] = value
+
+    def _key(self, key: Any) -> Any:
+        return _element(self.kinds[0], key)
+
+    def __repr__(self) -> str:
+        return f"<{self.__cpp_name__} {dict(self.items())!r}>"
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __iter__(self) -> Iterator[Any]:
+        made = _pair_class(*self.kinds)
+        for key, value in self.items():
+            yield made(key, value)
+
+    def __contains__(self, key: Any) -> bool:
+        return self._key(key) in self._items
+
+    def __getitem__(self, key: Any) -> Any:
+        found = self._key(key)
+        if found in self._items:
+            return self._items[found]
+        kept = _held(self.kinds[0], found)
+        self._items[kept] = _default(self.kinds[1])
+        return self._items[kept]
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        found = self._key(key)
+        if found not in self._items:  # a key already there keeps the copy it was put in as
+            found = _held(self.kinds[0], found)
+        self._items[found] = _held(self.kinds[1], _element(self.kinds[1], value))
+
+    def items(self) -> list[tuple[Any, Any]]:
+        """Every key and its value, in the key order a ``std::map`` keeps."""
+        return sorted(self._items.items(), key=lambda item: item[0])
+
+    def keys(self) -> list[Any]:
+        return [key for key, _ in self.items()]
+
+    def values(self) -> list[Any]:
+        return [value for _, value in self.items()]
+
+    def size(self) -> int:
+        return len(self._items)
+
+    def empty(self) -> bool:
+        return not self._items
+
+    def clear(self) -> None:
+        self._items.clear()
+
+    def count(self, key: Any) -> int:
+        return int(key in self)
+
+    def at(self, key: Any) -> Any:
+        if key not in self:
+            raise IndexError(f"{key!r} is not a key of this {self.__cpp_name__}")
+        return self._items[self._key(key)]
+
+    def erase(self, key: Any) -> int:
+        return int(self._items.pop(self._key(key), None) is not None)
+
+    def insert(self, pair: Any) -> None:
+        key, value = pair
+        if key not in self:
+            self[key] = value
+
+    def emplace(self, *arguments: Any) -> None:
+        """``emplace(key, value)``, ``emplace(pair)``: the pair made where it goes, which here
+        is the pair inserted as ``insert`` does - a key already there keeps its value, as
+        C++'s ``emplace`` leaves it.
+
+        ``emplace(std::piecewise_construct, ...)`` builds the pair from the tuples and
+        is what a map of ``unique_ptr`` is filled through, so its arguments are read
+        through the forward-as-tuple wrappers as their first elements.
+        """
+        if arguments and getattr(arguments[0], "__cpp_name__", "") == "piecewise_construct":
+            parts = [getattr(each, "_values", each) for each in arguments[1:]]
+            key, value = [part[0] if isinstance(part, tuple) and part else part for part in parts]
+            self[key] = value
+            return
+        if len(arguments) == 1:
+            self.insert(arguments[0])
+            return
+        key, value = arguments[0], arguments[1]
+        if key not in self:
+            self[key] = value
+
+    def begin(self) -> _MapIterator:
+        """``begin()``: an iterator at the first key, which ``it += 1`` moves along."""
+        return _MapIterator(self, 0)
+
+    def end(self) -> _MapIterator:
+        """``end()``: the iterator one past the last key."""
+        return _MapIterator(self, len(self._items))
+
+    #: ``cbegin()`` and ``cend()``: the same iterators, as C++'s const spellings of them.
+    cbegin = begin
+    cend = end
+
+    def find(self, key: Any) -> _MapIterator:
+        """``find(key)``: an iterator at ``key``, or ``end()`` for a key not there."""
+        keys = self.keys()
+        found = self._key(key)
+        return _MapIterator(self, keys.index(found) if found in self._items else len(keys))
+
+    def __eq__(self, other: object) -> bool:
+        """``a == b``: the same keys holding equal values - what C++ compares, and not the
+        order a hashed map would keep them in."""
+        if not isinstance(other, _Map):
+            return NotImplemented
+        return self._items == other._items
+
+    def __hash__(self) -> int:
+        """The pairs, hashed without an order - the same pairs ``__eq__`` compares, however
+        a hashed map would have kept them."""
+        return hash(frozenset(self._items.items()))
+
+
+class _MapIterator:
+    """A ``std::map`` iterator: ``it->first``, ``it->second`` (assignable), ``++it``."""
+
+    def __init__(self, owner: _Map, position: int) -> None:
+        self._owner, self._position = owner, position
+
+    def _key(self) -> Any:
+        return self._owner.keys()[self._position]
+
+    @property
+    def first(self) -> Any:
+        return self._key()
+
+    @property
+    def second(self) -> Any:
+        return self._owner[self._key()]
+
+    @second.setter
+    def second(self, value: Any) -> None:
+        self._owner[self._key()] = value
+
+    def __iadd__(self, step: int) -> _MapIterator:
+        self._position += int(step)
+        return self
+
+    def __add__(self, step: int) -> _MapIterator:
+        return _MapIterator(self._owner, self._position + int(step))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _MapIterator):
+            return NotImplemented
+        return self._owner is other._owner and self._position == other._position
+
+    def __ne__(self, other: object) -> bool:
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+def _map_class(key: Any, value: Any) -> type:
+    name = f"map<{cpp_name(key)},{cpp_name(value)}>"
+    members = {"kinds": (key, value), "__cpp_name__": name}
+    return type(name, (_Map,), {"__slots__": (), **members})
+
+
+class _Set(_Container):
+    """``std::set``: each distinct element once, iterated in order - and, as cppyy's is, true
+    when it holds anything. A ``char`` given as a one-letter string, as cppyy gives one back,
+    is kept as that string."""
+
+    __slots__ = ("_items",)
+    kind: Any = np.dtype("float64")
+
+    def __init__(self, items: Any = None) -> None:
+        self._items: set[Any] = set()
+        for item in items if items is not None else ():
+            self.insert(item)
+
+    def _value(self, value: Any) -> Any:
+        if isinstance(value, str) and isinstance(self.kind, np.dtype) and self.kind.itemsize == 1:
+            return value
+        return _element(self.kind, value)
+
+    def __repr__(self) -> str:
+        return f"<{self.__cpp_name__} {self._ordered()!r}>"
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._ordered())
+
+    def __contains__(self, value: Any) -> bool:
+        return self._value(value) in self._items
+
+    def __bool__(self) -> bool:
+        return bool(self._items)
+
+    def size(self) -> int:
+        return len(self._items)
+
+    def empty(self) -> bool:
+        return not self._items
+
+    def clear(self) -> None:
+        self._items.clear()
+
+    def count(self, value: Any) -> int:
+        return int(value in self)
+
+    def _ordered(self) -> list[Any]:
+        """The elements in the order iteration gives them, which is what an iterator of a set
+        counts off: a set has no place to index, so its iterator is a step count. The order is
+        the element order a ``std::set`` promises; an unordered spelling overrides it with the
+        order its own hash table keeps, which asks no ``<`` of the elements."""
+        return sorted(self._items)
+
+    def begin(self) -> _SetIterator:
+        """``begin()``: an iterator at the first element, which ``*it`` and ``it += 1`` use."""
+        return _SetIterator(self, 0)
+
+    def end(self) -> _SetIterator:
+        """``end()``: the iterator one past the last element."""
+        return _SetIterator(self, len(self))
+
+    #: ``cbegin()`` and ``cend()``: the same iterators, as C++'s const spellings of them.
+    cbegin = begin
+    cend = end
+
+    def insert(self, value: Any) -> None:
+        self._items.add(_held(self.kind, self._value(value)))
+
+    def erase(self, value: Any) -> int:
+        """``erase(value)``: how many were taken out - one, or none if it was not there."""
+        found = int(value in self)
+        self._items.discard(self._value(value))
+        return found
+
+    def _tally(self) -> dict[Any, int]:
+        """Every element with how often it is held - what two of these are compared by, since
+        an order C++ leaves unspecified cannot be compared element by element."""
+        return dict.fromkeys(self._items, 1)
+
+    def __eq__(self, other: object) -> bool:
+        """``a == b``: each element held as often as in the other, which is all C++ can compare
+        of a container whose order it does not promise."""
+        if not isinstance(other, _Set):
+            return NotImplemented
+        return self._tally() == other._tally()
+
+    def __hash__(self) -> int:
+        """The elements, hashed without an order - the same tally ``__eq__`` compares."""
+        return hash(frozenset(self._items))
+
+
+def _set_class(kind: Any) -> type:
+    name = f"set<{cpp_name(kind)}>"
+    members: dict[str, Any] = {"kind": kind, "value_type": cpp_name(kind), "__cpp_name__": name}
+    if not isinstance(kind, np.dtype):
+        #: The element a class-valued set holds, as a vector's class holds one - what a
+        #: complex of it is read from, and what a branch of it writes the records of.
+        members["element"] = kind
+    return type(name, (_Set,), {"__slots__": (), **members})
+
+
+class _Multiset(_Set):
+    """``std::multiset``: in order, and an element as many times as it was inserted."""
+
+    __slots__ = ("_counts",)
+
+    def __init__(self, items: Any = None) -> None:
+        self._counts: dict[Any, int] = {}
+        for item in items if items is not None else ():
+            self.insert(item)
+
+    def __repr__(self) -> str:
+        return f"<{self.__cpp_name__} {self._flat()!r}>"
+
+    def _flat(self) -> list[Any]:
+        kept = sorted(self._counts.items(), key=lambda pair: (pair[0],))
+        return [value for value, count in kept for _ in range(count)]
+
+    def _ordered(self) -> list[Any]:
+        """The copies in order, as many as there are of each - what an iterator steps over."""
+        return self._flat()
+
+    def __len__(self) -> int:
+        return sum(self._counts.values())
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._flat())
+
+    def __contains__(self, value: Any) -> bool:
+        return self._value(value) in self._counts
+
+    def __bool__(self) -> bool:
+        return bool(self._counts)
+
+    def count(self, value: Any) -> int:
+        return int(self._counts.get(self._value(value), 0))
+
+    def insert(self, value: Any) -> None:
+        found = self._value(value)
+        if found not in self._counts:
+            found = _held(self.kind, found)
+        self._counts[found] = self._counts.get(found, 0) + 1
+
+    def erase(self, value: Any) -> int:
+        """``erase(value)``: every copy of it taken out, and how many there were."""
+        found = int(self.count(value))
+        self._counts.pop(self._value(value), None)
+        return found
+
+    def size(self) -> int:
+        return len(self)
+
+    def empty(self) -> bool:
+        return not self._counts
+
+    def clear(self) -> None:
+        self._counts.clear()
+
+    def _tally(self) -> dict[Any, int]:
+        """Every element with how often it is held, which is how a ``multiset`` is compared:
+        the counts differ from a ``set``'s even where the elements do not."""
+        return self._counts
+
+
+def _multiset_class(kind: Any) -> type:
+    name = f"multiset<{cpp_name(kind)}>"
+    members: dict[str, Any] = {"kind": kind, "value_type": cpp_name(kind), "__cpp_name__": name}
+    if not isinstance(kind, np.dtype):
+        members["element"] = kind
+    return type(name, (_Multiset,), {"__slots__": (), **members})
+
+
+#: The templates, by the name C++ gives each.
+
+
+def _rebuilt(owner: Any, values: Any) -> None:
+    """A sequence's elements replaced by ``values``, in place - which is how the list
+    operations that reorder one are done here."""
+    owner.clear()
+    for value in values:
+        owner.push_back(value)
+
+
+class _Unset:
+    """A value no element can be, for the first of a run."""
+
+
+def _list_sorted(self: Any) -> None:
+    """``sort()``: the elements in order, in place."""
+    _rebuilt(self, sorted(self))
+
+
+def _list_unique(self: Any) -> None:
+    """``unique()``: a run of equal elements cut to one, as C++'s does."""
+    kept: list[Any] = []
+    last: Any = _Unset
+    for value in self:
+        if isinstance(last, _Unset) or value != last:
+            kept.append(value)
+        last = value
+    _rebuilt(self, kept)
+
+
+def _list_reversed(self: Any) -> None:
+    """``reverse()``: the elements the other way round, in place."""
+    _rebuilt(self, list(self)[::-1])
+
+
+def _list_removed(self: Any, value: Any) -> None:
+    """``remove(value)``: every element equal to it taken out."""
+    _rebuilt(self, [held for held in self if held != value])
+
+
+def _list_class(kind: Any) -> type:
+    """``std::list``: the sequence that grows at both ends, and the sorting and reordering
+    only a list has - ``sort``, ``unique``, ``reverse`` and ``remove``, each in place."""
+    base = _vector_class(kind)
+    name = f"list<{cpp_name(kind)}>"
+    made = type(name, (base,), {"__slots__": (), "__cpp_name__": name})
+    for word, method in (("push_front", _push_front), ("pop_front", _pop_front),
+                         ("pop_back", _pop_back), ("sort", _list_sorted),
+                         ("unique", _list_unique), ("reverse", _list_reversed),
+                         ("remove", _list_removed)):  # fmt: skip
+        setattr(made, word, method)
+    return made
+
+
+def _sequence_class(word: str) -> Callable[[Any], type]:
+    """``std::list`` and ``std::deque``: a vector of the kind, by their own name, that grows at
+    its front as well as at its back."""
+
+    def build(kind: Any) -> type:
+        base = _vector_class(kind)
+        name = f"{word}<{cpp_name(kind)}>"
+        made = type(name, (base,), {"__slots__": (), "__cpp_name__": name})
+        made.push_front = _push_front  # type: ignore[attr-defined]
+        made.pop_front = _pop_front  # type: ignore[attr-defined]
+        made.pop_back = _pop_back  # type: ignore[attr-defined]
+        return made
+
+    return build
+
+
+def _forward_list_class(kind: Any) -> type:
+    """``std::forward_list``: the sequence whose additions are at its front, as its name says -
+    iterating gives the last thing added first, which is the order C++ gives."""
+    base = _vector_class(kind)
+    name = f"forward_list<{cpp_name(kind)}>"
+    made = type(name, (base,), {"__slots__": (), "__cpp_name__": name})
+    made.push_front = _push_front  # type: ignore[attr-defined]
+    made.emplace_front = _push_front  # type: ignore[attr-defined]
+    made.pop_front = _pop_front  # type: ignore[attr-defined]
+    return made
+
+
+def _push_front(self: Any, value: Any) -> None:
+    items = [value, *self]
+    self.clear()
+    for item in items:
+        self.push_back(item)
+
+
+def _pop_front(self: Any) -> None:
+    items = list(self)[1:]
+    self.clear()
+    for item in items:
+        self.push_back(item)
+
+
+def _pop_back(self: Any) -> None:
+    items = list(self)[:-1]
+    self.clear()
+    for item in items:
+        self.push_back(item)
+
+
+def _hashed_elements(self: Any) -> list[Any]:
+    """The elements in the order the hash table keeps them - or the sorted order, when the
+    elements order themselves - the iteration of an unordered spelling, which C++ promises
+    nothing of and so asks no ``<`` of the elements: a set of vectors of histograms is a C++
+    type, and only its *ordered* spelling is not."""
+    items = list(self._items)
+    return sorted(items) if _ordered_by_less(items) else items
+
+
+def _hashed_tally(self: Any) -> list[Any]:
+    """The copies in the order the hash table keeps them, as many of each as was inserted -
+    or the sorted order, when the elements order themselves - the iteration of an
+    ``unordered_multiset``, which asks no ``<`` of the elements."""
+    items = [value for value, count in self._counts.items() for _ in range(count)]
+    return sorted(items) if _ordered_by_less(items) else items
+
+
+def _ordered_by_less(items: list[Any]) -> bool:
+    """Do these elements order themselves - a ``<`` their own kind defines, as a number's, a
+    string's and a ROOT object's do, and a container of objects does not?  The elements of
+    one container are of one kind, so the first answers for all: a ``<`` is one any of the
+    kind's bases wrote, and none that only ``object``'s is."""
+    if not items:
+        return False
+    return any("__lt__" in vars(kind) for kind in type(items[0]).__mro__[:-1])
+
+
+def _renamed(word: str, build: Callable[..., type]) -> Callable[..., type]:
+    """``std::unordered_map`` and its kin: the ordered container, by their own name. An order
+    C++ leaves unspecified is the hash table's own, which asks no ``<`` of the elements -
+    the honest order for a spelling whose elements may have no comparison C++ ever asked of
+    them, as an ``unordered_set<vector<TH1F>>`` does not."""
+
+    def made(*kinds: Any) -> type:
+        base = build(*kinds)
+        name = word + base.__cpp_name__[base.__cpp_name__.index("<") :]  # type: ignore[attr-defined]
+        members: dict[str, Any] = {"__slots__": (), "__cpp_name__": name}
+        if issubclass(base, _Multiset):
+            members["_flat"] = _hashed_tally
+        elif issubclass(base, _Set):
+            members["_ordered"] = _hashed_elements
+        return type(name, (base,), members)
+
+    return made
+
+
+class _MultiMap(_Container):
+    """``std::multimap``: pairs kept in key order, a key as often as it is inserted."""
+
+    __slots__ = ("_pairs",)
+    kinds: tuple[Any, Any] = (np.dtype("float64"), np.dtype("float64"))
+
+    def __init__(self, items: Any = None) -> None:
+        self._pairs: list[Any] = []
+        for item in items or ():
+            self.insert(item)
+
+    def __len__(self) -> int:
+        return len(self._pairs)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(list(self._pairs))
+
+    def size(self) -> int:
+        return len(self._pairs)
+
+    def empty(self) -> bool:
+        return not self._pairs
+
+    def clear(self) -> None:
+        self._pairs.clear()
+
+    def count(self, key: Any) -> int:
+        return sum(1 for pair in self._pairs if pair.first == key)
+
+    def items(self) -> list[tuple[Any, Any]]:
+        return [(pair.first, pair.second) for pair in self._pairs]
+
+    def __getitem__(self, index: int) -> Any:
+        """The pair at ``index`` in key order: what an iterator at that place reads."""
+        return self._pairs[index]
+
+    def begin(self) -> _VectorIterator:
+        return _VectorIterator(self, 0)
+
+    def end(self) -> _VectorIterator:
+        return _VectorIterator(self, len(self._pairs))
+
+    #: ``cbegin()`` and ``cend()``: the same iterators, as C++'s const spellings of them.
+    cbegin = begin
+    cend = end
+
+    def insert(self, pair: Any) -> None:
+        """``insert(p)``: after every pair whose key is not greater, as C++ keeps them."""
+        first, second = pair
+        made = _pair_class(*self.kinds)(first, second)
+        at = sum(1 for held in self._pairs if not made.first < held.first)
+        self._pairs.insert(at, made)
+
+    def __eq__(self, other: object) -> bool:
+        """``a == b``: the same pairs, once - each of one found among those of the other, so
+        that the order a hashed multimap keeps them in does not decide it."""
+        if not isinstance(other, _MultiMap):
+            return NotImplemented
+        unclaimed = [tuple(held) for held in other._pairs]
+        if len(unclaimed) != len(self._pairs):
+            return False
+        for pair in self._pairs:
+            found = tuple(pair)
+            if found not in unclaimed:
+                return False
+            unclaimed.remove(found)
+        return True
+
+    def __hash__(self) -> int:
+        """The pairs, hashed without an order and without a count - a hash is only asked to
+        agree on maps ``==`` says are equal, and the pairs those compare are these."""
+        return hash(frozenset(tuple(pair) for pair in self._pairs))
+
+
+def _multimap_class(key: Any, value: Any) -> type:
+    name = f"multimap<{cpp_name(key)},{cpp_name(value)}>"
+    members = {"kinds": (key, value), "__cpp_name__": name}
+    return type(name, (_MultiMap,), {"__slots__": (), **members})
+
+
+TEMPLATES: dict[str, _Template] = {
+    "vector": _Template("vector", 1, _vector_class),
+    "map": _Template("map", 2, _map_class),
+    "pair": _Template("pair", 2, _pair_class),
+    "set": _Template("set", 1, _set_class),
+    "list": _Template("list", 1, _list_class),
+    "deque": _Template("deque", 1, _sequence_class("deque")),
+    "multimap": _Template("multimap", 2, _multimap_class),
+    "multiset": _Template("multiset", 1, _multiset_class),
+    "forward_list": _Template("forward_list", 1, _forward_list_class),
+    "complex": _Template("complex", 1, _stdlib.complex_type),
+    "atomic": _Template("atomic", 1, _stdlib.atomic_type),
+    "unordered_map": _Template("unordered_map", 2, _renamed("unordered_map", _map_class)),
+    "unordered_set": _Template("unordered_set", 1, _renamed("unordered_set", _set_class)),
+    "unordered_multimap": _Template(
+        "unordered_multimap", 2, _renamed("unordered_multimap", _multimap_class)
+    ),
+    "unordered_multiset": _Template(
+        "unordered_multiset", 1, _renamed("unordered_multiset", _multiset_class)
+    ),
+}
+
+#: The template heads whose product is a container - one that holds elements to iterate -
+#: against a wrapper that merely has a type parameter, ``complex`` or ``atomic``.
+_CONTAINER_HEADS = frozenset(TEMPLATES) - {"atomic", "complex"}
+
+
+def _distance(first: Any, last: Any) -> int:
+    """``std::distance(first, last)``: how many steps from one iterator to the other - by
+    their difference, or, for an iterator that only steps forward, by counting the steps."""
+    try:
+        return int(last - first)
+    except TypeError:
+        pass
+    steps, at = 0, copy.copy(first)
+    while at != last:
+        at += 1  # ++it, on a copy: an iterator's += may step it in place
+        steps += 1
+    return steps
+
+
+def _make_pair(first: Any, second: Any) -> Any:
+    """``std::make_pair(first, second)``: a ``std::pair`` of the two, of their own types.
+
+    C++ deduces the pair's types from the values with ``std::decay``, so a
+    string literal and a number give ``pair<string,double>`` as they do there.
+    """
+    return _pair_class(_canonical(element_type(_deduced_type(first))),
+                       _canonical(element_type(_deduced_type(second))))(first, second)
+
+
+def _deduced_type(value: Any) -> Any:
+    """The type C++ deduces for a value handed to ``make_pair``, as a name that
+    :func:`element_type` takes."""
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, (int, np.integer)):
+        return "int" if -(2**31) <= int(value) < 2**31 else "long"
+    if isinstance(value, (float, np.floating)):
+        return "double"
+    given = type(value)
+    return given if issubclass(given, (string, _Container)) else str(value)
+
+
+def _make_tuple(*values: Any) -> tuple[Any, ...]:
+    """``std::make_tuple(a, b, ...)``: a tuple of the values, which ``std::get`` reads."""
+    return tuple(values)
+
+
+class _GetTemplate:
+    """``std::get<i>(t)``: the ``i``-th of a tuple, pair or array.
+
+    A value that is none of those is a tuple of one, as C++ makes a lone
+    value given where a ``std::tuple<T>`` is wanted, so ``get<0>`` is it.
+    """
+
+    def __repr__(self) -> str:
+        return "<std.get template>"
+
+    def __getitem__(self, index: Any) -> Any:
+        def got(held: Any) -> Any:
+            if hasattr(held, "first") and hasattr(held, "second"):  # a pair, either kind
+                return (held.first, held.second)[int(index)]
+            if isinstance(held, (tuple, list)) or is_vector(held):
+                return held[int(index)]
+            if int(index) == 0:
+                return held
+            raise IndexError(f"std::get<{index}> of a lone {type(held).__name__}, which has one")
+
+        return got
+
+
+def _unbraced(values: Iterable[Any]) -> list[Any]:
+    """A braced initialiser's values, with C++'s brace elision taken off: ``{{1, 2, 3}}`` of a
+    one-dimensional array is ``{1, 2, 3}``, which is what a member declared
+    ``std::array<int,3> a {{0,0,0}};`` hands over."""
+    kept = list(values)
+    if len(kept) == 1 and isinstance(kept[0], (list, tuple)):
+        return list(kept[0])
+    return kept
+
+
+class _ArrayTemplate:
+    """``std.array['double', 3]``: a vector of that many, filled from the list it is given.
+
+    It is the vector class of its element type, so it indexes, iterates and
+    converts as one; that it never grows is left to the macro.
+    """
+
+    def __repr__(self) -> str:
+        return "<std.array template>"
+
+    def __getitem__(self, arguments: tuple[Any, Any]) -> Any:
+        kind, size = arguments
+        vector = _arrayed(kind)
+
+        def made(values: Iterable[Any] = ()) -> Any:
+            filled = vector(int(size))
+            for index, value in enumerate(_unbraced(values)):
+                filled[index] = value
+            return filled
+
+        return made
+
+    def __call__(self, values: list[Any]) -> Any:
+        """``std::array{1, 2, 3}``: its element type and size deduced from the list."""
+        return self[deduced(values), len(values)](values)
+
+
+def _range_span(first: Any, last: Any, name: str) -> tuple[Any, int, int]:
+    """The container and the half-open span that the two ends of a range name.
+
+    A range arrives as the emitter leaves it: two iterators of one vector, or a
+    pointer and the tail it leaves over - ``a, a + n`` is ``a`` and ``a[n:]``, so the
+    end is what the first still holds after the second's. The container itself, not a
+    copy of the span, is what an algorithm gets, because C++ writes back through the
+    iterators and a copy would swallow the write.
+    """
+    if isinstance(first, _VectorIterator) and isinstance(last, _VectorIterator):
+        if first._owner is not last._owner:
+            raise TypeError(f"std::{name}() over the ends of two different containers; "
+                            "give it the begin() and end() of one of them.")
+        return first._owner, first._position, last._position
+    if not isinstance(first, _VectorIterator) and hasattr(first, "__len__") \
+            and hasattr(last, "__len__"):
+        return first, 0, len(first) - len(last)
+    raise TypeError(f"std::{name}() over a range xrdroot cannot follow back to its container; "
+                    "give it v.begin(), v.end() or a pointer and its end.")
+
+
+def _shuffle(first: Any, last: Any, engine: Any = None) -> None:
+    """``std::shuffle(begin, end, g)``: the span's elements in an order ``g`` draws."""
+    from .objects import shuffle_range
+
+    shuffle_range(*_range_span(first, last, "shuffle"), engine)
+
+
+def _generate(first: Any, last: Any, generate: Any) -> None:
+    """``std::generate(begin, end, gen)``: ``gen()`` called into each element in turn."""
+    from .objects import generate_range
+
+    generate_range(*_range_span(first, last, "generate"), generate)
+
+
+def _next_permutation(first: Any, last: Any) -> bool:
+    """``std::next_permutation(begin, end)``: the next permutation, in place."""
+    from .objects import next_permutation_range
+
+    return next_permutation_range(*_range_span(first, last, "next_permutation"))
+
+
+class _Stream:
+    """``std::cout`` and ``std::cerr``: what ``<<`` is given, written as text."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __lshift__(self, value: Any) -> _Stream:
+        import sys
+
+        target = sys.stdout if self._name == "cout" else sys.stderr
+        target.write(str(value))
+        return self
+
+    def flush(self) -> None:
+        """``flush``: every write goes out as it is made."""
+
+    def __repr__(self) -> str:
+        return f"<std::{self._name}>"
+
+
+class _Comparator:
+    """``std::less<T>`` and its kin: a comparison a container or an algorithm is handed.
+
+    C++ spells it ``std::less<int>``, so the class is subscripted; what it answers is a
+    callable of two values, which is what this kit passes a comparator as.
+    """
+
+    def __call__(self, first: Any, second: Any) -> Any:
+        return _COMPARISONS[type(self).__name__](first, second)
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        return cls
+
+
+#: What each comparator of ``<functional>`` computes, by the class's name.
+_COMPARISONS: dict[str, Callable[[Any, Any], Any]] = {
+    "less": operator.lt,
+    "greater": operator.gt,
+    "less_equal": operator.le,
+    "greater_equal": operator.ge,
+    "equal_to": operator.eq,
+    "not_equal_to": operator.ne,
+}
+
+
+class less(_Comparator):
+    """``std::less<T>``: ``a < b``."""
+
+
+
+class greater(_Comparator):
+    """``std::greater<T>``: ``a > b``."""
+
+
+
+class less_equal(_Comparator):
+    """``std::less_equal<T>``: ``a <= b``."""
+
+
+
+class greater_equal(_Comparator):
+    """``std::greater_equal<T>``: ``a >= b``."""
+
+
+
+class equal_to(_Comparator):
+    """``std::equal_to<T>``: ``a == b``."""
+
+
+
+class not_equal_to(_Comparator):
+    """``std::not_equal_to<T>``: ``a != b``."""
+
+
+
+class _Adapter:
+    """``std::queue`` and ``std::stack``: a container with an end a program takes from.
+
+    C++'s adapters hold a ``deque`` and let a program ``push`` at the back and ``pop`` at
+    whichever end the adapter's own name takes from; here the values are a list. The
+    constructor takes an optional container, as ``std::queue<T>(c)`` does, which is not
+    said to be typed: a ``priority_queue`` reads its comparator from the same arguments.
+    """
+
+    def __init__(self, *rest: Any) -> None:
+        self._items: list[Any] = []
+
+    def push(self, value: Any) -> None:
+        self._items.append(value)
+
+    def empty(self) -> bool:
+        return not self._items
+
+    def size(self) -> int:
+        return len(self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __bool__(self) -> bool:
+        return bool(self._items)
+
+
+class queue(_Adapter):
+    """``std::queue<T>``: ``push`` at the back, ``pop`` from the front - first in, first out."""
+
+    def pop(self) -> None:
+        if self._items:
+            self._items.pop(0)
+
+    def front(self) -> Any:
+        return self._items[0]
+
+    def back(self) -> Any:
+        return self._items[-1]
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        return cls
+
+
+class stack(_Adapter):
+    """``std::stack<T>``: ``push`` and ``pop`` at the top - last in, first out."""
+
+    def pop(self) -> None:
+        if self._items:
+            self._items.pop()
+
+    def top(self) -> Any:
+        return self._items[-1]
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        return cls
+
+
+class priority_queue(_Adapter):
+    """``std::priority_queue<T>``: ``top`` is the greatest, as ``std::less`` keeps them.
+
+    The comparator the macro gave decides: ``std::less`` - this default - puts the largest
+    first, ``std::greater`` the smallest, and ``pop`` takes whichever ``top`` names.
+    """
+
+    def __init__(self, *rest: Any) -> None:
+        super().__init__()
+        compare = rest[0] if rest else None
+        self._first = compare if callable(compare) else operator.lt
+
+    def top(self) -> Any:
+        if not self._items:
+            raise IndexError("std::priority_queue::top of an empty queue")
+        return max(self._items, key=functools.cmp_to_key(self._ordering))
+
+    def _ordering(self, left: Any, right: Any) -> int:
+        if self._first(left, right):
+            return -1
+        return 1 if self._first(right, left) else 0
+
+    def pop(self) -> None:
+        if self._items:
+            self._items.remove(self.top())
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        return cls
+
+
+class _Namespace:
+    """``ROOT.std``: the containers, the streams, and a refusal by name for the rest of it."""
+    cout = _Stream("cout")
+    cerr = _Stream("cerr")
+    endl = "\n"
+    vector = TEMPLATES["vector"]
+    map = TEMPLATES["map"]
+    pair = TEMPLATES["pair"]
+    set = TEMPLATES["set"]
+    list = TEMPLATES["list"]
+    deque = TEMPLATES["deque"]
+    multimap = TEMPLATES["multimap"]
+    multiset = TEMPLATES["multiset"]
+    forward_list = TEMPLATES["forward_list"]
+    complex = TEMPLATES["complex"]
+    atomic = TEMPLATES["atomic"]
+    #: ``std::filesystem``: ``path`` and the questions a program asks of one.
+    filesystem = _filesystem
+    #: ``std::tie(a, b)``: an assignment of several names, distributed by the runtime.
+    tie = _references.tie
+    #: ``std::ignore``: the tie target that takes no value, as C++'s does.
+    ignore = _references.IGNORE
+    #: ``std::uintptr_t(x)`` and its kin: a conversion to a fixed-width type, as C++ spells it.
+    int8_t = _Typedef("int8_t")
+    int16_t = _Typedef("int16_t")
+    int32_t = _Typedef("int32_t")
+    int64_t = _Typedef("int64_t")
+    uint8_t = _Typedef("uint8_t")
+    uint16_t = _Typedef("uint16_t")
+    uint32_t = _Typedef("uint32_t")
+    uint64_t = _Typedef("uint64_t")
+    size_t = _Typedef("size_t")
+    ssize_t = _Typedef("ssize_t")
+    ptrdiff_t = _Typedef("ptrdiff_t")
+    intptr_t = _Typedef("intptr_t")
+    uintptr_t = _Typedef("uintptr_t")
+    intmax_t = _Typedef("intmax_t")
+    uintmax_t = _Typedef("uintmax_t")
+    #: ``std::any``: one value of any type, with ``any_cast<T>`` and ``make_any<T>`` beside it.
+    any = _stdlib.AnyValue
+    any_cast = _stdlib.any_cast
+    make_any = _stdlib.make_any
+    #: ``std::integral_constant`` and the two types a template picks a branch with.
+    integral_constant = _stdlib.integral_constant
+    true_type = _stdlib.true_type
+    false_type = _stdlib.false_type
+    #: ``std::atomic_int`` and its kin: the ``atomic<T>`` of that name.
+    atomic_int = _stdlib.atomic_type("int")
+    atomic_uint = _stdlib.atomic_type("unsigned int")
+    atomic_long = _stdlib.atomic_type("long")
+    atomic_ulong = _stdlib.atomic_type("unsigned long")
+    atomic_llong = _stdlib.atomic_type("long long")
+    atomic_ullong = _stdlib.atomic_type("unsigned long long")
+    atomic_bool = _stdlib.atomic_type("bool")
+    atomic_char = _stdlib.atomic_type("char")
+    unordered_map = TEMPLATES["unordered_map"]
+    unordered_set = TEMPLATES["unordered_set"]
+    unordered_multimap = TEMPLATES["unordered_multimap"]
+    unordered_multiset = TEMPLATES["unordered_multiset"]
+    array = _ArrayTemplate()
+    get = _GetTemplate()
+    bitset = _bitset.bitset
+    #: ``std::span<T>``: a view of what it was handed, indexed in place.
+    span = _span.span
+    mt19937 = _random.mt19937
+    default_random_engine = _random.default_random_engine
+    normal_distribution = _random.normal_distribution
+    uniform_real_distribution = _random.uniform_real_distribution
+    uniform_int_distribution = _random.uniform_int_distribution
+    exponential_distribution = _random.exponential_distribution
+    poisson_distribution = _random.poisson_distribution
+    string = string
+    #: ``std::thread``: ``std.thread(f, args...)``, and ``std.thread.hardware_concurrency()``.
+    thread = _threads.thread
+    numeric_limits = _stdlib.numeric_limits
+    unique_ptr = _stdlib.smart_pointer("unique_ptr")
+    shared_ptr = _stdlib.smart_pointer("shared_ptr")
+    remove = staticmethod(_stdlib.remove)
+    #: ``std::binary_function``/``unary_function``: the typedefs an older functor derives from.
+    binary_function = _stdlib.binary_function
+    unary_function = _stdlib.unary_function
+    #: ``std::allocator<T>``, ``std::hash<T>``, ``std::char_traits<char>``: one class an instance
+    #: of a template is, since nothing of their arithmetic is observable in a macro.
+    allocator = _stdlib.allocator
+    hash = _stdlib.hash
+    char_traits = _stdlib.char_traits
+    #: ``std::basic_string<char>`` and ``std::initializer_list<T>``: Python's ``str`` and ``list``.
+    basic_string = _stdlib.basic_string
+    initializer_list = _stdlib.initializer_list
+    #: ``std::tuple<Ts...>``: the values in order, read by ``std::get``.
+    tuple = _stdlib.tuple_type
+    #: ``std::auto_ptr<T>``: the pointer it holds, as ``std::unique_ptr`` is here.
+    auto_ptr = _stdlib.auto_ptr
+    terminate = staticmethod(_stdlib.terminate)
+    bad_alloc = _stdlib.bad_alloc
+    strerror = staticmethod(_stdlib.strerror)
+    #: The iterator categories ``std::iterator_traits`` names.
+    input_iterator_tag = _stdlib.input_iterator_tag
+    output_iterator_tag = _stdlib.output_iterator_tag
+    forward_iterator_tag = _stdlib.forward_iterator_tag
+    bidirectional_iterator_tag = _stdlib.bidirectional_iterator_tag
+    random_access_iterator_tag = _stdlib.random_access_iterator_tag
+    reverse_iterator = _stdlib.reverse_iterator
+    enable_shared_from_this = _stdlib.enable_shared_from_this
+    cv_status = _stdlib.cv_status
+    max_align_t = _stdlib.max_align_t
+    align_val_t = _stdlib.align_val_t
+    placeholders = _stdlib.placeholders
+    bind = staticmethod(_stdlib.bind)
+    #: ``std::cin``, and the stream classes a macro names: the readers ``istreams`` has.
+    cin = _streams.cin
+    #: ``std::istream``: the reader ``istreams`` has, which ``std::cin`` is one of.
+    istream = _istreams.istream
+    ifstream = _istreams.ifstream
+    istringstream = _istreams.istringstream
+    #: ``std::experimental`` and ``std::chrono_literals``: namespaces whose members a
+    #: macro names - ``std::experimental::simd``, ``using namespace std::chrono_literals``.
+    experimental = _stdlib.experimental
+    chrono_literals = _stdlib.chrono_literals
+    ios_base = _streams.ios_base
+    iostream = _streams.iostream
+    fstream = _streams.fstream
+    ends = _streams.ends
+    ws = _streams.ws
+    quoted = staticmethod(_streams.quoted)
+    hexfloat = _streams.hexfloat
+    streambuf = _streams.streambuf
+    streampos = _streams.streampos
+    streamsize = _streams.streamsize
+    istreambuf_iterator = _streams.istreambuf_iterator
+    #: ``std::regex``, ``std::regex_search`` and ``std::regex_replace``: Python's ``re``.
+    regex = _stdlib.regex
+    regex_search = staticmethod(_stdlib.regex_search)
+    regex_match = staticmethod(_stdlib.regex_match)
+    regex_replace = staticmethod(_stdlib.regex_replace)
+    #: ``std::iterator<...>``: the typedefs an iterator derives from.
+    iterator = _stdlib.iterator
+    random_access_iterator = _stdlib.random_access_iterator
+    #: ``std::nano`` and its kin: the ``std::ratio`` a duration scales by.
+    nano = _stdlib.nano
+    micro = _stdlib.micro
+    milli = _stdlib.milli
+    kilo = _stdlib.kilo
+    #: ``std::underlying_type_t<T>``: the integer a scoped enumeration is held as.
+    underlying_type_t = _stdlib.underlying_type_t
+    #: libc++'s spelling of ``shared_ptr``, which a header a macro includes names - read by
+    #: name because Python mangles a class body's double underscore.
+    __shared_ptr = getattr(_stdlib, "__shared_ptr")
+    #: ``std::queue``, ``std::stack`` and ``std::priority_queue``: an end to take from.
+    queue = queue
+    stack = stack
+    priority_queue = priority_queue
+    advance = staticmethod(advance)
+    less = less
+    greater = greater
+    less_equal = less_equal
+    greater_equal = greater_equal
+    equal_to = equal_to
+    not_equal_to = not_equal_to
+    distance = staticmethod(_distance)
+    make_tuple = staticmethod(_make_tuple)
+    make_pair = staticmethod(_make_pair)
+    forward_as_tuple = staticmethod(_stdlib.forward_as_tuple)
+    #: ``std::piecewise_construct``: the tag that says a pair is built from two tuples.
+    piecewise_construct = _stdlib._Tag("piecewise_construct")
+    rand = staticmethod(_stdlib.rand)
+    srand = staticmethod(_stdlib.srand)
+    shuffle = staticmethod(_shuffle)
+    generate = staticmethod(_generate)
+    next_permutation = staticmethod(_next_permutation)
+
+    def __repr__(self) -> str:
+        return "<namespace std>"
+
+    @property
+    def ofstream(self) -> Any:
+        """``std::ofstream``: the translator's, which writes as C++'s streams write."""
+        from .streams import ofstream
+
+        return ofstream
+
+    @staticmethod
+    def move(value: Any) -> Any:
+        """``std::move``: the object itself, which handing it on gives away in Python too."""
+        return value
+
+    def __getattr__(self, name: str) -> Any:
+        """The streams' other names - ``std.ostream``, ``std.ostringstream``, ``std.setw`` -
+        or a refusal by name."""
+        from . import streams
+
+        if name in STREAM_NAMES:
+            return getattr(streams, name)
+        raise AttributeError(f"ROOT has std.{name}; xrdroot.pyroot does not yet")
+
+
+#: The names of :mod:`.streams` ``std`` has, besides the two its class holds itself.
+STREAM_NAMES = frozenset({"ostream", "ostringstream", "clog", "flush", "fixed", "scientific",
+                          "setw", "setprecision", "setfill", "left", "right", "boolalpha", "ios",
+                          "hex", "dec", "oct"})  # fmt: skip
+
+#: ``ROOT.std``.
+std = _Namespace()
+
+
+def is_vector(value: Any) -> bool:
+    """Is this one of the ``std::vector`` classes here?"""
+    return isinstance(value, (_Vector, _ObjectVector))
+
+
+def is_set(value: Any) -> bool:
+    """Is this one of the ``std::set`` classes here?"""
+    return isinstance(value, _Set)
+
+
+def is_map(value: Any) -> bool:
+    """Is this one of the ``std::map`` classes here - ordered, hashed or multi?"""
+    return isinstance(value, (_Map, _MultiMap))

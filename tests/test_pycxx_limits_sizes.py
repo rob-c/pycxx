@@ -10,10 +10,10 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from pycppstd.buffers import pointer_diff
 
 from pycxx import Refusal, run_source, translate
 from pycxx.dialect import CXX, using
+from pycxx.std.buffers import pointer_diff
 
 #: Every member of ``numeric_limits`` asked of an integer, a character and a floating type.
 LIMITS = r"""

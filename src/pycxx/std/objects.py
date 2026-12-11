@@ -1,0 +1,814 @@
+"""Objects, arrays and overloads: the C++ a translation leans on that is not arithmetic.
+
+Arrays of numbers are NumPy arrays of the declared width (``double`` is
+``float64``, ``float`` is ``float32``, ``int`` is ``int32``), so ``&a[3]`` is
+the view ``a[3:]`` and a ROOT function writing into it writes into ``a``.
+Arrays of anything else are lists. :class:`Overloaded` is C++ overloading:
+one Python name that picks, by the number and then the types of its
+arguments, which of several translated functions to call.
+"""
+
+from __future__ import annotations
+
+import functools
+import itertools
+import operator
+from collections.abc import Callable as Callable
+from collections.abc import Iterable as Iterable
+from collections.abc import Iterator as Iterator
+from typing import Any as Any
+from typing import ClassVar as ClassVar
+
+import numpy as np
+
+from .buffers import CharBuffer as CharBuffer
+from .cells import ItemRef as ItemRef
+from .valuecopy import copy_sharing as copy_sharing
+from .valuecopy import value_copy as value_copy
+
+__all__ = [
+    "AN_OBJECT",
+    "array",
+    "convertible",
+    "function_template",
+    "UNGIVEN",
+    "Overloaded",
+    "value_copy",
+    "copy_sharing",
+    "dynamic_cast",
+    "set_item",
+    "set_attr",
+    "Pair",
+    "iterate",
+    "sort_range",
+    "sorted_range",
+    "reverse_range",
+    "replace_range",
+    "equal_ranges",
+    "size_of",
+    "generate_range",
+    "iota_range",
+    "accumulate_op",
+    "for_each_range",
+    "count_if_range",
+    "find_range",
+    "fill_n_at",
+    "advance",
+    "CppException",
+    "throw",
+    "pointee",
+    "preinc",
+    "postinc",
+    "INTEGRAL",
+    "REAL",
+]
+
+class _Ungiven:
+    """The default of a parameter whose C++ default is worked out at each call."""
+
+    def __repr__(self) -> str:
+        return "UNGIVEN"
+
+
+#: What a parameter holds when the call gave it nothing and its default is yet to be made.
+UNGIVEN = _Ungiven()
+
+#: The character types, whose arrays are :class:`~.buffers.CharBuffer` s.
+CHARACTERS = frozenset({"char", "signed char", "unsigned char"})
+
+#: The NumPy type an array of each C++ arithmetic type is made of.
+DTYPES = {
+    "bool": np.bool_,
+    "char": np.int8,
+    "signed char": np.int8,
+    "unsigned char": np.uint8,
+    "short": np.int16,
+    "unsigned short": np.uint16,
+    "int": np.int32,
+    "unsigned int": np.uint32,
+    "long": np.int64,
+    "unsigned long": np.uint64,
+    "long long": np.int64,
+    "unsigned long long": np.uint64,
+    "float": np.float32,
+    "double": np.float64,
+    "long double": np.float64,
+}
+
+
+def _filled(shape: tuple[int, ...], make: Callable[[], Any]) -> list[Any]:
+    """Rows of elements, every level one C++ destroys as its scope ends - ``A a[2][3]``."""
+    if len(shape) == 1:
+        return ObjectArray(make() for _ in range(shape[0]))
+    return ObjectArray(_filled(shape[1:], make) for _ in range(shape[0]))
+
+
+def _flat(items: Any) -> list[Any]:
+    if isinstance(items, (list, tuple)):
+        return [value for item in items for value in _flat(item)]
+    return [items]
+
+
+def array(ctype: str, shape: Any, init: Any = None, make: Callable[..., Any] | None = None) -> Any:
+    """A C array of ``ctype`` - zeros, or ``init`` padded with zeros as C pads it.
+
+    ``shape`` is a length or a tuple of them; ``make`` builds each element of
+    an array of objects, which is a (nested) list.
+    """
+    dims = tuple(int(n) for n in shape) if isinstance(shape, (tuple, list)) else (int(shape),)
+    dtype = DTYPES.get(ctype)
+    if dtype is None:
+        return _object_array(dims, init, make)
+    out = np.zeros(dims, dtype=dtype)
+    if ctype in CHARACTERS:  # memory a char* writes C strings into: :mod:`.buffers`
+        out = out.view(CharBuffer)
+    if init is not None:
+        _fill(out, init)
+    return out
+
+
+def _fill(out: Any, init: Any) -> None:
+    if out.ndim == 1:
+        values = _flat(init)[: out.shape[0]]
+        out[: len(values)] = values
+        return
+    for row, values in zip(out, init, strict=False):
+        _fill(row, values)
+
+
+class ObjectArray(list[Any]):
+    """A C array of objects: ``A a[3]``, and what a ``std::unique_ptr<A[]>`` holds.
+
+    C++ destroys an array's elements as the array's scope ends, the last one
+    first, which is what :meth:`_destruct` does - the translated local is put
+    in a ``try`` whose ``finally`` runs it (:mod:`xrdroot.pycxx.emit_vars`). The
+    elements are taken out as they are destroyed, as the storage C++ gives
+    back with them, so a second call has nothing left to do.
+    """
+
+    __slots__ = ()
+
+    def _destruct(self) -> None:
+        while self:
+            item = self.pop()
+            destruct = getattr(item, "_destruct", None)
+            if destruct is not None:
+                destruct()
+
+
+def _object_array(
+    dims: tuple[int, ...], init: Any, make: Callable[..., Any] | None
+) -> list[Any]:
+    out = _filled(dims, make or (lambda: None))
+    for index, value in enumerate(list(init or ())[: dims[0]]):
+        # ``TString names[2] = {"a", "b"}``: each literal made into the element's class.
+        literal = isinstance(value, (str, int, float))
+        out[index] = make(value) if make is not None and literal else value
+    return out
+
+
+#: What an argument for an integer parameter may be: a Python or a NumPy integer.
+INTEGRAL = (int, np.integer)
+
+#: What an argument for a floating parameter may be: any real number.
+REAL = (int, float, np.integer, np.floating)
+
+
+class _ObjectKind(type):
+    """The kind of an argument for an object parameter: anything but a number or a string."""
+
+    def __instancecheck__(cls, value: Any) -> bool:
+        return not isinstance(value, (int, float, str, bytes, np.number))
+
+
+class AN_OBJECT(metaclass=_ObjectKind):
+    """What an argument for a parameter of a class type may be: an object, or a null pointer -
+    so ``Track(const Track &)`` is not chosen for ``Track(1.5)`` over ``Track(Float_t)``."""
+
+
+#: One function of an overload set: it, its fewest and most arguments, their kinds, and the
+#: C++ type each object parameter is declared with - ``None`` for one that takes anything.
+Candidate = tuple[Callable[..., Any], int, int, tuple[Any, ...], tuple[str | None, ...]]
+
+
+class Overloaded:
+    """A C++ overload set: calls go to the candidate the arguments fit, an exact type first.
+
+    Each candidate is ``(function, fewest, most, kinds, declared)``: how many
+    arguments it takes with and without its defaults, what Python types each
+    argument must be (``None`` for anything), and the C++ type each object
+    parameter is declared with. As a class attribute it binds like a method, so
+    overloaded members and constructors work too.
+
+    Arity and Python kinds only say *an object*: a ``Print(const Values &)``, a
+    ``Print(const std::vector<Values> &)`` and a ``Print(const std::vector<int> &)``
+    all accept any object, so the first of them would take a vector. C++ ranks an
+    exact match over a conversion, and a value here knows the C++ type it is - a
+    container from its ``__cpp_name__``, a program's class from the layout the
+    translation wrote - so a candidate whose declared types all match wins before
+    the first that merely fits.
+    """
+
+    def __init__(self, name: str, *candidates: Candidate) -> None:
+        self.name = name
+        self.candidates = candidates
+
+    def __get__(self, obj: Any, owner: Any = None) -> Any:
+        if obj is None:
+            return self
+        return lambda *args: self(obj, *args)
+
+    def __call__(self, *args: Any) -> Any:
+        chosen = self._chosen(args)
+        if chosen is None:
+            raise TypeError(f"no overload of {self.name} takes {len(args)} arguments")
+        return chosen[0](*args)
+
+    def _chosen(self, args: tuple[Any, ...]) -> Candidate | None:
+        """The candidate a call goes to, or ``None`` where none takes this many arguments."""
+        taking = [one for one in self.candidates if one[1] <= len(args) <= one[2]]
+        fitting = [one for one in taking if _accepts(one, args)]
+        return _ranked(fitting, args) or _first(fitting) or _first(taking)
+
+
+def _accepts(one: Candidate, args: tuple[Any, ...]) -> bool:
+    """Does every argument fit the kind its parameter is?"""
+    return all(_fits(value, kind) for value, kind in zip(args, one[3], strict=False))
+
+
+def _ranked(fitting: list[Candidate], args: tuple[Any, ...]) -> Candidate | None:
+    """The first candidate whose declared types match - exactly, then by shape.
+
+    Several can share a shape - ``unordered_set<T>`` and ``unordered_set<vector<T>>``
+    both take a set of vectors - and C++ orders templates that both fit by partial
+    ordering: the one that pins more of the structure is the more specialized, and it
+    is the one the call goes to, as it is the one C++'s own choice is.
+    """
+    for rank, ordered in ((_matches, False), (_shaped, True)):
+        agreeing = [one for one in fitting if rank(args, one[4])]
+        if agreeing:
+            return max(agreeing, key=_pins) if ordered and len(agreeing) > 1 else agreeing[0]
+    return None
+
+
+def _pins(one: Candidate) -> int:
+    """How much of the arguments' structure a candidate's declared patterns pin - a count
+    of the templates they write out, so an ``unordered_set<vector<T>>`` outranks the
+    ``unordered_set<T>`` it is more specialized than."""
+    return sum(spelled.count("<") for spelled in one[4] if spelled is not None)
+
+
+def _first(candidates: list[Candidate]) -> Candidate | None:
+    return candidates[0] if candidates else None
+
+
+def _fits(value: Any, kind: Any) -> bool:
+    return kind is None or isinstance(value, kind)
+
+
+def _matches(args: tuple[Any, ...], declared: tuple[str | None, ...]) -> bool:
+    """Is every argument the C++ type its own parameter is declared with?
+
+    A parameter declared with no type the translation knows - a number, a string, a
+    type it could not name - is no barrier and no promise, so a candidate is exact
+    only where every object parameter it has matches and at least one was named.
+    """
+    return _agrees(args, declared, exact=True)
+
+
+def _shaped(args: tuple[Any, ...], declared: tuple[str | None, ...]) -> bool:
+    """Is every argument the *shape* its parameter asks for - ``map<string,int>`` for a
+    parameter declared ``map<key,value>``, which is the deduction C++ makes for a
+    function template. Weaker than :func:`_matches`, so it is tried after it."""
+    return _agrees(args, declared, exact=False)
+
+
+def _agrees(args: tuple[Any, ...], declared: tuple[str | None, ...], *, exact: bool) -> bool:
+    named = False
+    for value, wanted in zip(args, declared, strict=False):
+        if wanted is None:
+            continue
+        named = True
+        mine = cpp_name_of(value)
+        if mine == wanted or (not exact and _same_shape(mine, wanted)):
+            continue
+        return False
+    return named
+
+
+def _same_shape(mine: str, wanted: str) -> bool:
+    """Are two C++ types the same template with the same number of arguments - the spare
+    trailing parameters of the declared one excepted?
+
+    A real ``std::vector<T>`` is a ``std::vector<T, std::allocator<T>>``, so a pattern
+    declared ``vector<T, ALLOCATOR>`` meets an argument one slot short here, this kit's
+    containers being built with one argument: the slot a real container carries is no part
+    of the shape, and only a bare parameter name can be spare - a type written out is a
+    slot the argument must carry.  The same rule the translator's deduction applies where
+    it knows the types, for the calls it could not and this dispatcher answers.
+
+    An argument written out as a template of its own - ``vector<T>`` of a
+    ``unordered_set<vector<T>>`` - meets only an argument of that template, as a deduction
+    that could not bind it would refuse the candidate: a set of histograms is a set of
+    vectors' overload's to refuse, which is what leaves the more specialized one the call.
+    """
+    head, opened, rest = mine.partition("<")
+    other, other_opened, other_rest = wanted.partition("<")
+    if not opened or not other_opened or head != other:
+        return False
+    have = _arguments(rest[:-1])
+    asked = _arguments(other_rest[:-1])
+    if len(asked) != len(have):
+        # The pattern's spare trailing parameters - a bare name - are the slots a real
+        # container's defaults fill; any other count no C++ type can meet.
+        return len(asked) > len(have) and all(_bare(one) for one in asked[len(have) :])
+    return all(_drew(one, other_one) for one, other_one in zip(have, asked, strict=True))
+
+
+def _drew(have: str, asked: str) -> bool:
+    """Does one argument of the value meet the one the pattern asks for?  A bare parameter
+    name binds anything; a template written out meets only an argument of the same
+    template, its own arguments bound the same way, as C++'s deduction does."""
+    if not asked.partition("<")[1]:
+        return True  # a parameter name, or a type the exact tier matched
+    return bool(have.partition("<")[1]) and _same_shape(have, asked)
+
+
+def _bare(one: str) -> bool:
+    """Is this template argument a bare parameter name - ``ALLOCATOR``, ``T`` - rather
+    than a type written out?  ``3`` and ``unsigned int`` are types and sizes, not names."""
+    return one.isidentifier()
+
+
+def _arguments(inside: str) -> list[str]:
+    """A template argument list split at its own commas, so ``map<string,pair<int,int>>``
+    is two arguments and not three."""
+    found, depth, start = [], 0, 0
+    for place, letter in enumerate(inside):
+        depth += (letter == "<") - (letter == ">")
+        if letter == "," and depth == 0:
+            found.append(inside[start:place])
+            start = place + 1
+    return [*found, inside[start:]] if inside.strip() else []
+
+
+def cpp_name_of(value: Any) -> str:
+    """The C++ type a value says it is: a container names its element type, a program's
+    class names itself in the layout the translation wrote on it, a library object that
+    knows its own class - every ROOT object's ``ClassName()`` - says that name, and nothing
+    else has a name of its own - a number, a string and a null pointer are read by kind
+    alone."""
+    given = getattr(type(value), "__cpp_name__", None)
+    if given:
+        return _spaceless(str(given))
+    classname = getattr(value, "ClassName", None)
+    if callable(classname):
+        return _spaceless(str(classname()))
+    layout = getattr(type(value), "_cxx_layout_", None)
+    return _spaceless(layout[0]) if layout else ""
+
+
+def _spaceless(typename: str) -> str:
+    """A C++ type written the way two sides of a comparison can agree on: C++ allows a
+    space before a closing angle bracket where this kit's own spelling has none."""
+    return "".join(typename.split())
+
+
+def dynamic_cast(kind: Any, obj: Any) -> Any:
+    """``dynamic_cast<T*>(p)``: ``p`` if it is a ``T``, ``None`` if it is not."""
+    if isinstance(kind, type) and not isinstance(obj, kind):
+        return None
+    return obj
+
+
+def set_item(container: Any, key: Any, value: Any) -> Any:
+    """``a[i] = v`` where C++ uses its value: stores it and gives it back."""
+    container[key] = value
+    return value
+
+
+def set_attr(obj: Any, name: str, value: Any) -> Any:
+    """``o.x = v`` where C++ uses its value."""
+    setattr(obj, name, value)
+    return value
+
+
+class Pair:
+    """``std::pair``: ``first`` and ``second``, and unpacking as two."""
+
+    __slots__ = ("first", "second")
+    #: Where each member starts, as a ``pair<int,double>`` is laid out: ``first`` at the
+    #: start, ``second`` aligned beside it. The one table both sides of a member offset
+    #: read - ``TDataMember::GetOffset`` answers it and ``byte_offset`` steps by it - so a
+    #: program writing a pair through its member's offset and the reader of that member
+    #: agree. Every pair value is of this class, whatever its two types are.
+    _cxx_offsets_: ClassVar[dict[str, int]] = {"first": 0, "second": 8}
+
+    def __init__(self, first: Any = None, second: Any = None) -> None:
+        self.first = first
+        self.second = second
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter((self.first, self.second))
+
+    def __repr__(self) -> str:
+        return f"Pair({self.first!r}, {self.second!r})"
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Pair) and tuple(self) == tuple(other)
+
+    def __lt__(self, other: Pair) -> bool:
+        return tuple(self) < tuple(other)
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+def iterate(container: Any) -> Iterable[Any]:
+    """What a range-for over ``container`` visits: a map's entries as pairs, anything's items."""
+    items = getattr(container, "items", None)
+    if callable(items) and not isinstance(container, np.ndarray):
+        return [Pair(key, value) for key, value in items()]
+    python = hasattr(type(container), "__iter__")  # a library container: Python iterates it
+    if python or hasattr(container, "_deref") or not hasattr(type(container), "begin"):
+        return container  # type: ignore[no-any-return]
+    return _walked(container)
+
+
+def _walked(container: Any) -> Iterator[Any]:
+    """A range-for over a class of the macro's own with ``begin()`` and ``end()``.
+
+    Its iterators are the macro's too: ``*it`` is their ``_deref``, ``++it``
+    their ``_preinc``, and ``it != end`` their ``__ne__``, as C++ calls them.
+    """
+    it, end = container.begin(), container.end()
+    while it != end:
+        yield it._deref()
+        it._preinc()
+
+
+def sort_range(
+    container: Any, start: int, stop: Any, less: Callable[..., Any] | None = None
+) -> None:
+    """``std::sort(begin, end[, less])`` over ``container[start:stop]``, in place."""
+    end = len(container) if stop is None else int(stop)
+    values = list(container[start:end])
+    if less is None:
+        values.sort()
+    else:
+        import functools
+
+        values.sort(key=functools.cmp_to_key(_comparison(less)))
+    container[start:end] = values
+
+
+def replace_range(
+    container: Any, start: int, stop: Any, old: Any, new: Any
+) -> None:
+    """``std::replace(begin, end, old, new)`` over ``container[start:stop]``, in place.
+
+    Every element equal to ``old`` becomes ``new``, as the algorithm's loop does; a
+    ``std::string`` cannot be written where it lies, so the translator hands that one back
+    to its variable instead of coming here.
+    """
+    end = len(container) if stop is None else int(stop)
+    for index in range(int(start), end):
+        if container[index] == old:
+            container[index] = new
+
+
+def iota_range(container: Any, start: int, stop: Any, first: Any) -> None:
+    """``std::iota(begin, end, value)`` over ``container[start:stop]``, in place."""
+    end = len(container) if stop is None else int(stop)
+    for index, value in zip(range(int(start), end), _counting(first), strict=False):
+        container[index] = value
+
+
+def _counting(first: Any) -> Iterator[Any]:
+    """``first, first + 1, first + 2`` ... one at a time, as far as they are asked for."""
+    value = first
+    while True:
+        yield value
+        value = value + 1
+
+
+def accumulate_op(
+    values: Iterable[Any], first: Any, operation: Callable[[Any, Any], Any]
+) -> Any:
+    """``std::accumulate(begin, end, init, op)``: ``op`` folded left over the range."""
+    total = first
+    for value in values:
+        total = operation(total, value)
+    return total
+
+
+def _comparison(less: Callable[..., Any]) -> Callable[[Any, Any], int]:
+    """A C++ "less than" predicate as the three-way comparison Python's sort takes."""
+
+    def compare(a: Any, b: Any) -> int:
+        if less(a, b):
+            return -1
+        return 1 if less(b, a) else 0
+
+    return compare
+
+
+def sorted_range(
+    container: Any, start: int, stop: Any, less: Callable[..., Any] | None = None
+) -> bool:
+    """``std::is_sorted(begin, end[, less])`` over ``container[start:stop]``.
+
+    C++ answers whether no element is less than the one before it, which is a weaker question
+    than "is it in ascending order" for a comparator that is not a strict weak ordering: an
+    unordered comparator answers true, and C++ answers the same. ``less`` is a C++ predicate
+    (``less(a, b)``), so the comparison is ``not less(later, earlier)``.
+    """
+    end = len(container) if stop is None else int(stop)
+    values = list(container[start:end])
+    if less is None:
+        return all(not (later < earlier) for earlier, later in itertools.pairwise(values))
+    return all(not less(later, earlier) for earlier, later in itertools.pairwise(values))
+
+
+def reverse_range(container: Any, start: int, stop: Any) -> None:
+    """``std::reverse(begin, end)``, in place."""
+    end = len(container) if stop is None else int(stop)
+    container[start:end] = list(container[start:end])[::-1]
+
+
+def equal_ranges(
+    first: Any, start: int, stop: Any, other: Any, begin: int,
+    equal: Callable[[Any, Any], bool] | None = None,
+) -> bool:
+    """``std::equal(first1, last1, first2[, pred])``: the two ranges element by element.
+
+    The first range says how many elements there are; the second is read from ``begin`` for
+    that many, as C++ does - `std::equal` never asks where the second range ends.
+    """
+    end = len(first) if stop is None else int(stop)
+    count = end - int(start)
+    left, right = list(first[start:end]), list(other[begin : begin + count])
+    if equal is None:
+        return left == right
+    return all(equal(one, two) for one, two in zip(left, right, strict=False))
+
+
+def size_of(container: Any) -> int:
+    """``std::size(x)``: how many elements a container, an array or a string holds."""
+    return len(container)
+
+
+def generate_range(container: Any, start: int, stop: Any, generate: Callable[[], Any]) -> None:
+    """``std::generate(begin, end, gen)``: a call of ``gen`` into each element, in order."""
+    end = len(container) if stop is None else int(stop)
+    for at in range(start, end):
+        container[at] = generate()
+
+
+def shuffle_range(
+    container: Any, start: int, stop: Any, engine: Any = None
+) -> None:
+    """``std::shuffle(begin, end, g)``: each element swapped with one drawn before it.
+
+    The engine is the one the macro named - ``std::default_random_engine`` when it gave
+    none, which C++ has no overload for but a shuffle without one plainly means - and
+    each step draws one word and scales it into ``[0, i]``, as
+    ``std::uniform_int_distribution`` does over that engine's own range.
+    """
+    from .random import default_random_engine
+
+    spread = default_random_engine() if engine is None else engine
+    low, span = int(spread.min()), int(spread.max()) - int(spread.min()) + 1
+    end = len(container) if stop is None else int(stop)
+    for at in range(end - 1, start, -1):
+        chosen = start + int((float(spread()) - low) / span * (at - start + 1))
+        container[at], container[chosen] = container[chosen], container[at]
+
+
+def next_permutation_range(container: Any, start: int, stop: Any) -> bool:
+    """``std::next_permutation(begin, end)``: the next permutation in place; ``False``
+    when the range was the last one, which is then rewound to its first, as C++ does."""
+    end = len(container) if stop is None else int(stop)
+    items = list(container[start:end])
+    pivot = len(items) - 2
+    while pivot >= 0 and not items[pivot] < items[pivot + 1]:
+        pivot -= 1
+    if pivot < 0:
+        container[start:end] = items[::-1]
+        return False
+    successor = len(items) - 1
+    while not items[pivot] < items[successor]:
+        successor -= 1
+    items[pivot], items[successor] = items[successor], items[pivot]
+    items[pivot + 1:] = items[pivot + 1:][::-1]
+    container[start:end] = items
+    return True
+
+
+class CppException(Exception):
+    """A C++ ``throw`` of anything: the value thrown, and ``what()`` as ``std::exception`` has."""
+
+    def __init__(self, value: Any = None) -> None:
+        super().__init__(value)
+        self.value = value
+
+    def what(self) -> str:
+        what = getattr(self.value, "what", None)
+        return str(what() if callable(what) else self.value)
+
+
+class CppRuntimeError(RuntimeError):
+    """A ``std::runtime_error`` a library throws to C++ code: caught as one, its message
+    ``what()``."""
+
+    def what(self) -> str:
+        return str(self.args[0]) if self.args else ""
+
+
+class CppInvalidArgument(ValueError):
+    """A ``std::invalid_argument`` a library throws to C++ code: caught as one, its message
+    ``what()``."""
+
+    def what(self) -> str:
+        return str(self.args[0]) if self.args else ""
+
+
+def throw(value: Any = None) -> Any:
+    """``throw value`` where C++ allows it as an expression, in a ``?:``."""
+    if isinstance(value, BaseException):
+        raise value
+    raise CppException(value)
+
+
+def pointee(pointer: Any, name: str) -> Any:
+    """``p.release()`` or ``p.get()`` when the type of ``p`` was not known: the object's own
+    method if it has one, else the object - which is what a smart pointer holds here."""
+    method = getattr(pointer, name, None)
+    return method() if callable(method) else pointer
+
+
+def preinc(ref: Any, delta: Any) -> Any:
+    """``++x`` of something held by reference: add, store, give back the new value."""
+    ref.value = ref.value + delta
+    return ref.value
+
+
+def postinc(ref: Any, delta: Any) -> Any:
+    """``x++`` of something held by reference: add and store, give back the old value."""
+    old = ref.value
+    ref.value = old + delta
+    return old
+
+
+def _operator(name: str) -> Callable[..., Any]:
+    """:mod:`operator`'s function for ``name``: ``add``, or ``and_`` for ``and``."""
+    found: Callable[..., Any] = getattr(operator, name, None) or getattr(operator, name + "_")
+    return found
+
+
+#: The operators a class converting to a number takes as that number does, by method: each
+#: with how many operands it has, and whether its object is the right one (``1 + s``).
+CONVERTED: dict[str, tuple[Callable[..., Any], int, bool]] = {
+    **{f"__{name}__": (_operator(name), 2, False) for name in
+       "add sub mul truediv floordiv mod lt le gt ge and or xor lshift rshift".split()},
+    **{f"__r{name}__": (_operator(name), 2, True) for name in
+       "add sub mul truediv floordiv mod and or xor".split()},
+    "__neg__": (operator.neg, 1, False),
+    "__pos__": (operator.pos, 1, False),
+}
+
+
+def _number(obj: Any) -> Any:
+    """The number a convertible object is: by the conversion its class itself has."""
+    return getattr(obj, type(obj)._cxx_number_)()
+
+
+def convertible(cls: type) -> type:
+    """A class with ``operator int()`` or ``operator double()``: in arithmetic and as a
+    number, it is that number, as C++ converts it - unless it has the operator itself.
+    ``==`` stays the object's: a pointer to one compares as a pointer."""
+    own = _own(cls)
+    integer = "__int__" in own
+    cls._cxx_number_ = "__int__" if integer else "__float__"  # type: ignore[attr-defined]
+    for name, method in _made(cls, integer).items():
+        if name not in own or name == "__index__":
+            setattr(cls, name, method)
+    return cls
+
+
+def _own(cls: type) -> set[str]:
+    """What a class and its bases define themselves - not what every object has."""
+    return {name for klass in cls.__mro__ if klass is not object for name in vars(klass)}
+
+
+def _made(cls: type, integer: bool) -> dict[str, Callable[..., Any]]:
+    """The methods a convertible class is given: its other conversion, and the operators."""
+    made = {"__index__": cls.__int__} if integer else {}  # type: ignore[attr-defined]
+    made["__float__" if integer else "__int__"] = _as(float if integer else int)
+    for name, (apply, operands, reflected) in CONVERTED.items():
+        made[name] = _converted(apply, operands, reflected)
+    return made
+
+
+def _as(kind: type) -> Callable[[Any], Any]:
+    return lambda self: kind(_number(self))
+
+
+def _converted(apply: Callable[..., Any], operands: int, reflected: bool) -> Callable[..., Any]:
+    """An operator of a convertible object, done on the number it is."""
+    if operands == 1:
+        return lambda self: apply(_number(self))
+    if reflected:
+        return lambda self, other: apply(_operand(other), _number(self))
+    return lambda self, other: apply(_number(self), _operand(other))
+
+
+def _operand(value: Any) -> Any:
+    """The other side of an operation: a number, or an object converting to one."""
+    return _number(value) if hasattr(type(value), "_cxx_number_") else value
+
+
+class function_template:
+    """A function template written once for every use, which a library - PyROOT's
+    ``ROOT.f["ULong64_t"]`` - may also ask for an instance of by its arguments: that is
+    the same function, as Python's values carry their own types."""
+
+    def __init__(self, function: Callable[..., Any]) -> None:
+        self.function = function
+        functools.update_wrapper(self, function)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.function(*args, **kwargs)
+
+    def __getitem__(self, arguments: Any) -> Callable[..., Any]:
+        return self.function
+
+    def __get__(self, instance: Any, owner: type | None = None) -> Any:
+        if instance is None:
+            return self
+        bound = (
+            self.function.__get__(instance, owner)
+            if hasattr(self.function, "__get__")
+            else functools.partial(self.function, instance)
+        )
+        return function_template(bound)
+
+
+def for_each_range(
+    container: Any, start: Any, stop: Any, action: Callable[[Any], Any], references: bool = True
+) -> Callable[[Any], Any]:
+    """``std::for_each(begin, end, f)``: ``f`` over every element in order, and ``f`` back.
+
+    What ``f`` is handed is a **reference** to the element - an
+    :class:`~.cells.ItemRef`, which reads and writes as ``.value`` - so a macro's
+    ``[](int &x) { x += 1; }`` changes the container it walks, as C++'s does.
+    A function the translator knows takes no such reference - ``[](const TH1F &h)``
+    - is handed the element itself, with ``references`` false.
+    """
+    end = len(container) if stop is None else int(stop)
+    for index in range(int(start), end):
+        action(ItemRef(container, index) if references else container[index])
+    return action
+
+
+def count_if_range(container: Any, start: Any, stop: Any, predicate: Callable[[Any], Any]) -> int:
+    """``std::count_if(begin, end, pred)``: how many elements ``pred`` answers true for."""
+    end = len(container) if stop is None else int(stop)
+    return sum(1 for index in range(int(start), end) if predicate(container[index]))
+
+
+def find_range(container: Any, start: Any, stop: Any, value: Any) -> int:
+    """``std::find(begin, end, value)``: where the first equal element is, or ``last``.
+
+    C++ answers the iterator it stopped at, and a spare iterator here is the index
+    past the range, which is what ``end()`` is.
+    """
+    end = len(container) if stop is None else int(stop)
+    for index in range(int(start), end):
+        if container[index] == value:
+            return index
+    return end
+
+
+def fill_n_at(container: Any, start: Any, count: Any, value: Any) -> int:
+    """``std::fill_n(first, n, value)``: ``n`` elements from ``start`` set, and the index after."""
+    at = int(start)
+    for index in range(at, at + int(count)):
+        container[index] = value
+    return at + int(count)
+
+
+def advance(iterator: Any, count: Any) -> None:
+    """``std::advance(it, n)``: the iterator moved ``n`` elements along, in place.
+
+    Every iterator here is a container and a position, so moving it is the position
+    that moves - and a negative ``n`` goes back, which is what a random-access
+    iterator's ``it -= n`` does.
+    """
+    if not hasattr(iterator, "_position"):
+        raise TypeError(
+            "std::advance over an iterator, which here is a container and a position; this "
+            "is not one"
+        )
+    iterator._position = iterator._position + int(count)
+
+

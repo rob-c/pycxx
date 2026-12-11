@@ -10,10 +10,10 @@ turns out to be text. What the program prints here is what it prints compiled.
 from __future__ import annotations
 
 import numpy as np
-from pycppstd.containers import string
 
 from pycxx import run_source, translate
 from pycxx.runtime import char_joined
+from pycxx.std.containers import string
 
 #: Paths built as a test of a file's samples builds them: a file, a slash and a tree.
 PROGRAM = r"""

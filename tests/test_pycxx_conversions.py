@@ -7,10 +7,10 @@ The expected output is what ROOT 6.40.04's cling prints for the same program.
 from __future__ import annotations
 
 import pytest
-from pycppstd.objects import UNGIVEN, convertible
 
 from pycxx import Refusal, run_source, translate
 from pycxx.operators import conversion
+from pycxx.std.objects import UNGIVEN, convertible
 
 PROGRAM = r"""
 #include <cstdio>
