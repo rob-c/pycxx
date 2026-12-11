@@ -111,9 +111,9 @@ def _preserved_state() -> Iterator[None]:
         yield
     finally:
         _restore_mappings(mappings)
-        for template, cache, saved in caches:
-            template._made = cache
-            _restore_mapping(cache, saved)
+        for template, cached, saved in caches:
+            template._made = cached
+            _restore_mapping(cached, saved)
         containers.set_type_resolver(resolver)
         cmath.set_vector_result(constructor)
         for stream, saved in outputs:
