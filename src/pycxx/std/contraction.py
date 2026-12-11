@@ -24,8 +24,10 @@ compiler fuses, the plain product and sum where it does not - and :func:`fmuladd
 
 from __future__ import annotations
 
+import importlib as _importlib
 import math
 import platform
+import sys as _sys
 from collections.abc import Callable
 from fractions import Fraction
 from typing import Any, overload
@@ -455,3 +457,9 @@ def accumulate_at(cells: Any, index: Any, heads: Any, lasts: Any) -> None:
     found, starts = np.unique(index[order], return_index=True)
     for cell, entries in zip(found.tolist(), np.split(order, starts[1:]), strict=True):
         cells[cell] = accumulate(float(cells[cell]), heads[entries], lasts[entries])
+
+
+try:
+    _sys.modules[__name__] = _importlib.import_module("pymaths.contraction")
+except ImportError:
+    pass
