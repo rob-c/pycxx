@@ -104,7 +104,9 @@ from .nodes import (
 from .operators import DUNDERS as DUNDERS
 from .operators import python_operator as python_operator
 from .program import by_reference as by_reference
+from .program import walk as walk
 from .sizes import layout as layout
+from .symbols import Scope as Scope
 from .typeids import polymorphic as polymorphic
 from .typeids import qualified_names as qualified_names
 from .typeids import spelled as spelled
@@ -745,12 +747,25 @@ class ExprEmitter(NameEmitter):
         if op == "!":
             return self._negation(node)
         if op == "...":
-            return f"*{self.value(node.operand)}", P.POSTFIX
+            return self._expansion(node.operand), P.POSTFIX
         if op == "*":
             return self.dereference(node.operand)
         if op == "&":
             return self.address(node.operand)
         return f"{op}{self.at(node.operand, P.UNARY)}", P.UNARY
+
+    def _expansion(self, pattern: Expr) -> str:
+        """``pattern...``: the pattern written out for each argument of the packs it names -
+        ``f(x)...`` is ``f(a), f(b)``, not ``f`` of them all."""
+        text = self.value(pattern)
+        found = [self.lookup(part.last) for part in walk(pattern) if isinstance(part, Name)]
+        packs = sorted({symbol.py for symbol in found if symbol is not None and symbol.pack})
+        if isinstance(pattern, Name) or not packs:
+            return f"*{text}"
+        if len(packs) == 1:
+            return f"*({text} for {packs[0]} in {packs[0]})"
+        names = ", ".join(packs)
+        return f"*({text} for {names} in zip({names}, strict=True))"
 
     def dereference(self, operand: Expr) -> Out:
         """``*p``: the object itself for a pointer to one, element 0 for a pointer to numbers."""
@@ -1270,15 +1285,23 @@ class ExprEmitter(NameEmitter):
             return f"char_pointer({self.value(operand)})", P.POSTFIX
         return self.expr(operand)
 
+    def _pack_of(self, node: SizeOf) -> str:
+        """The arguments ``sizeof...`` counts: those of the pack it names, or - of a pack of
+        types, ``sizeof...(Ts)`` - those of the parameter declared with it."""
+        if node.operand is not None:
+            return self.value(node.operand)
+        assert node.ctype is not None
+        scope: Scope | None = self.scope
+        while scope is not None:
+            for held in scope.symbols.values():
+                if held.pack is not None and held.pack.name == node.ctype.name:
+                    return held.py
+            scope = scope.parent
+        raise self.refuse("sizeof... of a pack no parameter here is declared with", node)
+
     def _sizeof(self, node: SizeOf) -> Out:
         if node.pack:
-            if isinstance(node.operand, Name) and node.operand.parts:
-                sym = self.lookup(node.operand.parts[-1])
-                if sym is not None:
-                    return f"len({sym.py})", P.POSTFIX
-            if node.operand is not None:
-                return f"len({self.value(node.operand)})", P.POSTFIX
-            return "0", P.ATOM
+            return f"len({self._pack_of(node)})", P.POSTFIX
         ctype = node.ctype if node.ctype is not None else self.typeof(node.operand)
         found = layout(ctype.value(), self.program) if ctype is not None else None
         if found is None:

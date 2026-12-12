@@ -581,7 +581,7 @@ class ExprParser(TypeParser):
     def _item(self) -> Expr:
         if self.at_("."):
             raise self.refuse("a designated initialiser, .name = value")
-        return self.initializer_value()
+        return self._argument()  # ``{g(args)...}``: a pack is expanded here as in a call
 
     _PRIMARY_WORD: ClassVar[dict[str, Callable[[ExprParser], Expr]]] = {
         "true": _true,

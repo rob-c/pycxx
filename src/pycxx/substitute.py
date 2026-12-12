@@ -67,10 +67,20 @@ def substituted(ctype: CType, bindings: Bindings) -> CType:
             dims=[*dims, *bound.dims],
             volatile=bound.volatile or ctype.volatile,
         )
-    args = copied(ctype.args, bindings)
+    args = [_argument(arg, bindings) for arg in ctype.args]
     return dataclasses.replace(
         ctype, args=args, dims=dims, scope_args=copied(ctype.scope_args, bindings)
     )
+
+
+def _argument(arg: Any, bindings: Bindings) -> Any:
+    """One template argument. ``N`` of ``std::array<int, N>`` reads as a type until what it
+    stands for is known: given ``4`` it is the number, as an argument written ``4`` is."""
+    if isinstance(arg, CType) and not arg.args:
+        value = bindings.get(arg.name)
+        if value is not None and not isinstance(value, (CType, TemplateBinding)):
+            return as_literal(value, Where("<template argument>", 0))
+    return copied(arg, bindings)
 
 
 #: The member types of the standard's containers, and which template argument each is.
