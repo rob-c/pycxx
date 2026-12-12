@@ -13,6 +13,7 @@ from collections.abc import Callable as Callable
 from typing import Any as Any
 from typing import ClassVar as ClassVar
 
+from .apart import apart as apart
 from .ctype import CType as CType
 from .cursor import NoParse as NoParse
 from .errors import Where as Where
@@ -889,7 +890,14 @@ def _templated(tokens: list[Token], ahead: int) -> str | None:
 
 
 def parse(tokens: list[Token]) -> Unit:
-    """A preprocessed macro's tokens as a syntax tree."""
+    """A preprocessed macro's tokens as a syntax tree, with what two of its namespaces both
+    declare told apart."""
+    unit = _read(tokens)
+    told = apart(unit, tokens)
+    return unit if told is tokens else _read(told)
+
+
+def _read(tokens: list[Token]) -> Unit:
     parser = Parser(tokens)
     try:
         return parser.unit()

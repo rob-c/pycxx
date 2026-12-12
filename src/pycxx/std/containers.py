@@ -231,6 +231,9 @@ def _templated(text: str) -> Any:
         return _undeclared(text)
     if outer == "array":
         return _array_type(_split_arguments(inner[:-1]))
+    if outer == "tuple":
+        kinds = tuple(element_type(each) for each in _split_arguments(inner[:-1]))
+        return _tuple_class(kinds, f"tuple<{','.join(map(cpp_name, kinds))}>")
     maker = TEMPLATES.get(outer)
     return maker[tuple(_split_arguments(inner[:-1]))] if maker is not None else _undeclared(text)
 
@@ -1329,6 +1332,35 @@ class _Pair(_Container):
         """The two members, hashed as the tuple ``__eq__`` compares - a pair may be the
         element a hashed container holds."""
         return hash(tuple(self))
+
+
+class _Tuple(tuple):  # type: ignore[type-arg]
+    """``std::tuple`` as a container holds it: each value of its own type, read by ``std::get``.
+
+    A tuple on its own is Python's, made of what it is given; an element is converted to the
+    types the container was declared with, as ``v.emplace_back(1, 2.5, true)`` converts its
+    arguments, and one nothing was given for holds each type's zero.
+    """
+
+    __slots__ = ()
+    kinds: ClassVar[tuple[Any, ...]] = ()
+
+    def __new__(cls, *values: Any) -> Any:
+        if len(values) == 1 != len(cls.kinds):  # another tuple, or a pair, to be converted
+            values = tuple(values[0])
+        if not values:
+            return super().__new__(cls, [_default(kind) for kind in cls.kinds])
+        return super().__new__(cls, map(_element, cls.kinds, values))
+
+    def __getnewargs__(self) -> Any:
+        """What a copy is made of: the values, as a declaration gives them."""
+        return tuple(self)
+
+
+@functools.cache
+def _tuple_class(kinds: tuple[Any, ...], name: str) -> type:
+    """The class of the elements of a ``std::vector<std::tuple<...>>``, one for its types."""
+    return type(name, (_Tuple,), {"__slots__": (), "kinds": kinds, "__cpp_name__": name})
 
 
 def _pair_class(first: Any, second: Any) -> type:
