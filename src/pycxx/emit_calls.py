@@ -158,9 +158,23 @@ class CallEmitter(ExprEmitter):
     def constructor_arguments(self, ctype: CType, args: list[Expr]) -> str:
         """Arguments to a constructor of the macro's own, references passed as writable and
         a braced list built as the parameter - or, of an aggregate, the field - it fills."""
+        text = self._text_of_characters(ctype, args)
+        if text is not None:
+            return text
         positions = self.program.constructor_positions(ctype.name, len(args))
         types = self.program.braced_types(self.own_class(ctype) or "", len(args))
         return self.argument_list(args, positions, self._braced_arguments(args, types))
+
+    def _text_of_characters(self, ctype: CType, args: list[Expr]) -> str | None:
+        """``TString s('a')`` and ``s('a', 3)`` of one of the dialect's string classes: the text
+        C++ fills it with, where the character alone is a number like any other here."""
+        if not 1 <= len(args) <= 2 or ctype.pointer or ctype.name not in active().string_classes:
+            return None
+        found = self.typeof(args[0])
+        if found is None or not found.is_char:
+            return None
+        times = f" * {self.at(args[1], P.MUL + 1)}" if len(args) == 2 else ""
+        return f"chr({self.value(args[0])}){times}"
 
     def _parameter_types(self, node: Call) -> list[CType]:
         """What each argument of ``node`` is given to, where the program says: its own
@@ -306,7 +320,8 @@ class CallEmitter(ExprEmitter):
         written = self.text_written(func, node)
         if written is not None:
             return written, P.POSTFIX
-        return f"{self.library(func)[0]}({self.arguments(node)})", P.POSTFIX
+        text = self._text_of_characters(CType(func.last), node.args)
+        return f"{self.library(func)[0]}({text or self.arguments(node)})", P.POSTFIX
 
     def _alias_call(self, func: Name, node: Call) -> str | None:
         """``cv_milli_t(end - start)``: a name ``typedef`` or ``using`` gave a type *is* that type.
@@ -1022,7 +1037,8 @@ class CallEmitter(ExprEmitter):
             # MainEvent.C leaves an unused argument null and asks ``if (arg)`` before using it.
             return "None"
         if self._made_string(ctype, node):
-            return f"{self.host_name(ctype.name.split('::'))}({self.value(node)})"
+            held = self.constructor_arguments(ctype, [node])
+            return f"{self.host_name(ctype.name.split('::'))}({held})"
         if self._converted_from_pointer(ctype, node) or self._converted_from_class(ctype, node):
             return f"{self.class_expr(ctype)}({self.value(node)})"
         return None
@@ -1040,7 +1056,7 @@ class CallEmitter(ExprEmitter):
         if ctype.pointer or ctype.name not in active().string_classes:
             return False
         found = self.typeof(node)
-        return found is not None and found.is_string
+        return found is not None and (found.is_string or found.is_char)
 
     def _converted_from_pointer(self, ctype: CType, node: Expr) -> bool:
         """Is ``T x = p`` - or ``x = p`` - an object built from a pointer by ``T``'s converting
