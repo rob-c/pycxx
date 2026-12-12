@@ -5,8 +5,11 @@ from __future__ import annotations
 import pytest
 
 from pycxx import run_source
+from pycxx.ctype import CType
 from pycxx.errors import Refusal
+from pycxx.std.cells import address_of, pointer_at
 from pycxx.std.containers import std
+from pycxx.substitute import member_of
 
 
 def printed(source: str, capsys: pytest.CaptureFixture[str]) -> list[str]:
@@ -154,3 +157,46 @@ def test_the_address_of_a_member_that_is_an_object_is_that_object(capsys) -> Non
     void packs() { Holder h; Node *one = &h.held; one->x = 7; printf("%d\\n", h.held.x); }
     """
     assert printed(source, capsys) == ["7"]
+
+
+def test_a_member_type_reached_through_an_alias_is_the_type_it_stands_for(capsys) -> None:
+    source = """
+    #include <map>
+    using namespace std;
+    typedef map<int, double> Outer;
+    struct Plain { int x; };
+    typedef Plain *Pointer;
+    void packs() {
+        typedef map<unsigned long, size_t> Counter;
+        typedef vector<int> Whole;
+        typedef vector<string> Words;
+        Counter counter;
+        counter.insert(Counter::value_type(5, 1));
+        counter.find(5)->second += 1;
+        for (Counter::const_iterator i = counter.begin(); i != counter.end(); ++i)
+            printf("%lu %zu\\n", i->first, i->second);
+        Outer::mapped_type half = 0.5; Outer::key_type three = 3;
+        Whole::value_type cut = Whole::value_type(2.9); Whole::size_type many{7};
+        Words::value_type word("as made");
+        printf("%g %d %d %lu %d %s\\n", half, three, cut, many, Whole::value_type{4}, word.c_str());
+    }
+    """
+    assert printed(source, capsys) == ["5 2", "0.5 3 2 7 4 as made"]
+
+
+def test_a_pointer_alias_has_no_member_types() -> None:
+    assert member_of(CType("std::vector", [CType("int")], pointer=1), "value_type") is None
+    assert member_of(CType("std::vector", [CType("int")]), "nothing") is None
+
+
+def test_a_number_made_a_pointer_is_that_number_again(capsys) -> None:
+    source = """
+    void packs() { void *p = (void *)7; printf("%ld %ld\\n", (long)p, reinterpret_cast<long>(p)); }
+    """
+    assert printed(source, capsys) == ["7 7"]
+
+
+def test_an_object_s_address_is_a_number_that_finds_it_again() -> None:
+    held = object()
+    assert pointer_at(address_of(held)) is held
+    assert address_of(None) == 0 and address_of(pointer_at(3)) == 3

@@ -224,6 +224,8 @@ def address_of(obj: Any) -> int:
     """A pointer as the number C++ casts it to: ``0`` for null, else the object's address."""
     if obj is None:
         return 0
+    if isinstance(obj, Dangling):  # ``(long)(void *)1``: the number it was made from
+        return obj._address
     SEEN[id(obj)] = obj
     return id(obj)
 
