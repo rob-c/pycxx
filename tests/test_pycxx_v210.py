@@ -158,3 +158,41 @@ def test_an_initializer_list_named_in_the_source_holds_what_its_braces_do(capsys
     """
     run_source(source, "total.C")
     assert capsys.readouterr().out.split() == ["123", "0.5"]
+
+
+def test_a_pointer_to_the_container_a_pair_holds_is_the_container(capsys) -> None:
+    """``&table[i].second`` of a ``vector<pair<int, vector<double>>>`` points at the vector, so
+    the pointer is indexed, asked its size and written through as the vector; the address of the
+    pair's number is still a pointer to one variable."""
+    source = r"""
+    #include <cstdio>
+    #include <map>
+    #include <utility>
+    #include <vector>
+    typedef std::pair<int, std::vector<double>> Row;
+    void show(const std::vector<double> *r = nullptr) {
+        if (r) printf("%g %d\n", (*r)[1], (int)r->size());
+        else printf("null\n");
+    }
+    int pairs() {
+        std::vector<Row> table;
+        table.push_back(std::make_pair(3, std::vector<double>{1., 2., 3.}));
+        show(&table[0].second);
+        show();
+        Row own = table[0];
+        std::vector<double> *held = &own.second;
+        held->push_back(4.);
+        (*held)[1] = 9.;
+        show(&own.second);
+        int *count = &own.first;
+        *count = 7;
+        std::map<int, std::pair<int, int>> counts;
+        counts[2] = std::make_pair(1, 2);
+        int *second = &counts[2].second;
+        *second += 3;
+        printf("%d %d\n", own.first, counts[2].second);
+        return 0;
+    }
+    """
+    run_source(source, "pairs.C")
+    assert capsys.readouterr().out.splitlines() == ["2 3", "null", "9 4", "7 5"]

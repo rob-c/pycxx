@@ -172,6 +172,17 @@ def is_container(ctype: CType) -> bool:
     return last in CONTAINERS or last in active().containers
 
 
+#: The two members of a ``std::pair``, in the order of its template arguments.
+HALVES = ("first", "second")
+
+
+def _held_type(container: CType) -> CType | None:
+    """What indexing a container gives: a map's value, any other's element."""
+    at = 1 if container.name.split("::")[-1] in ("map", "unordered_map") else 0
+    held = container.args[at] if len(container.args) > at else None
+    return held if isinstance(held, CType) else None
+
+
 #: The integers a pointer fits in, which a program casts one to: ``Long_t``, ``size_t``.
 POINTER_WIDE = frozenset({"long", "unsigned long", "long long", "unsigned long long"})
 
@@ -826,10 +837,24 @@ class ExprEmitter(NameEmitter):
         return self.expr(operand)
 
     def _member_address(self, operand: Member) -> Out:
-        found = self.typeof(operand)
+        found = self.typeof(operand) or self._half(operand)
         if found is None or found.scalar or found.is_string:
             return f"AttrRef({self.value(operand.obj)}, {operand.name!r})", P.POSTFIX
         return self.expr(operand)
+
+    def _half(self, operand: Member) -> CType | None:
+        """What ``first`` or ``second`` of a ``std::pair`` is, the pair's type being known:
+        its own, or that of the elements of the container it is indexed out of."""
+        if operand.name not in HALVES:
+            return None
+        owner = self.typeof(operand.obj)
+        if owner is None and isinstance(operand.obj, Index):
+            held = self.typeof(operand.obj.obj)
+            owner = _held_type(held) if held is not None and is_container(held) else None
+        if owner is None or owner.name not in ("pair", "std::pair") or len(owner.args) != 2:
+            return None
+        half = owner.args[HALVES.index(operand.name)]
+        return half if isinstance(half, CType) else None
 
     def _element_address(self, operand: Index) -> Out:
         borrowed = self.reader_reference(operand)
