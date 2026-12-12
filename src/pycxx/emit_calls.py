@@ -1036,11 +1036,13 @@ class CallEmitter(ExprEmitter):
 
     def _made_string(self, ctype: CType, node: Expr) -> bool:
         """Is a C string stored into one of the dialect's string classes - ``TString s;
-        s = "a"`` - which builds one of the class rather than make the variable a ``str``?"""
+        s = "a"`` - which builds one of the class rather than make the variable a ``str``? What
+        a library's method answers may be one too, and a class built of its own is the copy that
+        C++ assigns."""
         if ctype.pointer or ctype.name not in active().string_classes:
             return False
         found = self.typeof(node)
-        return found is not None and found.is_string
+        return found is None or found.is_string
 
     def _converted_from_pointer(self, ctype: CType, node: Expr) -> bool:
         """Is ``T x = p`` - or ``x = p`` - an object built from a pointer by ``T``'s converting
