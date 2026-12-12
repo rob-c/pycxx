@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any as Any
 
+from pycxx.std.containers import reinterpreted as reinterpreted
 from pycxx.std.references import IGNORE as IGNORE
 from pycxx.std.references import Tie as Tie
 from pycxx.std.references import _vector_assigned as _vector_assigned
@@ -16,7 +17,8 @@ from pycxx.std.references import store_through as store_through
 from pycxx.std.references import tie as tie
 
 __all__ = ["assign_call", "assign_method", "assign_into", "store_through", "assign_vector",
-           "store_reference", "increment_reference", "Tie", "tie", "IGNORE"]
+           "store_reference", "increment_reference", "Tie", "tie", "IGNORE",
+           "reinterpreted"]
 
 
 def assign_method(obj: Any, name: str, args: tuple[Any, ...], value: Any) -> Any:

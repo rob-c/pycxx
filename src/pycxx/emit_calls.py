@@ -73,6 +73,7 @@ from .nodes import (
 )
 from .operators import _dunder_of as _dunder_of
 from .operators import conversion as conversion
+from .program import _same_type as _same_type
 from .program import by_reference as by_reference
 from .symbols import Symbol as Symbol
 
@@ -212,6 +213,14 @@ class CallEmitter(ExprEmitter):
         if is_container(ctype):
             return self._container_of(ctype, self.braced_items(ctype, node.items))
         return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, node.items)})"
+
+    def filled_container(self, ctype: CType, items: list[Expr]) -> str:
+        """A container made of a braced list: filled with the items - or, for the one item that
+        is such a container already, ``return {v};``, a copy of it, as C++ reads that."""
+        found = self.typeof(items[0]) if len(items) == 1 else None
+        if found is not None and not found.dims and _same_type(found.value(), ctype.value()):
+            return f"value_copy({self.value(items[0])})"
+        return self._container_of(ctype, self.braced_items(ctype, items))
 
     def braced_items(self, ctype: CType, items: list[Expr]) -> str:
         """The items of a braced list that fills a container: each built as the element, where
@@ -976,7 +985,7 @@ class CallEmitter(ExprEmitter):
             if is_container(ctype):
                 # ``fVec = {17., 18.}`` where ``fVec`` is a ``std::vector``: C++ picks the
                 # container's ``initializer_list`` assignment, so the target stays one.
-                return self._container_of(ctype, self.braced_items(ctype, node.items))
+                return self.filled_container(ctype, node.items)
             if ctype.scalar:
                 return self.store(ctype, node.items[0]) if node.items else zero(ctype)
         if ctype.scalar:

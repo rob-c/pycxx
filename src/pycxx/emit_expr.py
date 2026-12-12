@@ -202,6 +202,13 @@ def _characters(ctype: CType) -> bool:
     return not ctype.pointer and not ctype.dims and ctype.name in active().string_classes
 
 
+def _owner_of_data(node: Expr) -> Expr | None:
+    """``v`` of ``v.data()``, whose elements the pointer is to; ``None`` of anything else."""
+    if isinstance(node, Call) and isinstance(node.func, Member) and node.func.name == "data":
+        return node.func.obj
+    return None
+
+
 def _product(operand: Expr) -> tuple[Binary, bool] | None:
     """The product ``operand`` is - looked through one ``-`` in front of it, as clang looks -
     and whether it was negated; ``None`` where it is not a product."""
@@ -1205,12 +1212,46 @@ class ExprEmitter(NameEmitter):
         if node.kind == "dynamic" and target.is_class:
             kind = self.class_expr(target.element() if target.pointer else target)
             return f"dynamic_cast({kind}, {self.value(node.operand)})", P.POSTFIX
+        if node.kind == "reinterpret" and (seen := self._reinterpreted(target, node.operand)):
+            return seen, P.POSTFIX
         addressed = self._address_cast(target, node.operand)
         if addressed is not None:
             return addressed, P.POSTFIX
         if target.scalar:
             return self.store(target, node.operand), P.POSTFIX
         return self._held_cast(target, node.operand)
+
+    def _reinterpreted(self, target: CType, operand: Expr) -> str | None:
+        """``reinterpret_cast<float*>(pool.data() + 64)``: a block of bytes read as numbers.
+
+        ``None`` for any other cast: what is not numbers behind the pointer, or was already of
+        the type that is asked for, is the same object afterwards.
+        """
+        number = target.element()
+        if target.pointer != 1 or not number.arithmetic or number.is_char:
+            return None
+        held, source, offset = self._block_of_numbers(operand)
+        if source is None or not source.scalar or source.name == number.name:
+            return None
+        return f"reinterpreted({self.value(held)}, {number.name!r}{offset})"
+
+    def _block_of_numbers(self, node: Expr) -> tuple[Expr, CType | None, str]:
+        """What a pointer is into, the type of its elements if it is known, and how far in it
+        points where that is not in the value itself: ``v``, ``char`` and 64 of ``v.data() +
+        64``, since ``data()`` of characters is their text here."""
+        held, offset = _owner_of_data(node), ""
+        if held is None and isinstance(node, Binary) and node.op == "+":
+            held, offset = _owner_of_data(node.left), f", {self.value(node.right)}"
+        if held is None:
+            return node, self._pointed_at(node), ""
+        vector = self.typeof(held)
+        single = vector.args[0] if vector is not None and len(vector.args) == 1 else None
+        return held, single if isinstance(single, CType) else None, offset
+
+    def _pointed_at(self, node: Expr) -> CType | None:
+        """What a pointer or an array is of, or ``None`` for what is known to be neither."""
+        pointed = self.typeof(node)
+        return pointed.element() if pointed is not None and _addressing(pointed) else None
 
     def _address_cast(self, target: CType, operand: Expr) -> str | None:
         """``(long)p`` of a pointer to an object, its address; ``(T*)n`` of an integer, the

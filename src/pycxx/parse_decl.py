@@ -776,7 +776,7 @@ class Parser(StmtParser):
             self._skip_friend()
             return None
         if self.at_("using"):
-            return self._using()
+            return self._using(member=True)
         handler = self._MEMBER.get(self.peek().text)
         if handler is not None:
             return handler(self)

@@ -64,7 +64,7 @@ from .vectorvalue import native as _native_vector_value
 from .vectorvalue import numeric_input as _numeric_vector_input
 from .vectorvalue import register as _register_vector_value
 
-__all__ = ["std"]
+__all__ = ["reinterpreted", "std"]
 
 #: Exact native NumPy storage; subclasses keep their indexing and item hooks.
 _ARRAY_TYPE = np.ndarray
@@ -916,6 +916,21 @@ class _Vector(_Container):
         items[at:at] = _insertion(what)
         self.assign(items)
         return _VectorIterator(self, at)
+
+
+def reinterpreted(held: Any, kind: str, offset: Any = 0) -> Any:
+    """``reinterpret_cast<float*>(pool.data() + 64)``: the bytes from there on, seen as numbers.
+
+    The view is into the same memory, so what is written through it is in the pool. Anything
+    but a vector or an array of numbers is handed back: an object is itself whatever the type
+    of the pointer to it.
+    """
+    block = held._data[: held._size] if isinstance(held, _Vector) else held
+    if not isinstance(block, np.ndarray) or kind not in NUMBERS:
+        return held
+    dtype = np.dtype(NUMBERS[kind])
+    raw = np.asarray(block).view(np.uint8)[int(offset) * block.itemsize :]
+    return raw[: len(raw) - len(raw) % dtype.itemsize].view(dtype)
 
 
 #: The ``char`` spellings: PyROOT reads such an element as a one-character string, and
