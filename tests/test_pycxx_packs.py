@@ -132,3 +132,25 @@ def test_a_vector_is_made_of_a_class_the_program_declared() -> None:
     assert held[0].x == 3
     with pytest.raises(TypeError, match="object is not a type an STL container can hold"):
         std.vector[object]
+
+
+def test_a_member_that_is_a_pointer_is_set_through_its_address(capsys) -> None:
+    source = """
+    struct Node { int x = 5; };
+    struct Holder { Node *held = nullptr;
+                    void give(Node **to, Node *one) { *to = one; }
+                    void own(Node *one) { give(&held, one); } };
+    void packs() { Node n; Holder h; printf("%d\\n", h.held == nullptr); h.own(&n);
+                   printf("%d\\n", h.held->x); Holder k; k.give(&k.held, &n);
+                   printf("%d\\n", k.held->x); }
+    """
+    assert printed(source, capsys) == ["1", "5", "5"]
+
+
+def test_the_address_of_a_member_that_is_an_object_is_that_object(capsys) -> None:
+    source = """
+    struct Node { int x = 5; };
+    struct Holder { Node held; };
+    void packs() { Holder h; Node *one = &h.held; one->x = 7; printf("%d\\n", h.held.x); }
+    """
+    assert printed(source, capsys) == ["7"]
