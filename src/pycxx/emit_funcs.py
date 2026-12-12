@@ -65,8 +65,9 @@ def _arity(func: Function, method: bool) -> tuple[int, int]:
     """How many arguments a candidate takes with and without its defaults, counting ``self``
     for a method - and a variadic one takes any number beyond its own."""
     own = 1 if method else 0
-    fewest = own + sum(1 for param in func.params if param.default is None)
-    most = 255 if func.variadic else own + len(func.params)
+    fewest = own + sum(1 for param in func.params if param.default is None and not param.pack)
+    has_pack = any(param.pack for param in func.params)
+    most = 255 if (func.variadic or has_pack) else own + len(func.params)
     return fewest, most
 
 
@@ -116,6 +117,10 @@ class FunctionEmitter(VariableEmitter):
         self.deferred: list[tuple[str, str, Param]] = []
         for index, param in enumerate(params):
             name = param.name or f"arg{index}"
+            if param.pack:
+                symbol = self.declare(name, "param", param.ctype.value(), cell=False)
+                items.append("*" + symbol.py)
+                continue
             default = self._default(name, param) if param.default is not None else None
             cell = by_reference(param.ctype) or (name in cells and addressable(param.ctype))
             symbol = self.declare(name, "param", param.ctype.value(), cell=cell)

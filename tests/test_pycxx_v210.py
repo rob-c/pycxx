@@ -1,0 +1,126 @@
+"""Tests for ``pycxx`` 2.1.0 translator depth and STL additions."""
+
+from __future__ import annotations
+
+from pycxx import run_source
+from pycxx.std.containers import std
+
+
+def test_class_operator_new_delete_and_compound_operators(capsys) -> None:
+    source = r"""
+    #include <cstdio>
+    struct Box {
+        int v;
+        Box(int x = 0) : v(x) {}
+        void* operator new(unsigned long n) { return nullptr; }
+        void operator delete(void* p) {}
+        void* operator new[](unsigned long n) { return nullptr; }
+        void operator delete[](void* p) {}
+        Box& operator%=(int m) { v %= m; return *this; }
+        Box& operator&=(int m) { v &= m; return *this; }
+        Box& operator|=(int m) { v |= m; return *this; }
+        Box& operator^=(int m) { v ^= m; return *this; }
+        Box& operator<<=(int s) { v <<= s; return *this; }
+        Box& operator>>=(int s) { v >>= s; return *this; }
+        operator const char*() const { return "box"; }
+    };
+    int ops() {
+        Box b(17);
+        b %= 5;
+        b <<= 2;
+        b |= 1;
+        b ^= 3;
+        b &= 15;
+        b >>= 1;
+        printf("%d\n", b.v);
+        return 0;
+    }
+    """
+    run_source(source, "ops.C")
+    assert capsys.readouterr().out.strip() == "5"
+
+
+def test_typedef_enum_defined_in_place(capsys) -> None:
+    source = r"""
+    #include <cstdio>
+    typedef enum { kZero = 0, kOne = 1, kTwo = 2 } Kind;
+    typedef enum ColorTag { kRed = 10, kBlue = 20 } Color;
+    int enums() {
+        Kind k = kTwo;
+        Color c = kBlue;
+        printf("%d %d\n", (int)k, (int)c);
+        return 0;
+    }
+    """
+    run_source(source, "enums.C")
+    assert capsys.readouterr().out.strip() == "2 20"
+
+
+def test_function_try_block_catches_exception(capsys) -> None:
+    source = r"""
+    #include <cstdio>
+    #include <stdexcept>
+    int tryblock() try {
+        throw std::runtime_error("boom");
+        return 1;
+    } catch (const std::exception& e) {
+        printf("caught\n");
+        return 0;
+    }
+    """
+    run_source(source, "tryblock.C")
+    assert capsys.readouterr().out.strip() == "caught"
+
+
+def test_variadic_template_and_pack_expansion(capsys) -> None:
+    source = r"""
+    #include <cstdio>
+    template<typename... Args>
+    int count_args(Args... args) {
+        return (int)sizeof...(args);
+    }
+    int variadic() {
+        printf("%d %d\n", count_args(1, 2, 3), count_args());
+        return 0;
+    }
+    """
+    run_source(source, "variadic.C")
+    assert capsys.readouterr().out.strip() == "3 0"
+
+
+def test_member_function_pointer_and_function_typedef_declarators(capsys) -> None:
+    source = r"""
+    #include <cstdio>
+    typedef void (funcval)(int);
+    struct Holder {
+        void (Holder::*table[3])(void);
+    };
+    template<class C, typename T, T (C::*Ptr)() const>
+    struct MemFun {};
+    int fp() {
+        printf("ok\n");
+        return 0;
+    }
+    """
+    run_source(source, "fp.C")
+    assert capsys.readouterr().out.strip() == "ok"
+
+
+def test_string_begin_end_and_std_count_and_destruct(capsys) -> None:
+    source = r"""
+    #include <cstdio>
+    #include <string>
+    int str_iter() {
+        std::string s = "hello";
+        printf("%d %d %d\n", (int)s.begin(), (int)s.end(), (int)s.starts_with("he"));
+        return 0;
+    }
+    """
+    run_source(source, "str_iter.C")
+    assert capsys.readouterr().out.strip() == "0 5 1"
+    vec = std.vector["int"]([1, 2, 1, 3, 1])
+    assert std.count(vec.begin(), vec.end(), 1) == 3
+    vec.__destruct__()
+    assert len(vec) == 0
+    assert std.wstring("abc") == "abc"
+    assert std.string_view("xyz") == "xyz"

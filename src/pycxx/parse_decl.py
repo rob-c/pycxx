@@ -62,6 +62,9 @@ from .nodes import (
     Stmt as Stmt,
 )
 from .nodes import (
+    Try as Try,
+)
+from .nodes import (
     Typedef as Typedef,
 )
 from .nodes import (
@@ -338,22 +341,25 @@ class Parser(StmtParser):
         if self.at_("template"):
             return self._class_template_parameter()
         typename = self.accept("typename", "class")
-        if self.accept("..."):
-            raise self.refuse("a variadic template, whose parameter pack Python has no form for")
+        pack = self.accept("...")
         if typename:
             name = self.identifier() if self.peek().kind == "id" else "_"
             self.types.add(name)
-            self.template_defaults.append(self.type_id() if self.accept("=") else None)
+            self.template_defaults.append(
+                None if pack else (self.type_id() if self.accept("=") else None)
+            )
             return name
         where = self.where
         ctype = self.pointers(self.specifiers().ctype)
+        if self.accept("..."):
+            pack = True
         if self.at_("=", ",", ">"):
             # ``std::enable_if_t<...> = 0``: unnamed, choosing overloads, and nothing to pass.
             self.template_defaults.append(self.constant() if self.accept("=") else None)
             return "_"
         name, ctype = self.declarator(ctype)
-        default = self.constant() if self.accept("=") else None
-        self.template_values.append(Param(where, name, ctype, default))
+        default = None if pack else (self.constant() if self.accept("=") else None)
+        self.template_values.append(Param(where, name, ctype, default, pack=pack))
         self.template_defaults.append(default)
         return name
 
@@ -429,8 +435,10 @@ class Parser(StmtParser):
         if self.accept(";"):
             return Empty(where)
         ctype = self.pointers(spec.ctype)
-        if self.at_("(") and self.peek(1).is_("*", "&"):
-            return self._variables(where, spec, *self.declarator(ctype))
+        if self.at_("("):
+            fp = self.trial(lambda: self.declarator(ctype))
+            if fp is not None:
+                return self._variables(where, spec, *fp)
         scope, name = self.declared_name()
         if self.at_("(") and self._is_function():
             kind = "operator" if name.startswith("operator") else "function"
@@ -578,7 +586,12 @@ class Parser(StmtParser):
     def _named_or_typed(self, param: Param) -> bool:
         """A prototype's parameter: named, or of a type known to be one (``UInt_t``, ``FILE *``)."""
         named = param.ctype.name.split("::")
-        return bool(param.name) or param.ctype.arithmetic or self.is_type(named)
+        return (
+            bool(param.name)
+            or param.ctype.arithmetic
+            or param.ctype.callable
+            or self.is_type(named)
+        )
 
     def function_rest(
         self,
@@ -605,13 +618,21 @@ class Parser(StmtParser):
                 func.special = self.take().text
                 self.expect(";")
                 return func
-            if self.accept(":"):
-                func.inits = self._initialisers()
-            if self.at_("try"):
-                raise self.refuse("a function-try-block, a try around a whole function body")
-            if not self.accept(";"):
-                func.body = self.block()
+            if self.accept("try"):
+                if self.accept(":"):
+                    func.inits = self._initialisers()
+                body = self.block()
+                handlers = []
+                while self.at_("catch"):
+                    handlers.append(self._handler())
+                func.body = Block(where, [Try(where, body, handlers)])
                 func.inlined = func.inlined or not scope
+            else:
+                if self.accept(":"):
+                    func.inits = self._initialisers()
+                if not self.accept(";"):
+                    func.body = self.block()
+                    func.inlined = func.inlined or not scope
         finally:
             self.pop()
         return func
@@ -804,11 +825,13 @@ class Parser(StmtParser):
         item = self.identifier()
         return item, self.ternary() if self.accept("=") else None
 
-    def enum_declaration(self) -> EnumDecl:
-        """``enum Color { kA, kB = 5 };`` or ``enum class E : int { ... }``."""
+    def enum_declaration(
+        self, fallback_name: str | None = None, typedef: bool = False
+    ) -> EnumDecl:
+        """``enum Color { kA, kB = 5 };`` or ``typedef enum { ... } T;``."""
         where = self.take().where
         scoped = self.accept("class", "struct")
-        name = self.take().text if self.peek().kind == "id" else None
+        name = self.take().text if self.peek().kind == "id" else fallback_name
         underlying = self.type_id() if self.accept(":") else None
         if name is not None:
             self.types.add(name)
@@ -816,10 +839,22 @@ class Parser(StmtParser):
         if self.accept(";"):
             return EnumDecl(where, name, [], scoped, underlying=underlying)
         decl = EnumDecl(where, name, self._enumerators(), scoped, underlying=underlying)
-        if not self.at_(";"):
+        if typedef:
+            self._enum_aliases(name or "int")
+        elif not self.at_(";"):
             decl.declarators = self.declarators(Specifiers(CType("int"), set()))
         self.expect(";")
         return decl
+
+    def _enum_aliases(self, enum_name: str) -> None:
+        """Read trailing typedef names after ``typedef enum {...} T, *PT;``."""
+        base = CType("int", enum=enum_name)
+        while not self.at_(";"):
+            alias, ctype = self.declarator(base)
+            self.types.add(alias)
+            self.alias_scopes[0][alias] = ctype
+            if not self.accept(","):
+                break
 
 
 def _declared_type(tokens: list[Token], index: int) -> str | None:

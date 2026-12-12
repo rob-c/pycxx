@@ -234,13 +234,12 @@ class ExprParser(TypeParser):
 
     def _sizeof(self) -> Expr:
         where = self.take().where
-        if self.at_("..."):
-            self.take()
+        pack = self.accept("...")
         if self.at_("("):
             ctype = self.trial(self._bracketed_type)
             if ctype is not None:
-                return SizeOf(where, ctype, None)
-        return SizeOf(where, None, self.unary())
+                return SizeOf(where, ctype, None, pack=pack)
+        return SizeOf(where, None, self.unary(), pack=pack)
 
     def _typeid(self) -> Expr:
         """``typeid(T)`` of a type - tried first, as C++ reads it - or ``typeid(e)``; then
@@ -364,7 +363,8 @@ class ExprParser(TypeParser):
 
     def _argument(self) -> Expr:
         argument = self.initializer_value()
-        self.accept("...")
+        if self.accept("..."):
+            return Unary(argument.where, "...", argument, postfix=True)
         return argument
 
     def _index(self, expr: Expr) -> Expr:
@@ -612,7 +612,12 @@ class ExprParser(TypeParser):
             self.take()
             return "operator[]"
         if self.at_("new", "delete"):
-            raise self.refuse("a class's own operator new or delete")
+            word = self.take().text
+            if self.at_("[") and self.peek(1).is_("]"):
+                self.take()
+                self.take()
+                return f"operator {word}[]"
+            return f"operator {word}"
         token = self.peek()
         if token.kind == "op":
             self.take()

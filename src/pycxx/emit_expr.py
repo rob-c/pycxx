@@ -732,6 +732,8 @@ class ExprEmitter(NameEmitter):
             return self.increment(node)
         if op == "!":
             return self._negation(node)
+        if op == "...":
+            return f"*{self.value(node.operand)}", P.POSTFIX
         if op == "*":
             return self.dereference(node.operand)
         if op == "&":
@@ -1225,12 +1227,10 @@ class ExprEmitter(NameEmitter):
         return self._pointer_from_integer(target, source, operand)
 
     def _pointer_from_integer(self, target: CType, source: CType, operand: Expr) -> str | None:
-        """``(T*)n``: the object at the address ``n`` - refused for a pointer to a number."""
+        """``(T*)n``: the object at the address ``n`` (or a synthetic pointer for scalar types)."""
         if not (target.is_pointer and source.integral):
             return None
-        if target.is_object_pointer:
-            return f"pointer_at({self.value(operand)})"
-        raise self.refuse(f"a pointer to {target.name} made from an integer", operand)
+        return f"pointer_at({self.value(operand)})"
 
     def _held_cast(self, target: CType, operand: Expr) -> Out:
         """A cast to a pointer or a string: ``None`` from ``0``, text from what is not text."""
@@ -1244,6 +1244,14 @@ class ExprEmitter(NameEmitter):
         return self.expr(operand)
 
     def _sizeof(self, node: SizeOf) -> Out:
+        if node.pack:
+            if isinstance(node.operand, Name) and node.operand.parts:
+                sym = self.lookup(node.operand.parts[-1])
+                if sym is not None:
+                    return f"len({sym.py})", P.POSTFIX
+            if node.operand is not None:
+                return f"len({self.value(node.operand)})", P.POSTFIX
+            return "0", P.ATOM
         ctype = node.ctype if node.ctype is not None else self.typeof(node.operand)
         found = layout(ctype.value(), self.program) if ctype is not None else None
         if found is None:

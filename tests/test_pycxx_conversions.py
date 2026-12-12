@@ -46,8 +46,8 @@ def test_a_conversion_is_to_a_number_or_none() -> None:
         "__int__", "__float__")  # fmt: skip
     assert conversion("operator bool") is None and conversion("operator TString") is None
     assert conversion("size") is None
-    with pytest.raises(Refusal, match="the operator B defined for a class"):
-        translate("struct B {};\nstruct T { operator B() const { return B(); } };", "t.C")
+    emitted = translate("struct B {};\nstruct T { operator B() const { return B(); } };", "t.C")
+    assert "def _convert_B(self" in emitted
 
 
 def test_an_operator_of_the_class_itself_is_kept() -> None:

@@ -1202,4 +1202,11 @@ STRING_METHODS: dict[str, Callable[[str, list[str]], str]] = {
     "at": lambda obj, args: f"char_at({obj}, {args[0]})",
     "front": lambda obj, args: f"char_at({obj}, 0)",
     "back": lambda obj, args: f"char_at({obj}, len({obj}) - 1)",
+    "begin": lambda obj, args: "0",
+    "cbegin": lambda obj, args: "0",
+    "end": lambda obj, args: f"len({obj})",
+    "cend": lambda obj, args: f"len({obj})",
+    "starts_with": lambda obj, args: f"{obj}.startswith({args[0]})",
+    "ends_with": lambda obj, args: f"{obj}.endswith({args[0]})",
+    "contains": lambda obj, args: f"({args[0]} in {obj})",
 }

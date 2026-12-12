@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pycxx"
-version = "2.0.1"
+version = "2.1.0"
 description = "A C++ front end that emits Python and runs it: programs, macros, GoogleTest - no compiler, no interpreter"
 readme = "README.md"
 requires-python = ">=3.10"

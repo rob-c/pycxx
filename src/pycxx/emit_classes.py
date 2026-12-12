@@ -437,6 +437,13 @@ class ClassEmitter(FunctionEmitter):
             return member_name(func.name)
         dunder = conversion(func.name)
         names = DUNDERS.get(func.name) or ((None, dunder) if dunder is not None else None)
+        if names is None and func.name.startswith("operator "):
+            raw = func.name[len("operator ") :].replace(" ", "")
+            if raw in ("char*", "constchar*", "std::string", "string"):
+                names = (None, "__str__")
+            else:
+                cleaned = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in raw)
+                names = (None, f"_convert_{cleaned}")
         if names is None:
             spelled = " ".join(func.name[8:].split())
             raise self.refuse(f"the operator {spelled} defined for a class", func)

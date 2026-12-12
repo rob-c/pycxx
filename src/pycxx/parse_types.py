@@ -30,7 +30,7 @@ __all__ = ["TypeParser", "Specifiers"]
 QUALIFIERS = frozenset(
     """const volatile static extern inline constexpr consteval constinit mutable virtual
     explicit friend register thread_local typename __extension__ struct class union enum
-    __inline __restrict restrict""".split()
+    __inline __restrict restrict _Complex""".split()
 )
 
 #: The words among those that say something the translation keeps.
@@ -276,25 +276,40 @@ class TypeParser(Cursor):
             name = self.identifier()
             self.expect(")")
             return name, replace(self.dimensions(ctype), reference=True)
-        if self.at_("(") and self.peek(1).is_("*"):
-            return self._function_pointer(abstract=False), CType("function", callable=True)
+        if self.at_("("):
+            fp = self.trial(lambda: self._function_pointer(abstract=False))
+            if fp is not None:
+                return fp, CType("function", callable=True)
         name = self.identifier()
         return name, self.dimensions(ctype)
 
     def _function_pointer(self, abstract: bool) -> str:
-        """``(*name)(params)`` or ``(Class::*name)(params)``: a pointer to something to call."""
+        """``(*name)(params)``, ``(Class::*name[N])(params) const``, or ``(name)(params)``."""
         self.expect("(")
         name = ""
         while not self.at_(")"):
+            if self.at_("["):
+                self.skip_brackets()
+                continue
             token = self.take()
             if token.kind == "id":
-                name = token.text
+                if token.text in ("const", "volatile", "__restrict", "restrict"):
+                    continue
+                if not self.at_("::"):
+                    if name:
+                        raise NoParse
+                    name = token.text
+            elif not token.is_("*", "&", "::"):
+                raise NoParse
         self.expect(")")
         if not abstract and (not name or not self.at_("(", "[")):
             raise NoParse
         self.dimensions(CType("function"))
         if self.at_("("):
             self.skip_brackets()
+            while self.accept("const", "volatile", "noexcept", "override", "final"):
+                if self.at_("("):
+                    self.skip_brackets()
         return name
 
     def skip_brackets(self) -> None:

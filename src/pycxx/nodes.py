@@ -175,6 +175,8 @@ class SizeOf(Expr):
     operand: Expr | None
     #: ``alignof``, which asks for the alignment rather than the size.
     alignment: bool = False
+    #: ``sizeof...(pack)``: count of arguments in a parameter pack.
+    pack: bool = False
 
 
 @dataclass(eq=False)
@@ -404,6 +406,7 @@ class Param(Node):
     name: str | None
     ctype: CType
     default: Expr | None = None
+    pack: bool = False
 
 
 @dataclass(eq=False)

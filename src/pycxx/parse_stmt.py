@@ -113,7 +113,9 @@ class StmtParser(ExprParser):
     def class_declaration(self, name: str | None = None, typedef: bool = False) -> ClassDecl:
         raise NotImplementedError
 
-    def enum_declaration(self) -> EnumDecl:
+    def enum_declaration(
+        self, fallback_name: str | None = None, typedef: bool = False
+    ) -> EnumDecl:
         raise NotImplementedError
 
     # -- blocks -----------------------------------------------------------------
@@ -496,7 +498,7 @@ class StmtParser(ExprParser):
         if self.at_("struct", "class", "union") and self._defines_type():
             return self._typedef_class()
         if self.at_("enum") and self._defines_type():
-            raise self.refuse("a typedef of an enum defined in place, typedef enum {...} T")
+            return self._typedef_enum()
         spec = self.specifiers()
         name, ctype = self.declarator(spec.ctype)
         while self.accept(","):
@@ -508,6 +510,11 @@ class StmtParser(ExprParser):
         """``typedef struct [Tag] {...} T, *PT;``: the class, named ``Tag``, or ``T`` if unnamed."""
         named = not self.peek(1).is_("{")
         return self.class_declaration(None if named else self._alias_after_body(), typedef=True)
+
+    def _typedef_enum(self) -> Stmt:
+        """``typedef enum [Tag] {...} T, *PT;``: the enum, named ``Tag``, or ``T`` if unnamed."""
+        named = not self.peek(1).is_("{")
+        return self.enum_declaration(None if named else self._alias_after_body(), typedef=True)
 
     def _alias_after_body(self) -> str:
         """The first name after the ``{...}`` of an unnamed class, which the typedef gives it."""
@@ -649,8 +656,12 @@ class StmtParser(ExprParser):
         self.attributes()
         spec = self.specifiers()
         ctype = self.pointers(spec.ctype)
+        pack = self.accept("...")
         name = None
-        if self.at_("(") and self.peek(1).is_("*", "&"):
+        if self.at_("(") and self.peek(1).is_("*") and self.peek(2).is_(")"):
+            self._function_pointer(abstract=True)
+            ctype = CType("function", callable=True)
+        elif self.at_("(") and self.peek(1).is_("*", "&"):
             name, ctype = self.declarator(ctype)
         elif self.peek().kind == "id" and self.peek().text not in KEYWORDS:
             name = self.identifier()
@@ -658,11 +669,11 @@ class StmtParser(ExprParser):
         else:
             ctype = self.dimensions(ctype)
         if self.accept("..."):
-            raise self.refuse("a parameter pack, which a variadic template expands")
+            pack = True
         default = self.initializer_value() if self.accept("=") else None
         if name:
             self.declare(name)
-        return Param(where, name, _decayed(ctype), default)
+        return Param(where, name, _decayed(ctype), default, pack=pack)
 
 
 def _decayed(ctype: CType) -> CType:

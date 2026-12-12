@@ -489,6 +489,12 @@ class _Container:
     __slots__ = ()
     __cpp_name__ = ""
 
+    def __destruct__(self) -> None:
+        """Release container contents on explicit destruction (``cppyy`` protocol)."""
+        clear = getattr(self, "clear", None)
+        if clear is not None:
+            clear()
+
 
 class _DeclaredIterator:
     """``std::list<T>::iterator it;``: the iterator a macro declares before it walks.
@@ -1926,6 +1932,17 @@ TEMPLATES: dict[str, _Template] = {
 _CONTAINER_HEADS = frozenset(TEMPLATES) - {"atomic", "complex"}
 
 
+def _count(first: Any, last: Any, value: Any) -> int:
+    """``std::count(first, last, value)``: count of elements equal to ``value``."""
+    found = 0
+    at = copy.copy(first)
+    while at != last:
+        if at.__deref__() == value:
+            found += 1
+        at += 1
+    return found
+
+
 def _distance(first: Any, last: Any) -> int:
     """``std::distance(first, last)``: how many steps from one iterator to the other - by
     their difference, or, for an iterator that only steps forward, by counting the steps."""
@@ -2312,6 +2329,8 @@ class _Namespace:
     exponential_distribution = _random.exponential_distribution
     poisson_distribution = _random.poisson_distribution
     string = string
+    wstring = string
+    string_view = string
     #: ``std::thread``: ``std.thread(f, args...)``, and ``std.thread.hardware_concurrency()``.
     thread = _threads.thread
     numeric_limits = _stdlib.numeric_limits
@@ -2400,6 +2419,7 @@ class _Namespace:
     equal_to = equal_to
     not_equal_to = not_equal_to
     distance = staticmethod(_distance)
+    count = staticmethod(_count)
     make_tuple = staticmethod(_make_tuple)
     make_pair = staticmethod(_make_pair)
     forward_as_tuple = staticmethod(_stdlib.forward_as_tuple)
@@ -2424,6 +2444,11 @@ class _Namespace:
     @staticmethod
     def move(value: Any) -> Any:
         """``std::move``: the object itself, which handing it on gives away in Python too."""
+        return value
+
+    @staticmethod
+    def forward(value: Any) -> Any:
+        """``std::forward``: preserves the value category of ``value``."""
         return value
 
     def __getattr__(self, name: str) -> Any:

@@ -454,11 +454,13 @@ class StmtEmitter(CallEmitter):
     def _in_place(self, expr: Assign) -> bool:
         """Can ``x op= v`` be written as Python's own ``op=`` - no C conversion to make?"""
         target = self.typeof(expr.target)
-        if expr.op in ("/=", "%=", ">>=", "<<="):
-            return False
         if _moved_pointer(target):
             return False
-        if target is None or not target.scalar:
+        if target is not None and not target.scalar:
+            return True
+        if expr.op in ("/=", "%=", ">>=", "<<="):
+            return False
+        if target is None:
             return True
         if target.name in NARROW:
             return False
