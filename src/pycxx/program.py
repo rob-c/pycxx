@@ -610,11 +610,16 @@ class Program:
             if len(func.parts) == 1:
                 if func.last in self.classes:
                     return self.constructor_positions(func.last, len(call.args))
-                return self._user_positions(self.overloads(func.last), len(call.args))
+                # A name no free function has is a method's, called on the object it is in.
+                found = self.overloads(func.last) or self._methods(func.last)
+                return self._user_positions(found, len(call.args))
         return ()
 
     def _methods(self, name: str) -> list[Function]:
-        return [f for info in self.classes.values() for f in info.methods.get(name, [])]
+        """Every class's method of this name. An instance of a class template comes before
+        the template, whose ``T &sum`` does not say whether ``T`` is a number to refer to."""
+        infos = sorted(self.classes.values(), key=lambda info: info.decl.template is not None)
+        return [f for info in infos for f in info.methods.get(name, [])]
 
     def braced_types(self, name: str, count: int) -> list[CType]:
         """What each of ``count`` items of a braced list is given to in the macro's class
@@ -668,6 +673,11 @@ def _written(args: list[Expr], positions: tuple[int, ...]) -> Iterator[str]:
                 yield arg.last
 
 
+def _expands(item: Expr) -> bool:
+    """``pattern...``: as many items as its pack has, which the source does not say."""
+    return isinstance(item, Unary) and item.op == "..."
+
+
 def sized(ctype: CType, decl: VarDecl) -> CType:
     """``int a[] = {1, 2, 3}`` has the size its initialiser gives it, which ``sizeof`` needs."""
     if not ctype.dims or ctype.dims[0] is not None:
@@ -675,7 +685,7 @@ def sized(ctype: CType, decl: VarDecl) -> CType:
     init = decl.init
     if isinstance(init, Literal) and init.kind == "str":
         return dataclasses.replace(ctype, dims=[len(init.value) + 1, *ctype.dims[1:]])
-    if not isinstance(init, InitList):
+    if not isinstance(init, InitList) or any(_expands(item) for item in init.items):
         return ctype
     return dataclasses.replace(ctype, dims=[len(init.items), *ctype.dims[1:]])
 

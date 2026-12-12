@@ -127,6 +127,9 @@ class Symbol:
     #: - so moving it by bytes is arithmetic. A ``str`` has no address to move back, which is why
     #: every other ``char *`` is still read as the string it is.
     address: bool = False
+    #: The type a parameter pack was declared with, ``Ts`` of ``Ts... values``: the name then
+    #: stands for all the arguments, of types that differ from one to the next.
+    pack: CType | None = None
 
 
 @dataclass(eq=False)

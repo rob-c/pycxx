@@ -118,7 +118,7 @@ class FunctionEmitter(VariableEmitter):
         for index, param in enumerate(params):
             name = param.name or f"arg{index}"
             if param.pack:
-                symbol = self.declare(name, "param", param.ctype.value(), cell=False)
+                symbol = self.declare(name, "param", CType("auto"), cell=False, pack=param.ctype)
                 items.append("*" + symbol.py)
                 continue
             default = self._default(name, param) if param.default is not None else None
