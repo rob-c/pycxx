@@ -162,6 +162,10 @@ class ObjectArray(list[Any]):
                 destruct()
 
 
+def _is_enumeration(make: Any) -> bool:
+    return isinstance(make, type) and issubclass(make, Enum)
+
+
 def _enumerator(value: int = 0) -> int:
     """An element of an array of an enumeration: zero unless it was given a constant."""
     return value
@@ -170,7 +174,7 @@ def _enumerator(value: int = 0) -> int:
 def _object_array(
     dims: tuple[int, ...], init: Any, make: Callable[..., Any] | None
 ) -> ObjectArray:
-    if isinstance(make, type) and issubclass(make, Enum):
+    if _is_enumeration(make):
         make = _enumerator  # a host's enumeration, whose constants are the values themselves
     out = _filled(dims, make or (lambda: None))
     for index, value in enumerate(list(init or ())[: dims[0]]):
