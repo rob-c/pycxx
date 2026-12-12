@@ -188,6 +188,21 @@ def _made_field(func: Member) -> CType | None:
 #: The C++ names a pointer to text is spelled with: a null ``char *`` is ``None``, not 0.
 CHAR_NAMES = ("char", "signed char", "unsigned char")
 
+def _one_result(funcs: list[Any], count: int) -> CType | None:
+    """What a call with ``count`` arguments returns, where each function it may go to agrees:
+    ``int f(int)`` and ``double f(double)`` do not, and the call's value says which it was."""
+    taking = [func for func in funcs if _takes(func, count)] or funcs
+    kinds = [(func.returns.name, func.returns.pointer, func.returns.args) for func in taking]
+    return taking[0].returns if taking and kinds.count(kinds[0]) == len(kinds) else None
+
+
+def _takes(func: Any, count: int) -> bool:
+    needed = sum(param.default is None and not param.pack for param in func.params)
+    return needed <= count and (
+        func.variadic or count <= len(func.params) or any(param.pack for param in func.params)
+    )
+
+
 class Inference(EmitterBase):
     """The emitter's type pass: :meth:`typeof` of any expression, or ``None``."""
 
@@ -359,7 +374,9 @@ class Inference(EmitterBase):
         funcs = self.function_named(symbol)
         if funcs and funcs[0].template is not None:
             return self.instance_returns(func, node, symbol)
-        return funcs[0].returns if funcs else None
+        if symbol.kind == "function" and symbol.name in self.shared:
+            return None
+        return _one_result(funcs, len(node.args))
 
     def _library_call(self, func: Name, node: Call) -> CType | None:
         parts = func.parts[1:] if func.parts[0] == "std" else func.parts

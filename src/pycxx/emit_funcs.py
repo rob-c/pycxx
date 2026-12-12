@@ -11,6 +11,7 @@ choosing by argument count and then by the Python types of the arguments.
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable as Callable
 from typing import Any as Any
 
@@ -37,8 +38,9 @@ from .nodes import Unary as Unary
 from .nodes import VarDecl as VarDecl
 from .nrvo import candidate as candidate
 from .program import by_reference as by_reference
+from .program import parameters_key as parameters_key
 
-__all__ = ["FunctionEmitter", "kind_of"]
+__all__ = ["FunctionEmitter", "kind_of", "noted"]
 
 #: The Python the overload dispatcher checks an argument of each kind of parameter against.
 KINDS = {"integral": "INTEGRAL", "floating": "REAL", "string": "str", "object": "AN_OBJECT"}
@@ -77,6 +79,27 @@ def _matched(func: Function, method: bool) -> tuple[list[str], list[str]]:
     kinds = [kind_of(param.ctype) for param in func.params]
     declared = [_declared(param.ctype) for param in func.params]
     return (["None", *kinds], ["None", *declared]) if method else (kinds, declared)
+
+
+def noted(py: str, funcs: list[Function]) -> list[list[Any]]:
+    """What each function of an overload set takes, as plain JSON: what the dispatcher is
+    written with, and the parameters' types, for the sets a session makes of its programs'."""
+    ordered = _ordered(py, funcs)
+    notes: list[list[Any]] = []
+    for func, name in ordered:
+        kinds, declared = _matched(func, False)
+        types = [ast.literal_eval(each) for each in declared]
+        notes.append([name, *_arity(func, False), kinds, types, parameters_key(func)])
+    return notes
+
+
+def _ordered(py: str, funcs: list[Function]) -> list[tuple[Function, str]]:
+    """An overload set in the order it is tried, each function with its Python name: the
+    set's own for the only one."""
+    if len(funcs) == 1:
+        return [(funcs[0], py)]
+    ordered = sorted(funcs, key=_specificity)
+    return [(func, f"{py}__{index}") for index, func in enumerate(ordered, start=1)]
 
 
 def _listed(names: list[str]) -> str:
@@ -299,9 +322,7 @@ class FunctionEmitter(VariableEmitter):
             emit(funcs[0], py)
             return
         candidates = []
-        ordered = sorted(funcs, key=_specificity)
-        for index, func in enumerate(ordered, start=1):
-            each = f"{py}__{index}"
+        for func, each in _ordered(py, funcs):
             emit(func, each)
             self.out.blank()
             candidates.append(self._candidate(func, each, method))

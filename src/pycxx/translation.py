@@ -41,6 +41,9 @@ class Translation:
     #: What the dialect's ``parsed`` hook made of the unit - plain JSON, kept beside the
     #: translation so that a run from the cache tells the host what parsing would have.
     notes: Any = None
+    #: What each free function takes, by name, one entry an overload: what puts it in one set
+    #: with those of the programs run before (:mod:`~.runtime.overloads`).
+    functions: dict[str, list[list[Any]]] = field(default_factory=dict)
 
 
 def translation(
@@ -68,4 +71,5 @@ def translation(
         unit.unnamed is not None,
         translator.entry_returns,
         notes,
+        translator.functions,
     )
