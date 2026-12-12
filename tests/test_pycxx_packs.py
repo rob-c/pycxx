@@ -6,6 +6,7 @@ import pytest
 
 from pycxx import run_source
 from pycxx.errors import Refusal
+from pycxx.std.containers import std
 
 
 def printed(source: str, capsys: pytest.CaptureFixture[str]) -> list[str]:
@@ -107,3 +108,27 @@ def test_a_member_called_by_its_bare_name_changes_what_it_takes_by_reference(cap
                    printf("%g\\n", t.whole()); }
     """
     assert printed(source, capsys) == ["4.5"]
+
+
+def test_a_defaulted_constructor_is_one_to_choose_beside_the_written_ones(capsys) -> None:
+    source = """
+    struct Noisy {
+        int x = 3;
+        Noisy() = default;
+        Noisy(const Noisy &o) : x(o.x) { printf("copied\\n"); }
+        Noisy(int a) : x(a) {}
+    };
+    void packs() { Noisy a; Noisy b(a); Noisy c(7); printf("%d %d %d\\n", a.x, b.x, c.x); }
+    """
+    assert printed(source, capsys) == ["copied", "3 3 7"]
+
+
+def test_a_vector_is_made_of_a_class_the_program_declared() -> None:
+    made = run_source("struct Held { int x = 3; };", "held.C", call=False)["Held"]
+    kind = std.vector[made]
+    assert kind.value_type == "Held"
+    held = kind()
+    held.push_back(made())
+    assert held[0].x == 3
+    with pytest.raises(TypeError, match="object is not a type an STL container can hold"):
+        std.vector[object]

@@ -12,12 +12,14 @@ destructor ``_destruct`` (which ``delete`` calls). ``ClassDef`` and
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable as Callable
 from typing import Any as Any
 
 from .ctype import CType as CType
 from .emit_funcs import FunctionEmitter as FunctionEmitter
 from .errors import Refusal as Refusal
+from .nodes import Block as Block
 from .nodes import ClassDecl as ClassDecl
 from .nodes import EnumDecl as EnumDecl
 from .nodes import Expr as Expr
@@ -280,6 +282,13 @@ class ClassEmitter(FunctionEmitter):
         if not defined:
             self._default_init(info, aggregate=not ctors and not info.decl.bases)
             return
+        # ``T() = default;`` beside one with a body is a constructor to choose like any other,
+        # which does what every constructor does before its body and then nothing.
+        defined += [
+            dataclasses.replace(func, body=Block(func.where, []))
+            for func in ctors
+            if func.special == "default" and not func.params
+        ]
         self.out.blank()
         self.overloaded("__init__", "__init__", defined, self._constructor(info), method=True)
 
