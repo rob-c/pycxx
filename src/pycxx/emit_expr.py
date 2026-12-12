@@ -974,8 +974,9 @@ class ExprEmitter(NameEmitter):
             return None
         if symbol.cell:
             return ("self." if symbol.kind == "field" else "") + symbol.py
-        if symbol.kind == "static" and symbol.ctype is not None and symbol.ctype.scalar:
-            owner, _, name = symbol.py.rpartition(".")  # a class's static member, ``B.fg``
+        # a class's static member, ``B.fg``, or a variable of a namespace that is an object
+        if symbol.kind in ("static", "global") and symbol.ctype is not None and symbol.ctype.scalar:
+            owner, _, name = symbol.py.rpartition(".")
             return f"AttrRef({owner}, {name!r})" if owner else None
         return f"AttrRef(self, {symbol.py!r})" if symbol.kind == "field" else None
 
@@ -986,7 +987,7 @@ class ExprEmitter(NameEmitter):
         symbol = self.symbol(target)
         if symbol is None or symbol.cell or symbol.alias is not None:
             return None
-        if symbol.kind not in ("local", "param", "global"):
+        if symbol.kind not in ("local", "param", "global") or not symbol.py.isidentifier():
             return None
         self.assigned(symbol)
         return symbol.py
