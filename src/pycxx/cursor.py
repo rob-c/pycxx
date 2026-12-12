@@ -49,7 +49,7 @@ STD_NAMES = frozenset(
     count reverse to_string stoi stod stof getline ios string_view hex dec showpos
     noshowpos distance begin end transform any_of all_of none_of max_element min_element
     iterator size_t get tie ref cref move forward runtime_error exception
-    exp2 log2 cbrt hypot fmod erf erfc tgamma lgamma asin acos sinh cosh tanh trunc isnan
+    exp2 log2 cbrt hypot fmod remainder erf erfc tgamma lgamma asin acos sinh cosh tanh trunc isnan
     isinf""".split()
 )
 

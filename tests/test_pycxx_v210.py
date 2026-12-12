@@ -124,3 +124,19 @@ def test_string_begin_end_and_std_count_and_destruct(capsys) -> None:
     assert len(vec) == 0
     assert std.wstring("abc") == "abc"
     assert std.string_view("xyz") == "xyz"
+
+
+def test_remainder_is_the_signed_distance_to_the_nearest_multiple(capsys) -> None:
+    """C's ``remainder`` rounds the quotient to the nearest integer where ``fmod`` cuts it
+    off, so an angle comes back between minus half a turn and half a turn."""
+    source = r"""
+    #include <cmath>
+    #include <cstdio>
+    int angles() {
+        printf("%g %g %g\n", remainder(5., 3.), std::remainder(-4., 3.), fmod(5., 3.));
+        printf("%d\n", std::isnan(remainder(1., 0.)));
+        return 0;
+    }
+    """
+    run_source(source, "angles.C")
+    assert capsys.readouterr().out.split() == ["-1", "-1", "2", "1"]

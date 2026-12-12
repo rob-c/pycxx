@@ -48,6 +48,7 @@ __all__ = [
     "trunc",
     "cround",
     "fmod",
+    "remainder",
     "hypot",
     "erf",
     "erfc",
@@ -228,6 +229,7 @@ floor = _c(lambda x: float(math.floor(x)) if math.isfinite(x) else x, "floor")
 ceil = _c(lambda x: float(math.ceil(x)) if math.isfinite(x) else x, "ceil")
 trunc = _c(lambda x: float(math.trunc(x)) if math.isfinite(x) else x, "trunc")
 fmod = _c(math.fmod, "fmod")
+remainder = _c(math.remainder, "remainder")
 hypot = _c(math.hypot, "hypot")
 erf = _c(math.erf, "erf")
 erfc = _c(math.erfc, "erfc")

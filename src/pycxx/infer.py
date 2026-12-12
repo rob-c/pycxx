@@ -89,8 +89,8 @@ BOOL = CType("bool")
 RETURNS = {
     **dict.fromkeys(
         """sqrt cbrt exp exp2 expm1 log log10 log2 log1p pow sin cos tan asin acos atan atan2
-        sinh cosh tanh asinh acosh atanh fabs floor ceil trunc round fmod hypot erf erfc
-        tgamma lgamma atof stod stof copysign fmin fmax""".split(),
+        sinh cosh tanh asinh acosh atanh fabs floor ceil trunc round fmod remainder hypot
+        erf erfc tgamma lgamma atof stod stof copysign fmin fmax""".split(),
         DOUBLE,
     ),
     **dict.fromkeys("atoi atol stoi strcmp strncmp printf sprintf rand abs".split(), INT),
