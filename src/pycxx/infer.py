@@ -333,12 +333,18 @@ class Inference(EmitterBase):
     def _type_index(self, node: Index) -> CType | None:
         inner = self.typeof(node.obj)
         if inner is None:
-            return None
+            return CType("char") if self.text_answer(node.obj) else None
         if inner.is_string and not inner.dims:
             return CType("char")
         if inner.is_array or inner.is_pointer:
             return inner.element()
         return self.reader_element(inner, "array")
+
+    def text_answer(self, node: Expr) -> bool:
+        """Is ``node`` what a method the dialect knows to answer with text gives back?"""
+        if not isinstance(node, Call) or not isinstance(node.func, Member):
+            return False
+        return node.func.name in active().text_methods
 
     def _type_comma(self, node: Comma) -> CType | None:
         return self.typeof(node.items[-1])

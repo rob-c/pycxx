@@ -1245,7 +1245,7 @@ class ExprEmitter(NameEmitter):
 
     def _index(self, node: Index) -> Out:
         found = self.typeof(node.obj)
-        if found is not None and _characters(found):
+        if _characters(found) if found is not None else self.text_answer(node.obj):
             return f"char_at({self.value(node.obj)}, {self.value(node.index)})", P.POSTFIX
         return f"{self.at(node.obj, P.POSTFIX)}[{self.value(node.index)}]", P.POSTFIX
 

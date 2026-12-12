@@ -185,6 +185,9 @@ class Dialect:
     )
     #: What the library's classes give back by value, by class and method.
     method_returns: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    #: The methods whose answer is text, whichever of the library's classes they are asked of:
+    #: an element of one - ``obj->GetName()[0]`` - is a ``char``, a number in C++.
+    text_methods: frozenset[str] = frozenset({"c_str"})
     #: Methods ``m<T>()`` that give a ``shared_ptr<T>`` a value is written through.
     field_makers: frozenset[str] = frozenset()
     #: Methods that leave their object as it was, so a loop bound using them is fixed.
