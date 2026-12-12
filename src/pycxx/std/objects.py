@@ -97,7 +97,7 @@ DTYPES = {
 }
 
 
-def _filled(shape: tuple[int, ...], make: Callable[[], Any]) -> list[Any]:
+def _filled(shape: tuple[int, ...], make: Callable[[], Any]) -> ObjectArray:
     """Rows of elements, every level one C++ destroys as its scope ends - ``A a[2][3]``."""
     if len(shape) == 1:
         return ObjectArray(make() for _ in range(shape[0]))
@@ -119,7 +119,9 @@ def array(ctype: str, shape: Any, init: Any = None, make: Callable[..., Any] | N
     dims = tuple(int(n) for n in shape) if isinstance(shape, (tuple, list)) else (int(shape),)
     dtype = DTYPES.get(ctype)
     if dtype is None:
-        return _object_array(dims, init, make)
+        held = _object_array(dims, init, make)
+        held.ctype = ctype
+        return held
     out = np.zeros(dims, dtype=dtype)
     if ctype in CHARACTERS:  # memory a char* writes C strings into: :mod:`.buffers`
         out = out.view(CharBuffer)
@@ -147,7 +149,10 @@ class ObjectArray(list[Any]):
     back with them, so a second call has nothing left to do.
     """
 
-    __slots__ = ()
+    __slots__ = ("ctype",)
+
+    #: The type of its elements, which is how an overload for arrays of them is chosen.
+    ctype: str
 
     def _destruct(self) -> None:
         while self:
@@ -164,7 +169,7 @@ def _enumerator(value: int = 0) -> int:
 
 def _object_array(
     dims: tuple[int, ...], init: Any, make: Callable[..., Any] | None
-) -> list[Any]:
+) -> ObjectArray:
     if isinstance(make, type) and issubclass(make, Enum):
         make = _enumerator  # a host's enumeration, whose constants are the values themselves
     out = _filled(dims, make or (lambda: None))
@@ -214,7 +219,8 @@ class Overloaded:
     exact match over a conversion, and a value here knows the C++ type it is - a
     container from its ``__cpp_name__``, a program's class from the layout the
     translation wrote - so a candidate whose declared types all match wins before
-    the first that merely fits.
+    the first that merely fits. After it comes the conversion to the nearest base class:
+    a ``TH2D *`` goes to the overload for a ``TH2 *`` before the one for a ``TH1 *``.
     """
 
     def __init__(self, name: str, *candidates: Candidate) -> None:
@@ -252,11 +258,38 @@ def _ranked(fitting: list[Candidate], args: tuple[Any, ...]) -> Candidate | None
     ordering: the one that pins more of the structure is the more specialized, and it
     is the one the call goes to, as it is the one C++'s own choice is.
     """
-    for rank, ordered in ((_matches, False), (_shaped, True)):
-        agreeing = [one for one in fitting if rank(args, one[4])]
-        if agreeing:
-            return max(agreeing, key=_pins) if ordered and len(agreeing) > 1 else agreeing[0]
-    return None
+    exact = [one for one in fitting if _matches(args, one[4])]
+    if exact:
+        return exact[0]
+    return _nearest(fitting, args) or max(
+        (one for one in fitting if _shaped(args, one[4])), key=_pins, default=None
+    )
+
+
+def _nearest(fitting: list[Candidate], args: tuple[Any, ...]) -> Candidate | None:
+    """The candidate whose parameters are the arguments' nearest base classes, if one's are."""
+    steps = [(_steps(args, one[4]), one) for one in fitting]
+    reached = [(far, one) for far, one in steps if far is not None]
+    return min(reached, key=lambda each: each[0])[1] if reached else None
+
+
+def _steps(args: tuple[Any, ...], declared: tuple[str | None, ...]) -> int | None:
+    """How many classes up the arguments' bases the declared types are, or ``None`` where one
+    is not a base of its argument's class, or none is named."""
+    far = None
+    for value, wanted in zip(args, declared, strict=False):
+        if wanted is None:
+            continue
+        bases = [_class_name(base) for base in type(value).__mro__]
+        if wanted not in bases:
+            return None
+        far = (far or 0) + bases.index(wanted)
+    return far
+
+
+def _class_name(kind: type) -> str:
+    """The C++ name of a class: the one it was given, or its own."""
+    return _spaceless(str(getattr(kind, "__cpp_name__", None) or kind.__name__))
 
 
 def _pins(one: Candidate) -> int:
@@ -366,6 +399,8 @@ def cpp_name_of(value: Any) -> str:
     knows its own class - every ROOT object's ``ClassName()`` - says that name, and nothing
     else has a name of its own - a number, a string and a null pointer are read by kind
     alone."""
+    if isinstance(value, ObjectArray):  # an array of pointers is named by what they are to
+        return _spaceless(getattr(value, "ctype", "")).rstrip("*")
     given = getattr(type(value), "__cpp_name__", None)
     if given:
         return _spaceless(str(given))
