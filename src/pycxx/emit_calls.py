@@ -663,9 +663,20 @@ class CallEmitter(ExprEmitter):
         if len(node.args) != 3:
             raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
         container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
-        values = ", False" if _takes_a_value(node.args[2]) else ""
+        by_value = _takes_a_value(node.args[2]) or self._functor_takes_a_value(node.args[2])
+        values = ", False" if by_value else ""
         return (f"for_each_range({container}, {start}, {stop}, {self.value(node.args[2])}{values})",
                 P.POSTFIX)
+
+    def _functor_takes_a_value(self, node: Expr) -> bool:
+        """Is ``node`` an object of the program's own class whose every ``operator()`` takes
+        its one element by value - ``bool operator()(Base *x)`` - and so wants the element?"""
+        ctype = self.typeof(node)
+        info = None if ctype is None else self.program.classes.get(ctype.name)
+        calls = [] if info is None else info.methods.get("operator()", [])
+        calls = [call for call in calls if len(call.params) == 1 and not call.template]
+        kinds = [call.params[0].ctype for call in calls]
+        return bool(kinds) and not any(kind.is_auto or by_reference(kind) for kind in kinds)
 
     def _count_if(self, func: Name, node: Call) -> Out | None:
         """``std::count_if(first, last, pred)``: how many the predicate answers true for."""
