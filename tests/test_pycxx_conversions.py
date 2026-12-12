@@ -380,3 +380,27 @@ def test_an_array_of_a_hosts_enumeration_starts_at_zero_and_keeps_its_constants(
 
     modes = array("Host::EMode", 3, [EMode.kOn], make=EMode)
     assert list(modes) == [1, 0, 0] and modes[0] is EMode.kOn
+
+
+READS = r"""
+#include <iostream>
+#include <sstream>
+#include <vector>
+int reads() {
+   std::vector<double> e(3);
+   int n[2];
+   std::istringstream in("1.5 2.5 3.5 4 5");
+   for (auto &x : e) in >> x;
+   for (int &k : n) in >> k;
+   int halves = 0;
+   for (const auto &k : n) halves += 64 >> k;
+   std::cout << e[0] << " " << e[1] << " " << e[2] << " " << n[0] << " " << n[1] << " " << halves
+             << std::endl;
+   return 0;
+}
+"""
+
+
+def test_a_stream_reads_into_the_elements_a_loop_refers_to(capsys) -> None:
+    run_source(READS, "reads.C")
+    assert capsys.readouterr().out.startswith("1.5 2.5 3.5 4 5 6\n")

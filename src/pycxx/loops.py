@@ -87,6 +87,7 @@ from .program import children as children
 __all__ = [
     "jumps",
     "assigned_names",
+    "read_names",
     "stable",
     "cases",
     "ends_in_jump",
@@ -131,6 +132,15 @@ def assigned_names(body: Node) -> set[str]:
         if isinstance(target, Name):
             names.add(target.last)
     return names
+
+
+def read_names(body: Node) -> set[str]:
+    """Every plain name on the right of a ``>>``, which a stream there would read into."""
+    return {
+        node.right.last
+        for node in descendants(body, ())
+        if isinstance(node, Binary) and node.op == ">>" and isinstance(node.right, Name)
+    }
 
 
 def _changed_receivers(body: Node) -> set[str]:

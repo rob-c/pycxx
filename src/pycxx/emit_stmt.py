@@ -43,6 +43,9 @@ from .loops import (
     jumps as jumps,
 )
 from .loops import (
+    read_names as read_names,
+)
+from .loops import (
     stable as stable,
 )
 from .loops import (
@@ -887,7 +890,7 @@ class StmtEmitter(CallEmitter):
     def _writes_elements(self, decl: VarDecl, node: RangeFor) -> bool:
         if not decl.ctype.reference or decl.ctype.const:
             return False
-        return decl.name in assigned_names(node.body)
+        return decl.name in assigned_names(node.body) | read_names(node.body)
 
     def _indexed_for(self, node: RangeFor, iterable: str, element: Any) -> None:
         index = self.fresh("i")
