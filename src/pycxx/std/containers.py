@@ -352,6 +352,8 @@ def _class_type(given: type) -> Any:
         return given
     if issubclass(given, str):
         return string
+    if hasattr(given, "_cxx_layout_"):  # a class the program declared, by the name it has there
+        return element_type(cpp_name(given))
     raise TypeError(f"{given.__name__} is not a type an STL container can hold")
 
 

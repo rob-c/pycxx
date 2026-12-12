@@ -67,10 +67,20 @@ def substituted(ctype: CType, bindings: Bindings) -> CType:
             dims=[*dims, *bound.dims],
             volatile=bound.volatile or ctype.volatile,
         )
-    args = copied(ctype.args, bindings)
+    args = [_argument(arg, bindings) for arg in ctype.args]
     return dataclasses.replace(
         ctype, args=args, dims=dims, scope_args=copied(ctype.scope_args, bindings)
     )
+
+
+def _argument(arg: Any, bindings: Bindings) -> Any:
+    """One template argument. ``N`` of ``std::array<int, N>`` reads as a type until what it
+    stands for is known: given ``4`` it is the number, as an argument written ``4`` is."""
+    if isinstance(arg, CType) and not arg.args:
+        value = bindings.get(arg.name)
+        if value is not None and not isinstance(value, (CType, TemplateBinding)):
+            return as_literal(value, Where("<template argument>", 0))
+    return copied(arg, bindings)
 
 
 #: The member types of the standard's containers, and which template argument each is.
@@ -83,12 +93,24 @@ def _member_type(name: str, bindings: Bindings) -> CType | None:
     dialect's library answers through :attr:`~.dialect.Dialect.member_types`."""
     head, _, rest = name.partition("::")
     bound = bindings.get(head)
-    if not isinstance(bound, CType) or bound.pointer:
+    return member_of(bound, rest) if isinstance(bound, CType) else None
+
+
+#: The containers whose ``value_type`` is the pair of a key and what it maps to.
+MAPS = frozenset({"std::map", "std::multimap", "std::unordered_map", "std::unordered_multimap"})
+
+
+def member_of(bound: CType, rest: str) -> CType | None:
+    """The type the member alias ``rest`` of the class ``bound`` stands for, if it is known:
+    a ``std::map<K, V>``'s ``value_type`` is the pair it is made of."""
+    if bound.pointer:
         return None
     if not bound.name.startswith("std::"):
         return _library_member(bound, rest)
     if rest == "size_type":
         return CType("unsigned long")
+    if rest == "value_type" and bound.name in MAPS:
+        return CType("std::pair", list(bound.args[:2]))
     index = MEMBER_TYPES.get(rest)
     found = bound.args[index] if index is not None and index < len(bound.args) else None
     return found if isinstance(found, CType) else None

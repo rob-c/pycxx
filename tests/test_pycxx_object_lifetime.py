@@ -164,3 +164,23 @@ def test_the_heuristic_switch_answers_with_the_policy_it_replaced(monkeypatch):
 def test_the_heuristic_is_the_translators_to_keep(python: str):
     """What a translated destructor's lifetime depends on is spelled in the runtime's own file."""
     assert hasattr(objects, python)
+
+
+def test_a_smart_pointer_that_holds_nothing_destroys_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``std::unique_ptr<TFile> f{TFile::Open(...)}`` of a file that is not there."""
+    run_source(
+        """
+        struct Held { ~Held() { printf("gone\\n"); } };
+        Held *made(bool there) { return there ? new Held() : nullptr; }
+        void f(bool there) {
+           std::unique_ptr<Held> held{made(there)};
+           if (!held) { printf("nothing\\n"); return; }
+           printf("held\\n");
+        }
+        void held() { f(true); f(false); }
+        """,
+        "held.C",
+    )
+    assert capsys.readouterr().out == "held\ngone\nnothing\n"

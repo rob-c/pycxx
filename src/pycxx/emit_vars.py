@@ -168,7 +168,8 @@ class VariableEmitter(StmtEmitter):
         self._remember_return(decl, symbol, destructs)
         if destructs:
             assert self.destructed is not None
-            self.destructed.append(symbol.py)
+            held = ctype is not None and ctype.is_smart and not ctype.dims
+            self.destructed.append((symbol.py, held))
 
     def _holds_an_address(self, decl: VarDecl, ctype: CType | None) -> bool:
         """Is a ``char *`` local given an object's address - ``char *ele = (char *)obj`` - rather
@@ -372,7 +373,7 @@ class VariableEmitter(StmtEmitter):
         if isinstance(init, InitList) and init.ctype is None:
             return self._braced_initial(ctype, init)
         if self._converted_by_constructor(ctype, init):
-            return f"{self.class_expr(ctype)}({self.value(init)})"
+            return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, [init])})"
         return self.store(ctype, init)
 
     def _braced_initial(self, ctype: CType, init: InitList) -> str:

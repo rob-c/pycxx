@@ -124,3 +124,75 @@ def test_string_begin_end_and_std_count_and_destruct(capsys) -> None:
     assert len(vec) == 0
     assert std.wstring("abc") == "abc"
     assert std.string_view("xyz") == "xyz"
+
+
+def test_remainder_is_the_signed_distance_to_the_nearest_multiple(capsys) -> None:
+    """C's ``remainder`` rounds the quotient to the nearest integer where ``fmod`` cuts it
+    off, so an angle comes back between minus half a turn and half a turn."""
+    source = r"""
+    #include <cmath>
+    #include <cstdio>
+    int angles() {
+        printf("%g %g %g\n", remainder(5., 3.), std::remainder(-4., 3.), fmod(5., 3.));
+        printf("%d\n", std::isnan(remainder(1., 0.)));
+        return 0;
+    }
+    """
+    run_source(source, "angles.C")
+    assert capsys.readouterr().out.split() == ["-1", "-1", "2", "1"]
+
+
+def test_an_initializer_list_named_in_the_source_holds_what_its_braces_do(capsys) -> None:
+    """``std::initializer_list<T *>{a, b}`` is how a macro loops over objects of two classes,
+    where a bare braced list has no one type to deduce."""
+    source = r"""
+    #include <cstdio>
+    #include <initializer_list>
+    int total() {
+        int sum = 0;
+        for (auto each : std::initializer_list<int>{1, 2, 3}) sum = 10 * sum + each;
+        std::initializer_list<double> held{0.5};
+        for (double each : held) printf("%d %g\n", sum, each);
+        return 0;
+    }
+    """
+    run_source(source, "total.C")
+    assert capsys.readouterr().out.split() == ["123", "0.5"]
+
+
+def test_a_pointer_to_the_container_a_pair_holds_is_the_container(capsys) -> None:
+    """``&table[i].second`` of a ``vector<pair<int, vector<double>>>`` points at the vector, so
+    the pointer is indexed, asked its size and written through as the vector; the address of the
+    pair's number is still a pointer to one variable."""
+    source = r"""
+    #include <cstdio>
+    #include <map>
+    #include <utility>
+    #include <vector>
+    typedef std::pair<int, std::vector<double>> Row;
+    void show(const std::vector<double> *r = nullptr) {
+        if (r) printf("%g %d\n", (*r)[1], (int)r->size());
+        else printf("null\n");
+    }
+    int pairs() {
+        std::vector<Row> table;
+        table.push_back(std::make_pair(3, std::vector<double>{1., 2., 3.}));
+        show(&table[0].second);
+        show();
+        Row own = table[0];
+        std::vector<double> *held = &own.second;
+        held->push_back(4.);
+        (*held)[1] = 9.;
+        show(&own.second);
+        int *count = &own.first;
+        *count = 7;
+        std::map<int, std::pair<int, int>> counts;
+        counts[2] = std::make_pair(1, 2);
+        int *second = &counts[2].second;
+        *second += 3;
+        printf("%d %d\n", own.first, counts[2].second);
+        return 0;
+    }
+    """
+    run_source(source, "pairs.C")
+    assert capsys.readouterr().out.splitlines() == ["2 3", "null", "9 4", "7 5"]

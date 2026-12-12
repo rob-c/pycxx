@@ -104,7 +104,9 @@ from .nodes import (
 from .operators import DUNDERS as DUNDERS
 from .operators import python_operator as python_operator
 from .program import by_reference as by_reference
+from .program import walk as walk
 from .sizes import layout as layout
+from .symbols import Scope as Scope
 from .typeids import polymorphic as polymorphic
 from .typeids import qualified_names as qualified_names
 from .typeids import spelled as spelled
@@ -131,6 +133,7 @@ CONTAINERS = (
     "unordered_multiset",
     "unordered_multimap",
     "forward_list",
+    "initializer_list",
 )
 
 #: C's comparison operators, which are Python's.
@@ -169,6 +172,17 @@ def is_container(ctype: CType) -> bool:
     ``initializer_list`` constructor over any other for ``T{a, b}``?"""
     last = ctype.name.split("::")[-1]
     return last in CONTAINERS or last in active().containers
+
+
+#: The two members of a ``std::pair``, in the order of its template arguments.
+HALVES = ("first", "second")
+
+
+def _held_type(container: CType) -> CType | None:
+    """What indexing a container gives: a map's value, any other's element."""
+    at = 1 if container.name.split("::")[-1] in ("map", "unordered_map") else 0
+    held = container.args[at] if len(container.args) > at else None
+    return held if isinstance(held, CType) else None
 
 
 #: The integers a pointer fits in, which a program casts one to: ``Long_t``, ``size_t``.
@@ -709,17 +723,23 @@ class ExprEmitter(NameEmitter):
     def _shift(self, node: Binary) -> Out:
         if node.op == ">>":
             return self.extraction(node)
-        right = self.at(node.right, P.SHIFT + 1)
-        found = self.typeof(node.right)
-        writer = self.stream_writers.get(_written_as(found))
+        writer = self.stream_writers.get(_written_as(self.typeof(node.right)))
         if writer is not None:
             return f"{writer}({self.value(node.left)}, {self.value(node.right)})", P.POSTFIX
+        return f"{self.at(node.left, P.SHIFT)} << {self._inserted(node.right)}", P.SHIFT
+
+    def _inserted(self, node: Expr) -> str:
+        """What stands after a stream's ``<<``, in the helper its type needs, if it needs one."""
+        found = self.typeof(node)
         if found is not None and found.is_char:
-            right = f"chr({self.value(node.right)})"
-        elif found is not None and found.is_string and found.dims:
+            return f"chr({self.value(node)})"
+        if found is not None and found.is_string and found.dims:
             # A row of a ``char[N][M]`` is the buffer of a C string, not text itself.
-            right = f"cstr({self.value(node.right)})"
-        return f"{self.at(node.left, P.SHIFT)} << {right}", P.SHIFT
+            return f"cstr({self.value(node)})"
+        if found is not None and _streamed_as_address(found):
+            # The object is in the pointer's place here, and would be written by its own text.
+            return f"pointer_text({self.value(node)})"
+        return self.at(node, P.SHIFT + 1)
 
     # -- unary ---------------------------------------------------------------
 
@@ -733,12 +753,25 @@ class ExprEmitter(NameEmitter):
         if op == "!":
             return self._negation(node)
         if op == "...":
-            return f"*{self.value(node.operand)}", P.POSTFIX
+            return self._expansion(node.operand), P.POSTFIX
         if op == "*":
             return self.dereference(node.operand)
         if op == "&":
             return self.address(node.operand)
         return f"{op}{self.at(node.operand, P.UNARY)}", P.UNARY
+
+    def _expansion(self, pattern: Expr) -> str:
+        """``pattern...``: the pattern written out for each argument of the packs it names -
+        ``f(x)...`` is ``f(a), f(b)``, not ``f`` of them all."""
+        text = self.value(pattern)
+        found = [self.lookup(part.last) for part in walk(pattern) if isinstance(part, Name)]
+        packs = sorted({symbol.py for symbol in found if symbol is not None and symbol.pack})
+        if isinstance(pattern, Name) or not packs:
+            return f"*{text}"
+        if len(packs) == 1:
+            return f"*({text} for {packs[0]} in {packs[0]})"
+        names = ", ".join(packs)
+        return f"*({text} for {names} in zip({names}, strict=True))"
 
     def dereference(self, operand: Expr) -> Out:
         """``*p``: the object itself for a pointer to one, element 0 for a pointer to numbers."""
@@ -820,15 +853,30 @@ class ExprEmitter(NameEmitter):
         if symbol.cell and symbol.alias is None and not _object_value(found):
             prefix = "self." if symbol.kind == "field" else ""
             return prefix + symbol.py, P.POSTFIX
-        if symbol.kind == "field" and found is not None and found.scalar:
+        if symbol.kind == "field" and found is not None and (found.scalar or found.pointer):
+            # A pointer's own address too, ``&fBranch``: whoever is given it sets the member.
             return f"AttrRef(self, {symbol.py!r})", P.POSTFIX
         return self.expr(operand)
 
     def _member_address(self, operand: Member) -> Out:
-        found = self.typeof(operand)
-        if found is None or found.scalar or found.is_string:
+        found = self.typeof(operand) or self._half(operand)
+        if found is None or found.scalar or found.is_string or found.pointer:
             return f"AttrRef({self.value(operand.obj)}, {operand.name!r})", P.POSTFIX
         return self.expr(operand)
+
+    def _half(self, operand: Member) -> CType | None:
+        """What ``first`` or ``second`` of a ``std::pair`` is, the pair's type being known:
+        its own, or that of the elements of the container it is indexed out of."""
+        if operand.name not in HALVES:
+            return None
+        owner = self.typeof(operand.obj)
+        if owner is None and isinstance(operand.obj, Index):
+            held = self.typeof(operand.obj.obj)
+            owner = _held_type(held) if held is not None and is_container(held) else None
+        if owner is None or owner.name not in ("pair", "std::pair") or len(owner.args) != 2:
+            return None
+        half = owner.args[HALVES.index(operand.name)]
+        return half if isinstance(half, CType) else None
 
     def _element_address(self, operand: Index) -> Out:
         borrowed = self.reader_reference(operand)
@@ -1244,15 +1292,23 @@ class ExprEmitter(NameEmitter):
             return f"char_pointer({self.value(operand)})", P.POSTFIX
         return self.expr(operand)
 
+    def _pack_of(self, node: SizeOf) -> str:
+        """The arguments ``sizeof...`` counts: those of the pack it names, or - of a pack of
+        types, ``sizeof...(Ts)`` - those of the parameter declared with it."""
+        if node.operand is not None:
+            return self.value(node.operand)
+        assert node.ctype is not None
+        scope: Scope | None = self.scope
+        while scope is not None:
+            for held in scope.symbols.values():
+                if held.pack is not None and held.pack.name == node.ctype.name:
+                    return held.py
+            scope = scope.parent
+        raise self.refuse("sizeof... of a pack no parameter here is declared with", node)
+
     def _sizeof(self, node: SizeOf) -> Out:
         if node.pack:
-            if isinstance(node.operand, Name) and node.operand.parts:
-                sym = self.lookup(node.operand.parts[-1])
-                if sym is not None:
-                    return f"len({sym.py})", P.POSTFIX
-            if node.operand is not None:
-                return f"len({self.value(node.operand)})", P.POSTFIX
-            return "0", P.ATOM
+            return f"len({self._pack_of(node)})", P.POSTFIX
         ctype = node.ctype if node.ctype is not None else self.typeof(node.operand)
         found = layout(ctype.value(), self.program) if ctype is not None else None
         if found is None:
@@ -1432,6 +1488,11 @@ def zero(ctype: CType) -> str:
     if ctype.floating:
         return "0.0"
     return "0"
+
+
+def _streamed_as_address(ctype: CType) -> bool:
+    """Is this a pointer to an object of a class, not one to text, which ``<<`` writes out?"""
+    return ctype.is_pointer and ctype.is_class and not ctype.is_string
 
 
 def _written_as(ctype: CType | None) -> str:

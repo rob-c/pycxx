@@ -24,6 +24,7 @@ from .cursor import STD_NAMES as STD_NAMES
 from .cursor import NoParse as NoParse
 from .cursor import is_template as is_template
 from .dialect import active as active
+from .errors import Where as Where
 from .literals import number as number
 from .literals import user_literal as user_literal
 from .nodes import (
@@ -523,7 +524,10 @@ class ExprParser(TypeParser):
         words = []
         while self.peek().kind == "id" and self.peek().text in BUILTIN_WORDS:
             words.append(self.take().text)
-        ctype = CType(builtin_name(words))
+        return self._converted(where, CType(builtin_name(words)))
+
+    def _converted(self, where: Where, ctype: CType) -> Expr:
+        """What follows ``T`` in ``T(x)`` or ``T{x}``, with ``T`` a number's type: its value."""
         if self.at_("{"):
             items = self.braced()
             operand: Expr = items.items[0] if items.items else Literal(where, "int", 0, "int")
@@ -581,7 +585,7 @@ class ExprParser(TypeParser):
     def _item(self) -> Expr:
         if self.at_("."):
             raise self.refuse("a designated initialiser, .name = value")
-        return self.initializer_value()
+        return self._argument()  # ``{g(args)...}``: a pack is expanded here as in a call
 
     _PRIMARY_WORD: ClassVar[dict[str, Callable[[ExprParser], Expr]]] = {
         "true": _true,
@@ -646,10 +650,19 @@ class ExprParser(TypeParser):
             if not ((self.at_("::") and self.peek(1).kind == "id") or self._scoped_operator()):
                 break
             self.take()
+        aliased = self.member_alias(parts) if self.at_("(", "{") else None
+        if aliased is not None:
+            return self._made_by_alias(where, aliased)
         scoped, scope_args = self._type_scope(self.unaliased(parts))
         found = Name(where, self._standard(scoped), targs, rooted)
         found.scope_targs = self._scoped_arguments(each, found.parts, scope_args)
         return found
+
+    def _made_by_alias(self, where: Where, ctype: CType) -> Expr:
+        """``counter_t::value_type(key, 1)``: a value of the type the member alias stands for."""
+        if ctype.scalar:
+            return self._converted(where, ctype)
+        return Name(where, ctype.name.split("::"), list(ctype.args) or None, False)
 
     @staticmethod
     def _scoped_arguments(

@@ -48,7 +48,7 @@ STD = {
         boolalpha noboolalpha hex dec oct showpos noshowpos setw setprecision setfill
         defaultfloat ostringstream ofstream ifstream istringstream sqrt cbrt exp exp2 expm1 log
         log10 log2 log1p pow sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh fabs
-        floor ceil trunc fmod hypot erf erfc tgamma lgamma isnan isinf isfinite copysign
+        floor ceil trunc fmod remainder hypot erf erfc tgamma lgamma isnan isinf isfinite copysign
         fmin fmax to_string stoi stod min max strlen strcmp atoi atof tolower toupper getenv thread
         mutex recursive_mutex lock_guard unique_lock scoped_lock atomic condition_variable ref
         cref""".split()

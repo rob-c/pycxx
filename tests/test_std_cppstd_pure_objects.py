@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -257,3 +258,58 @@ def test_a_value_is_stored_where_a_c_pointer_would_put_it() -> None:
     cells.store(None, 1)
     with pytest.raises(TypeError, match="not somewhere to put a number"):
         cells.store(object(), 1)
+
+
+def test_an_overload_for_the_nearest_base_class_wins() -> None:
+    """``void f(Shape *)`` and ``void f(Plane *)`` handed a ``Square``, which is a ``Plane``:
+    C++ prefers the conversion to the nearer base, in whichever order the two are written."""
+
+    class Shape:
+        pass
+
+    class Plane(Shape):
+        pass
+
+    class Square(Plane):
+        pass
+
+    def one(wanted: str | None) -> Any:
+        return (lambda value, n: wanted, 2, 2, (objects.AN_OBJECT, None), (wanted, None))
+
+    chosen = objects.Overloaded("f", one("Shape"), one("Plane"), one("Other"))
+    assert (chosen(Square(), 1), chosen(Plane(), 1), chosen(Shape(), 1)) == (
+        "Plane", "Plane", "Shape",
+    )  # fmt: skip
+    assert chosen(object(), 1) == "Shape"  # no base of it: the first that takes an object
+    assert objects.Overloaded("f", one(None))(Square(), 1) is None
+
+
+def test_an_array_of_pointers_goes_to_the_overload_for_its_elements() -> None:
+    """An array of ``TH2 *`` converts to no array of ``TH1 *``, whatever it holds."""
+
+    def one(wanted: str) -> Any:
+        return (lambda value: wanted, 1, 1, (objects.AN_OBJECT,), (wanted,))
+
+    chosen = objects.Overloaded("copies", one("TH1"), one("TH2"))
+    assert chosen(objects.array("TH2*", 3)) == "TH2"
+    assert chosen(objects.array("TH1*", 3)) == "TH1"
+    assert chosen(objects.ObjectArray([None])) == "TH1"  # one that was never declared
+
+
+def test_each_argument_is_measured_on_its_own_when_overloads_are_ranked() -> None:
+    """``void f(TH1 *h[3], Scheme *)`` and ``void f(TH2 *h[3], Scheme *)``: the array's type is
+    exact, and the scheme's a base class or a null pointer's."""
+
+    class Scheme:
+        pass
+
+    class Written(Scheme):
+        pass
+
+    def one(wanted: str) -> Any:
+        return (lambda array, scheme: wanted, 2, 2, (objects.AN_OBJECT,) * 2, (wanted, "Scheme"))
+
+    chosen = objects.Overloaded("copies", one("TH1"), one("TH2"))
+    for scheme in (Scheme(), Written(), None):
+        assert chosen(objects.array("TH2*", 3), scheme) == "TH2"
+        assert chosen(objects.array("TH1*", 3), scheme) == "TH1"
