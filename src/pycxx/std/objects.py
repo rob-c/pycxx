@@ -282,13 +282,21 @@ def _steps(args: tuple[Any, ...], declared: tuple[str | None, ...]) -> int | Non
     is not a base of its argument's class, or none is named."""
     far = None
     for value, wanted in zip(args, declared, strict=False):
-        if wanted is None:
+        if wanted is None or value is None:  # a null pointer is one to any class
             continue
-        bases = [_class_name(base) for base in type(value).__mro__]
+        bases = _converts_to(value)
         if wanted not in bases:
             return None
         far = (far or 0) + bases.index(wanted)
     return far
+
+
+def _converts_to(value: Any) -> list[str]:
+    """The classes a pointer to ``value`` converts to, its own first. An array of pointers is
+    of its own class only: ``TH2 **`` is no ``TH1 **``."""
+    if isinstance(value, ObjectArray):
+        return [cpp_name_of(value)]
+    return [_class_name(base) for base in type(value).__mro__]
 
 
 def _class_name(kind: type) -> str:
