@@ -10,7 +10,7 @@ import pytest
 
 from pycxx import Refusal, run_source, translate
 from pycxx.operators import conversion
-from pycxx.std.objects import UNGIVEN, convertible
+from pycxx.std.objects import UNGIVEN, array, convertible
 
 PROGRAM = r"""
 #include <cstdio>
@@ -368,3 +368,15 @@ def test_a_container_iterator_declared_with_nothing_to_point_at_holds_no_place(c
     assert "at = None" in translate(source, "it.C")
     run_source(source, "it.C")
     assert capsys.readouterr().out == "7\n8\n"
+
+
+def test_an_array_of_a_hosts_enumeration_starts_at_zero_and_keeps_its_constants() -> None:
+    """``const Host::EMode modes[3] = {kOn}``: an enumeration has no object to construct."""
+    from enum import IntEnum
+
+    class EMode(IntEnum):
+        kOff = 0
+        kOn = 1
+
+    modes = array("Host::EMode", 3, [EMode.kOn], make=EMode)
+    assert list(modes) == [1, 0, 0] and modes[0] is EMode.kOn

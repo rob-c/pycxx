@@ -16,6 +16,7 @@ import operator
 from collections.abc import Callable as Callable
 from collections.abc import Iterable as Iterable
 from collections.abc import Iterator as Iterator
+from enum import Enum
 from typing import Any as Any
 from typing import ClassVar as ClassVar
 
@@ -156,9 +157,16 @@ class ObjectArray(list[Any]):
                 destruct()
 
 
+def _enumerator(value: int = 0) -> int:
+    """An element of an array of an enumeration: zero unless it was given a constant."""
+    return value
+
+
 def _object_array(
     dims: tuple[int, ...], init: Any, make: Callable[..., Any] | None
 ) -> list[Any]:
+    if isinstance(make, type) and issubclass(make, Enum):
+        make = _enumerator  # a host's enumeration, whose constants are the values themselves
     out = _filled(dims, make or (lambda: None))
     for index, value in enumerate(list(init or ())[: dims[0]]):
         # ``TString names[2] = {"a", "b"}``: each literal made into the element's class.
