@@ -31,6 +31,7 @@ from .cstdio import __all__ as _cstdio
 from .istreams import *  # noqa: F403
 from .istreams import __all__ as _istreams
 from .namespace import CXX as CXX
+from .namespace import open_namespace as open_namespace
 from .namespace import use_namespace as use_namespace
 from .objects import *  # noqa: F403
 from .objects import __all__ as _objects
@@ -70,6 +71,7 @@ LIBRARY = [
     *_typeinfo,
     *_callrefs,
     *_unistd,
+    "open_namespace",
     "use_namespace",
 ]
 

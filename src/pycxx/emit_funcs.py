@@ -279,8 +279,10 @@ class FunctionEmitter(VariableEmitter):
         if context.nonlocals:
             names = ", ".join(sorted(context.nonlocals))
             self.out.insert(head, f"nonlocal {names}", node.where)
-        if context.globals:
-            self.out.insert(head, f"global {', '.join(sorted(context.globals))}", node.where)
+        # a variable of a namespace that is an object is an attribute, which needs no saying
+        declared = sorted(name for name in context.globals if name.isidentifier())
+        if declared:
+            self.out.insert(head, f"global {', '.join(declared)}", node.where)
 
     # -- overloads ---------------------------------------------------------------
 

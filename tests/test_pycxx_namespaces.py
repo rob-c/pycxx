@@ -11,8 +11,13 @@ by member reads the C++ names from.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
+
 from pycxx import run_source, translate
-from pycxx.runtime.namespace import DECLARED
+from pycxx.dialect import Dialect
+from pycxx.runtime.namespace import CXX, DECLARED, open_namespace
 
 
 def test_a_class_inside_a_namespace_is_that_namespace_s_in_the_layout() -> None:
@@ -132,3 +137,49 @@ def test_the_class_stays_findable_by_its_own_name_in_the_run() -> None:
     )
     assert value == 5
     assert isinstance(DECLARED["A"], type) and isinstance(DECLARED["B"], type)
+
+
+#: A library whose C++ namespace ``Lib`` is the host itself.
+LIB = Dialect(name="lib", host_namespace="Lib")
+
+OPENED = """
+#include <cstdio>
+namespace Lib { namespace Mine { namespace Deep { double a; int n; }
+  void f() { Deep::a = 2; Deep::n = 3; Deep::n++; Deep::a = Deep::a * Deep::n; } } }
+int uses() { Lib::Mine::f(); printf("%g %d\\n", Lib::Mine::Deep::a, Lib::Mine::Deep::n);
+             return 0; }
+"""
+
+
+def test_a_namespace_a_program_opens_in_the_hosts_own_is_made_before_it_is_written(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Its variables are the host's attributes, which a function changes without a ``global``
+    - which would not be Python for a name with a dot in it."""
+    python = translate(OPENED, "uses.C", dialect=LIB)
+    assert python.count("open_namespace(CXX, 'Mine.Deep')\n") == 1 and "global" not in python
+    host = SimpleNamespace()
+    run_source(OPENED, "uses.C", dialect=LIB, namespace=host)
+    assert capsys.readouterr().out == "8 4\n"
+    assert (host.Mine.Deep.a, host.Mine.Deep.n) == (8.0, 4)
+
+
+def test_opening_a_namespace_the_host_has_leaves_what_is_in_it() -> None:
+    deep = SimpleNamespace(kept=1)
+    host = SimpleNamespace(Mine=SimpleNamespace(Deep=deep))
+    open_namespace(host, "Mine.Deep")
+    assert host.Mine.Deep is deep and deep.kept == 1
+    with CXX.bind(host):
+        open_namespace(CXX, "Mine.Other")
+    assert vars(host.Mine.Other) == {}
+
+
+def test_a_namespaces_variable_changed_inside_an_expression_is_stored_as_an_attribute() -> None:
+    """``x := 1`` names a variable, and ``CXX.Mine.n`` is not one; a plain global still is."""
+    source = "namespace Lib { namespace Mine { int n; } }\nint m;\nint f() { return %s; }"
+    host = SimpleNamespace()
+    changes = {"(Lib::Mine::n = 3) * 2": 6, "Lib::Mine::n++ + 1": 1, "++Lib::Mine::n + 1": 2}
+    for change, value in changes.items():
+        host.Mine = SimpleNamespace()
+        assert run_source(source % change, "f.C", dialect=LIB, namespace=host) == value
+    assert "(m := 3) > 2" in translate(source % "(m = 3) > 2", "f.C", dialect=LIB)

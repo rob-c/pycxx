@@ -87,6 +87,7 @@ class Translator(TemplateEmitter):
             self.out.line(line.format(name=name, runtime=dialect.runtime, **filled))
         self.predeclare()
         self._usings()
+        self._openings()
         for index, decl in enumerate(self.program.order):
             self._instances(index)
             self.top(decl)
@@ -104,6 +105,16 @@ class Translator(TemplateEmitter):
             rest = parts[1:] if parts[0] == dialect.host_namespace else parts
             if rest and rest[0] != "std" and rest[0] not in self.namespaces:
                 self.out.line(f"use_namespace({dialect.host}, {'.'.join(rest)!r})")
+
+    def _openings(self) -> None:
+        """The namespaces the program opens inside the host's own and keeps variables in, made
+        before anything is written there."""
+        dialect = active()
+        paths = (var.namespace for var in self.program.globals.values())
+        opened = {".".join(path[1:]) for path in paths
+                  if len(path) > 1 and path[0] == dialect.host_namespace}  # fmt: skip
+        for path in sorted(opened):
+            self.out.line(f"open_namespace({dialect.host}, {path!r})")
 
     def _instances(self, index: int) -> None:
         """The class templates' instances the declaration at ``index`` is the first to need,
@@ -153,9 +164,9 @@ class Translator(TemplateEmitter):
         module-level ``myInt``, which nothing reads back under the qualified name.
         Any other namespace keeps the flat name: no one addresses it by path.
         """
-        where = var.namespace
-        if where and where[0] == active().host_namespace:
-            return ".".join([*where, python_name(name)])
+        where, dialect = var.namespace, active()
+        if where and where[0] == dialect.host_namespace:
+            return ".".join([dialect.host, *where[1:], python_name(name)])
         return python_name(name)
 
     def top(self, decl: object) -> None:

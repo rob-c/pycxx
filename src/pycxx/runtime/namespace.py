@@ -25,7 +25,7 @@ from collections.abc import Mapping as Mapping
 from contextlib import contextmanager as contextmanager
 from typing import Any as Any
 
-__all__ = ["HostNamespace", "CXX", "DECLARED", "use_namespace"]
+__all__ = ["HostNamespace", "CXX", "DECLARED", "open_namespace", "use_namespace"]
 
 #: What the programs run so far declared at their top - functions and classes - by name, as
 #: an interpreter keeps them: a line run later finds them.
@@ -158,6 +158,22 @@ class HostNamespace:
 
     def __repr__(self) -> str:
         return "<the host: the names a translated program did not declare>"
+
+
+def open_namespace(host: Any, path: str) -> None:
+    """``namespace Lib { namespace A { ... } }``: the host has ``A`` from here on.
+
+    A program may open a namespace of its own inside the host's, whose variables are then
+    read and written as ``Lib.A.x``. One the library has already is left as it is.
+    """
+    at = host.namespace() if isinstance(host, HostNamespace) else host
+    for name in path.split("."):
+        try:
+            at = getattr(at, name)
+        except AttributeError:
+            made = types.SimpleNamespace()
+            setattr(at, name, made)
+            at = made
 
 
 def use_namespace(host: Any, dotted: str) -> None:
