@@ -17,6 +17,7 @@ from pycxx import (
     translate,
     translate_file,
 )
+from pycxx.errors import NothingToRun
 from pycxx.runtime import CXX as HOST
 from pycxx.runtime import deref, user_literal
 from pycxx.runtime.namespace import EMPTY, HostNamespace
@@ -265,3 +266,10 @@ def test_a_static_worked_out_from_another_static_reads_the_bodys_own_name() -> N
     """ROOT's own ``test_TH1_SaveAs`` declares ``N = Nbins + 2``; the body's name is what runs."""
     assert "N = Nbins + 2" in translate(STATIC_FROM_STATIC, "statics.cxx", CXX)
     assert run_source(STATIC_FROM_STATIC, "statics.cxx") == 75
+
+
+def test_a_program_that_defines_nothing_to_start_it_by_says_so(tmp_path: Path) -> None:
+    path = tmp_path / "library.cxx"
+    path.write_text("int helper() { return 3; }\n", encoding="utf-8")
+    with pytest.raises(NothingToRun, match=r"library\.cxx has nothing to run"):
+        run_program([path], use_cache=False)

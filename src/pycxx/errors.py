@@ -15,7 +15,7 @@ stands alone, and a host that has an error hierarchy of its own catches
 
 from __future__ import annotations
 
-__all__ = ["CxxError", "Refusal", "MacroError", "Unsupported", "Where"]
+__all__ = ["CxxError", "Refusal", "MacroError", "NothingToRun", "Unsupported", "Where"]
 
 
 class Where:
@@ -46,6 +46,11 @@ class Refusal(CxxError):
 
 class MacroError(CxxError):
     """A translated program failing as it runs, placed at the C++ line it came from."""
+
+
+class NothingToRun(MacroError):
+    """A program that was loaded, and defines nothing to start it by. An interpreter whose
+    files are libraries as often as programs may take that for an answer."""
 
 
 class Unsupported(CxxError):

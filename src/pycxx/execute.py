@@ -30,6 +30,7 @@ from . import cache as cache
 from .dialect import Dialect as Dialect
 from .dialect import active as active
 from .errors import MacroError as MacroError
+from .errors import NothingToRun as NothingToRun
 from .errors import Refusal as Refusal
 from .errors import Where as Where
 from .runtime import cerr as cerr
@@ -236,7 +237,7 @@ def _started(
     if gtest.registered():
         with placed(made):
             return gtest.run_all(argv)
-    raise MacroError(
+    raise NothingToRun(
         f"{Path(first.file).name} has nothing to run: it defines no function "
         f"{Path(first.file).stem}(), no main(), no GoogleTest TEST, and it is no unnamed "
         "macro { ... }, which are what xrdroot run looks for, in that order"
