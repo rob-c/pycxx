@@ -131,6 +131,7 @@ CONTAINERS = (
     "unordered_multiset",
     "unordered_multimap",
     "forward_list",
+    "initializer_list",
 )
 
 #: C's comparison operators, which are Python's.
