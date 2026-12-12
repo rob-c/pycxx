@@ -294,3 +294,22 @@ def test_an_array_of_pointers_goes_to_the_overload_for_its_elements() -> None:
     assert chosen(objects.array("TH2*", 3)) == "TH2"
     assert chosen(objects.array("TH1*", 3)) == "TH1"
     assert chosen(objects.ObjectArray([None])) == "TH1"  # one that was never declared
+
+
+def test_each_argument_is_measured_on_its_own_when_overloads_are_ranked() -> None:
+    """``void f(TH1 *h[3], Scheme *)`` and ``void f(TH2 *h[3], Scheme *)``: the array's type is
+    exact, and the scheme's a base class or a null pointer's."""
+
+    class Scheme:
+        pass
+
+    class Written(Scheme):
+        pass
+
+    def one(wanted: str) -> Any:
+        return (lambda array, scheme: wanted, 2, 2, (objects.AN_OBJECT,) * 2, (wanted, "Scheme"))
+
+    chosen = objects.Overloaded("copies", one("TH1"), one("TH2"))
+    for scheme in (Scheme(), Written(), None):
+        assert chosen(objects.array("TH2*", 3), scheme) == "TH2"
+        assert chosen(objects.array("TH1*", 3), scheme) == "TH1"
