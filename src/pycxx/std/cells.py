@@ -7,7 +7,8 @@ pointer or reference - ``TTree::SetBranchAddress``, ``TRandom::Rannor``,
 ``TGraph::GetPoint`` - take anything with a read/write ``.value``, which is
 the contract :mod:`xrdroot.pyroot` keeps. A cell also answers ``p[0]``, so a
 function translated from ``void f(double *out) { *out = 1; }`` works whether
-it is handed a cell or an array.
+it is handed a cell or an array; and NumPy is given an array of that one number, so a
+library that reads ``n`` numbers from a pointer reads one from ``&x``.
 
 :class:`ItemRef` and :class:`AttrRef` are the same promise made about an
 element of a container, ``&a[i]``, or a member of an object, ``&obj.x``.
@@ -23,8 +24,22 @@ from __future__ import annotations
 from collections.abc import Iterator as Iterator
 from typing import Any as Any
 
+import numpy as np
+
 __all__ = ["Cell", "Static", "ItemRef", "AttrRef", "address_of", "pointer_at", "integer_cast",
            "byte_offset", "ObjectAddress", "pointer_now", "load", "store", "Dangling"]
+
+
+def _alone(value: Any, dtype: Any, copy: bool | None) -> np.ndarray[Any, Any]:
+    """The array of one that the address of ``value`` is: a copy, as the number itself is
+    Python's, so NumPy is told so when it will have nothing else."""
+    if copy is False:
+        raise ValueError("a variable's address is copied into an array, never shared with one")
+    if isinstance(value, (bool, int, float, complex, np.generic)):
+        return np.array([value], dtype=dtype)
+    held = np.empty(1, dtype=object)
+    held[0] = value
+    return held if dtype is None else held.astype(dtype)
 
 
 class Cell:
@@ -51,6 +66,9 @@ class Cell:
     def __setitem__(self, index: int, value: Any) -> None:
         _only_zero(index)
         self.value = value
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray[Any, Any]:
+        return _alone(self.value, dtype, copy)
 
 
 class Static(Cell):
@@ -213,6 +231,9 @@ class AttrRef:
     def __setitem__(self, index: int, value: Any) -> None:
         _only_zero(index)
         self.value = value
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray[Any, Any]:
+        return _alone(self.value, dtype, copy)
 
 
 #: The objects whose addresses a program has seen as numbers, by address: kept alive, so

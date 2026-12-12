@@ -144,6 +144,28 @@ def test_generic_stores_and_increments_preserve_return_values_and_original_refer
     assert objects.pointee(SimpleNamespace(get=lambda: value), "get") is value
 
 
+def test_the_address_of_a_number_is_an_array_of_that_one_number_to_numpy() -> None:
+    held = SimpleNamespace(x=2.5)
+    for address in (cells.Cell(2.5, "double"), cells.AttrRef(held, "x")):
+        read = np.asarray(address)
+        assert (read.tolist(), read.dtype) == ([2.5], np.float64)
+        read[0] = 9.0  # a copy: the variable is not written through it
+        assert address.value == 2.5
+        assert np.asarray(address, dtype=np.int32).tolist() == [2]
+
+
+def test_the_address_of_an_array_is_an_array_of_one_thing_and_not_the_array() -> None:
+    row = np.arange(3.0)
+    held = np.asarray(cells.Cell(row))
+    assert held.shape == (1,) and held[0] is row
+    assert np.asarray(cells.Cell("4.5"), dtype=float).tolist() == [4.5]
+
+
+def test_an_address_is_never_shared_with_an_array() -> None:
+    with pytest.raises(ValueError, match="copied into an array, never shared"):
+        cells.Cell(1.0).__array__(copy=False)
+
+
 def test_thrown_exceptions_preserve_the_original_value_and_exception_identity() -> None:
     exception = objects.CppException("failure")
     assert exception.what() == "failure"
