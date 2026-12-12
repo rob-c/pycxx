@@ -258,7 +258,7 @@ class StmtEmitter(CallEmitter):
                     self.destructed = outer
                 index += 1
                 continue
-            ending: list[str] = []
+            ending: list[tuple[str, bool]] = []
             while index < total and self._declares(body[index]):
                 outer, self.destructed = self.destructed, ending
                 try:
@@ -275,18 +275,22 @@ class StmtEmitter(CallEmitter):
         return isinstance(stmt, DeclStmt) or (isinstance(stmt, ClassDecl) and bool(
             stmt.declarators))  # ``struct Raii {...} guard("x");``
 
-    def _destroyed_after(self, rest: list[Stmt], ending: list[str], stmt: Stmt) -> None:
+    def _destroyed_after(
+        self, rest: list[Stmt], ending: list[tuple[str, bool]], stmt: Stmt
+    ) -> None:
         self.out.line("try:", stmt.where)
         with self.out.indented():
             self.statements(rest)
         self.out.line("finally:", stmt.where)
         with self.out.indented():
-            for name in reversed(ending):
-                self.out.line(f"{name}._destruct()", stmt.where)
+            for name, held in reversed(ending):  # a smart pointer may hold nothing to destroy
+                empty = f"if {name} is not None: " if held else ""
+                self.out.line(f"{empty}{name}._destruct()", stmt.where)
 
     #: The locals just declared whose destructors must run as their scope ends, or ``None``
-    #: where no scope of statements is being written for them to end with.
-    destructed: list[str] | None = None
+    #: where no scope of statements is being written for them to end with - each with whether
+    #: it is a smart pointer, whose object is the one destroyed.
+    destructed: list[tuple[str, bool]] | None = None
 
     def _declarations(self, node: DeclStmt) -> None:
         for decl in node.decls:
