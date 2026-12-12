@@ -158,6 +158,7 @@ class TypeParser(Cursor):
         if template is not None:
             return aliased(template, args)
         alias = self.alias_of("::".join(parts)) or self.alias_of(parts[-1])
+        alias = alias or self.member_alias(parts)
         return replace(alias) if alias is not None and not args else None
 
     def _standard_type(self, parts: list[str]) -> str:

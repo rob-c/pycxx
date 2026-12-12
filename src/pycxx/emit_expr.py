@@ -853,13 +853,14 @@ class ExprEmitter(NameEmitter):
         if symbol.cell and symbol.alias is None and not _object_value(found):
             prefix = "self." if symbol.kind == "field" else ""
             return prefix + symbol.py, P.POSTFIX
-        if symbol.kind == "field" and found is not None and found.scalar:
+        if symbol.kind == "field" and found is not None and (found.scalar or found.pointer):
+            # A pointer's own address too, ``&fBranch``: whoever is given it sets the member.
             return f"AttrRef(self, {symbol.py!r})", P.POSTFIX
         return self.expr(operand)
 
     def _member_address(self, operand: Member) -> Out:
         found = self.typeof(operand) or self._half(operand)
-        if found is None or found.scalar or found.is_string:
+        if found is None or found.scalar or found.is_string or found.pointer:
             return f"AttrRef({self.value(operand.obj)}, {operand.name!r})", P.POSTFIX
         return self.expr(operand)
 

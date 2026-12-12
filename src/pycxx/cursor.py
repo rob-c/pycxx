@@ -17,6 +17,7 @@ from .ctype import BUILTIN_WORDS as BUILTIN_WORDS
 from .dialect import active as active
 from .errors import Refusal as Refusal
 from .errors import Where as Where
+from .substitute import member_of as member_of
 from .tokens import Token as Token
 
 if TYPE_CHECKING:
@@ -267,4 +268,9 @@ class Cursor:
     def is_type(self, parts: list[str]) -> bool:
         if len(parts) == 1 and self.is_variable(parts[0]):
             return False
-        return looks_like_type(parts, self.types)
+        return looks_like_type(parts, self.types) or self.member_alias(parts) is not None
+
+    def member_alias(self, parts: list[str]) -> CType | None:
+        """The type ``counter_t::value_type`` is, of an alias ``counter_t`` in scope."""
+        bound = self.alias_of(parts[0]) if len(parts) == 2 else None
+        return member_of(bound, parts[1]) if bound is not None else None
