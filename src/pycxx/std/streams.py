@@ -44,6 +44,7 @@ __all__ = [
     "setfill",
     "Manipulator",
     "stream_formatter",
+    "pointer_text",
 ]
 
 #: What a class with no text of its own gives for one: ``object``'s, which is its ``repr``.
@@ -58,6 +59,12 @@ FORMATTERS: dict[type, Any] = {}
 def stream_formatter(kind: type, writer: Any) -> None:
     """Remember that ``os << t`` of a ``kind`` is ``writer(os, t)``, as the macro defines it."""
     FORMATTERS[kind] = writer
+
+
+def pointer_text(value: Any) -> str:
+    """A pointer to an object as ``os << p`` writes it: its address, or ``0`` for a null one.
+    The translation calls it where the type says pointer, since what it holds is the object."""
+    return f"0x{id(value):x}" if value is not None else "0"
 
 
 def _formatter(value: Any) -> Any:

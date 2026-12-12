@@ -723,17 +723,23 @@ class ExprEmitter(NameEmitter):
     def _shift(self, node: Binary) -> Out:
         if node.op == ">>":
             return self.extraction(node)
-        right = self.at(node.right, P.SHIFT + 1)
-        found = self.typeof(node.right)
-        writer = self.stream_writers.get(_written_as(found))
+        writer = self.stream_writers.get(_written_as(self.typeof(node.right)))
         if writer is not None:
             return f"{writer}({self.value(node.left)}, {self.value(node.right)})", P.POSTFIX
+        return f"{self.at(node.left, P.SHIFT)} << {self._inserted(node.right)}", P.SHIFT
+
+    def _inserted(self, node: Expr) -> str:
+        """What stands after a stream's ``<<``, in the helper its type needs, if it needs one."""
+        found = self.typeof(node)
         if found is not None and found.is_char:
-            right = f"chr({self.value(node.right)})"
-        elif found is not None and found.is_string and found.dims:
+            return f"chr({self.value(node)})"
+        if found is not None and found.is_string and found.dims:
             # A row of a ``char[N][M]`` is the buffer of a C string, not text itself.
-            right = f"cstr({self.value(node.right)})"
-        return f"{self.at(node.left, P.SHIFT)} << {right}", P.SHIFT
+            return f"cstr({self.value(node)})"
+        if found is not None and _streamed_as_address(found):
+            # The object is in the pointer's place here, and would be written by its own text.
+            return f"pointer_text({self.value(node)})"
+        return self.at(node, P.SHIFT + 1)
 
     # -- unary ---------------------------------------------------------------
 
@@ -1481,6 +1487,11 @@ def zero(ctype: CType) -> str:
     if ctype.floating:
         return "0.0"
     return "0"
+
+
+def _streamed_as_address(ctype: CType) -> bool:
+    """Is this a pointer to an object of a class, not one to text, which ``<<`` writes out?"""
+    return ctype.is_pointer and ctype.is_class and not ctype.is_string
 
 
 def _written_as(ctype: CType | None) -> str:

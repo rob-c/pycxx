@@ -372,7 +372,7 @@ class VariableEmitter(StmtEmitter):
         if isinstance(init, InitList) and init.ctype is None:
             return self._braced_initial(ctype, init)
         if self._converted_by_constructor(ctype, init):
-            return f"{self.class_expr(ctype)}({self.value(init)})"
+            return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, [init])})"
         return self.store(ctype, init)
 
     def _braced_initial(self, ctype: CType, init: InitList) -> str:
