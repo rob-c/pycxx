@@ -54,6 +54,7 @@ from .loops import (
 from .loops import (
     without_break as without_break,
 )
+from .movement import POINTED, names_in
 from .nodes import (
     Assign as Assign,
 )
@@ -713,12 +714,21 @@ class StmtEmitter(CallEmitter):
     def _countable(self, decl: VarDecl, bound: Expr, node: For) -> bool:
         if not decl.ctype.integral or decl.name in self.cell_names():
             return False
-        if decl.name in assigned_names(node.body):
+        moved = self.program.movement.of(node.body)
+        if decl.name in moved or self._moves(bound, moved):
             return False
         found = self.typeof(bound)
         if found is not None and not found.integral:
             return False
         return stable(bound, node.body)
+
+    def _moves(self, bound: Expr, moved: set[str]) -> bool:
+        """Is a loop's bound changed by what its body ``moved``, or by being asked for?"""
+        moved = moved | self.program.movement.of(bound)
+        names = names_in(bound)
+        if names & self.cell_names():  # what has its address taken may be what is pointed at
+            names.add(POINTED)
+        return bool(names & moved)
 
     def _stop(self, op: str, bound: Expr, step: int) -> str | None:
         """Where ``range`` stops for ``i op bound`` stepping by ``step``, if it can say."""

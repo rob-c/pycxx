@@ -15,6 +15,8 @@ import dataclasses
 from collections.abc import Iterator as Iterator
 from dataclasses import dataclass as dataclass
 from dataclasses import field as field
+from functools import cached_property
+from typing import TYPE_CHECKING
 from typing import Any as Any
 
 from .ctype import CType as CType
@@ -87,6 +89,9 @@ from .nodes import (
 from .nodes import (
     VarDecl as VarDecl,
 )
+
+if TYPE_CHECKING:
+    from .movement import Movement
 
 __all__ = [
     "Program", "ClassInfo", "children", "walk", "by_reference", "parameters_key", "sized"
@@ -502,6 +507,21 @@ class Program:
                 found[index] = _merged(other, func) if func.body is not None else other
                 return
         found.append(func)
+
+    def methods_called(self, name: str) -> list[Function]:
+        """Every method of this name a call could be of, whatever class the object is of."""
+        return [func for func in self._methods(name) if func.body is not None]
+
+    def declared(self, part: Any) -> set[str]:
+        """The parameters and the variables that are a function's, or a lambda's, own."""
+        return {param.name for param in part.params if param.name} | _declared(part)
+
+    @cached_property
+    def movement(self) -> Movement:
+        """What each piece of the program may change when it runs."""
+        from .movement import Movement
+
+        return Movement(self)
 
     def overloads(self, name: str) -> list[Function]:
         """The definitions of free function ``name`` - prototypes dropped when one is defined."""
