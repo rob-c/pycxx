@@ -635,15 +635,24 @@ class _Template:
         return self[arguments]
 
 
+#: What each value of a braced list is of for the list to be one of the C++ type beside it.
+DEDUCED: tuple[tuple[Any, str], ...] = (
+    (bool, "bool"),
+    ((int, np.integer), "int"),
+    (str, "std::string"),
+    ((int, float, np.number), "double"),
+)
+
+
 def deduced(values: list[Any]) -> str:
-    """The element type C++17 deduces from a braced list of values: ``{1, 2}`` is ``int``."""
-    if values and all(isinstance(value, bool) for value in values):
-        return "bool"
-    if all(isinstance(value, (int, np.integer)) for value in values):
+    """The element type C++17 deduces from a braced list of values: ``{1, 2}`` is ``int``, and
+    objects are pointed at, as what a library answers is when a program cannot say its type."""
+    if not values:
         return "int"
-    if all(isinstance(value, str) for value in values):
-        return "std::string"
-    return "double"
+    for kinds, name in DEDUCED:
+        if all(isinstance(value, kinds) for value in values):
+            return name
+    return f"{type(values[0]).__name__}*"
 
 
 def _is_type(given: Any) -> bool:

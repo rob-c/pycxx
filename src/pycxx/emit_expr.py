@@ -135,6 +135,8 @@ CONTAINERS = (
     "forward_list",
     "initializer_list",
 )
+#: Those built of a list alone, as ``std::vector{a, b}``, by the type of what is in it.
+DEDUCING = ("vector", "deque", "list", "set", "multiset")
 
 #: C's comparison operators, which are Python's.
 COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">="})
@@ -1436,8 +1438,10 @@ class ExprEmitter(NameEmitter):
         return self.lambda_(node)
 
     def _container_of(self, ctype: CType, items: str) -> str:
-        """A container from a braced list; a plain list when C++ deduced its type from one."""
-        if not ctype.args and ctype.name.split("::")[-1] not in active().typed_containers:
+        """A container from a braced list, which the container asks the type of its elements
+        if nothing said it; a plain list for one of two types, or of a size."""
+        last = ctype.name.split("::")[-1]
+        if not ctype.args and last not in active().typed_containers and last not in DEDUCING:
             return f"[{items}]"
         return f"{self.class_expr(ctype)}([{items}])"
 

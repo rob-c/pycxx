@@ -20,6 +20,7 @@ from typing import Any as Any
 from .ctype import SMART as SMART
 from .ctype import CType as CType
 from .dialect import active as active
+from .emit_ctad import copies, deduced_type
 from .emit_expr import _is_null as _is_null
 from .emit_expr import is_container as is_container
 from .emit_expr import zero as zero
@@ -249,7 +250,7 @@ class VariableEmitter(StmtEmitter):
         """The type a declaration gives its name: as written, or, for ``auto``, as initialised."""
         ctype = decl.ctype
         if not ctype.is_auto:
-            return ctype
+            return deduced_type(decl, self.typeof)
         init = _initialiser(decl)
         found = self.typeof(init) if init is not None else None
         if found is None:
@@ -316,7 +317,7 @@ class VariableEmitter(StmtEmitter):
             return self._held(ctype, args)
         if self._binds_an_object(ctype, args):
             return self.store(ctype, args[0])
-        if decl.style == "{}" and is_container(ctype):
+        if self._listed(ctype, args, decl):
             return self._container_of(ctype, self.braced_items(ctype, args))
         built = f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, args)})"
         element = self._counted_class(ctype, args)
@@ -325,6 +326,11 @@ class VariableEmitter(StmtEmitter):
         # ``std::vector<T> v(n)`` is ``n`` objects of ``T``, which the container builds of
         # the classes it knows; of any other the runtime builds each, when it finds none
         return f"default_filled({built}, lambda: {self.class_expr(element)}())"
+
+    def _listed(self, ctype: CType, args: list[Expr], decl: VarDecl) -> bool:
+        """Are the braces a list of a container's elements, not a container to copy?"""
+        listed = decl.style == "{}" and is_container(ctype)
+        return listed and not copies(ctype, args, self.typeof)
 
     def _counted_class(self, ctype: CType, args: list[Expr]) -> CType | None:
         """The class a container given only a count holds by value, when it holds one:
