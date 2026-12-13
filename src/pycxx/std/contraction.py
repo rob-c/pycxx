@@ -85,8 +85,25 @@ def _c_fma() -> Callable[[float, float, float], float]:
     return found
 
 
+def _quiet(fused: Callable[[float, float, float], float]) -> Callable[[float, float, float], float]:
+    """Python's own ``fma``, answering as C's does where it raises instead: not a number for an
+    infinity times nothing, and an infinity, of the product's sign, for what is too large."""
+
+    def quiet(a: float, b: float, c: float) -> float:
+        try:
+            return fused(a, b, c)
+        except ValueError:
+            return math.nan
+        except OverflowError:
+            return math.copysign(math.inf, a) * math.copysign(1.0, b)
+
+    return quiet
+
+
+#: Python's own ``fma``, which it has from 3.13.
+_own: Callable[[float, float, float], float] | None = getattr(math, "fma", None)
 #: The scalar fused multiply-add, from wherever this Python finds one.
-_scalar: Callable[[float, float, float], float] = getattr(math, "fma", None) or _c_fma()
+_scalar: Callable[[float, float, float], float] = _quiet(_own) if _own else _c_fma()
 
 #: Dekker's splitter, ``2**27 + 1``: a double times it splits into two halves of 26 bits.
 _SPLIT = 134217729.0
