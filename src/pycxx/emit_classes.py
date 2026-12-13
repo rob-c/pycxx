@@ -203,11 +203,15 @@ class ClassEmitter(FunctionEmitter):
         self.out.line(f"_cxx_methods_ = {_methods_layout(info, spellings)!r}", info.decl.where)
         self.out.line("_cxx_destroyed = False", info.decl.where)
         self.out.line("_cxx_released = False", info.decl.where)
+        self.out.line("__python_owns__ = Overloaded.ownership", where)
+        self.out.line("__dispatch__ = Overloaded.dispatch", where)
         elsewhere = self._elsewhere(info)
         if elsewhere:
             self.out.line(f"_cxx_elsewhere_ = {elsewhere!r}", info.decl.where)
         shared = _shared_members(self._lineage(info))
-        if shared:
+        if _has_copy_constructor(info):
+            self.out.line("def __deepcopy__(self, memo): return type(self)(self)", where)
+        elif shared:
             self.out.line(f"__deepcopy__ = copy_sharing{shared!r}", info.decl.where)
         # An enumerator's value and a static's initialiser are written in the class's own
         # Python body, which runs before the class's name is bound: a member read there is the
@@ -496,6 +500,17 @@ def _scoped_enums(decl: ClassDecl) -> list[EnumDecl]:
 
 #: The smart pointers a copy of which points at the same object, as a pointer's copy does.
 SHARING = frozenset({"std::shared_ptr", "shared_ptr", "std::weak_ptr", "weak_ptr"})
+
+
+def _has_copy_constructor(info: ClassInfo) -> bool:
+    """An explicit copy constructor owns the side effects of copying into a container."""
+    for func in info.methods.get(info.name, []):
+        if func.body is None or len(func.params) != 1:
+            continue
+        param = func.params[0].ctype
+        if param.reference and not param.pointer and param.name.split("::")[-1] == info.name:
+            return True
+    return False
 
 
 def _shared_members(lineage: list[ClassInfo]) -> tuple[str, ...]:

@@ -98,7 +98,8 @@ def _ordered(py: str, funcs: list[Function]) -> list[tuple[Function, str]]:
     set's own for the only one."""
     if len(funcs) == 1:
         return [(funcs[0], py)]
-    ordered = sorted(funcs, key=_specificity)
+    # A mutable receiver prefers its non-const overload when the parameters tie.
+    ordered = sorted(funcs, key=lambda f: (_specificity(f), f.const))
     return [(func, f"{py}__{index}") for index, func in enumerate(ordered, start=1)]
 
 
@@ -236,6 +237,8 @@ class FunctionEmitter(VariableEmitter):
             head = self.out.mark()
             self.given_defaults()
             self._wrap_parameters(func.params)
+            if not template:
+                self._vector_parameters(func.params)
             self._deduce_values(func)
             if prologue is not None:
                 prologue()
@@ -284,6 +287,21 @@ class FunctionEmitter(VariableEmitter):
                 line = f"if isinstance({symbol.py}, str): {symbol.py} = {made}({symbol.py})"
                 self.out.line(line, param.where)
 
+    def _vector_parameters(self, params: list[Param]) -> None:
+        """Only value and const reference parameters can bind a temporary vector."""
+        for param in params:
+            t = param.ctype
+            if t.name != "std::vector" or t.pointer or t.dims or (t.reference and not t.const):
+                continue
+            symbol = self.lookup(param.name or "")
+            if symbol is not None:
+                name = symbol.py
+                line = f"if isinstance({name}, (list, tuple, range)): "
+                self.out.line(
+                    line + f"{name} = Overloaded.vector({self.class_expr(t)}, {name})",
+                    param.where,
+                )
+
     def _container_parameters(self, params: list[Param]) -> None:
         """A lambda's parameter of a standard container handed the list a braced list becomes
         is that container, which is the ``initializer_list`` constructor C++ picks for it.
@@ -321,12 +339,20 @@ class FunctionEmitter(VariableEmitter):
         if len(funcs) == 1:
             emit(funcs[0], py)
             return
+        from .emit_classes import _declared_type
+
         candidates = []
+        signatures = []
         for func, each in _ordered(py, funcs):
+            spellings = self.program.templates.spellings
+            params = [_declared_type(p.ctype, spellings) for p in func.params]
+            signatures.append((",".join(params), bool(func.const)))
             emit(func, each)
             self.out.blank()
             candidates.append(self._candidate(func, each, method))
         self.out.line(f"{py} = Overloaded({name!r}, {', '.join(candidates)})", funcs[0].where)
+
+        self.out.line(f"{py}.signatures = {tuple(signatures)!r}", funcs[0].where)
 
     @staticmethod
     def _candidate(func: Function, py: str, method: bool) -> str:

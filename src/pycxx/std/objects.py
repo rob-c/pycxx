@@ -180,11 +180,21 @@ def _object_array(
 ) -> ObjectArray:
     if _is_enumeration(make):
         make = _enumerator  # a host's enumeration, whose constants are the values themselves
-    out = _filled(dims, make or (lambda: None))
-    for index, value in enumerate(list(init or ())[: dims[0]]):
-        # ``TString names[2] = {"a", "b"}``: each literal made into the element's class.
-        literal = isinstance(value, (str, int, float))
-        out[index] = make(value) if make is not None and literal else value
+    if init is None:
+        return _filled(dims, make or (lambda: None))
+    values = iter(init)
+    out = ObjectArray()
+    for _ in range(dims[0]):
+        value = next(values, UNGIVEN)
+        if len(dims) > 1:
+            row = None if value is UNGIVEN else value
+            out.append(_object_array(dims[1:], row, make))
+        elif value is UNGIVEN:
+            out.append(make() if make is not None else None)
+        elif make is not None and isinstance(value, (str, int, float)):
+            out.append(make(value))
+        else:
+            out.append(value)
     return out
 
 
@@ -212,6 +222,23 @@ class AN_OBJECT(metaclass=_ObjectKind):
 Candidate = tuple[Callable[..., Any], int, int, tuple[Any, ...], tuple[str | None, ...]]
 
 
+class _BoundOverload:
+    """Selecting a prototype on an instance must retain its implicit receiver."""
+
+    def __init__(self, methods: Overloaded, obj: Any) -> None:
+        self.methods, self.obj = methods, obj
+
+    def __call__(self, *args: Any) -> Any:
+        return self.methods(self.obj, *args)
+
+    def __overload__(self, signature: str, const: bool | None = None) -> _BoundOverload:
+        return _BoundOverload(self.methods.__overload__(signature, const), self.obj)
+
+
+def _normal_signature(text: str) -> str:
+    return "".join(text.replace("std::", "").split())
+
+
 class Overloaded:
     """A C++ overload set: calls go to the candidate the arguments fit, an exact type first.
 
@@ -234,17 +261,58 @@ class Overloaded:
     def __init__(self, name: str, *candidates: Candidate) -> None:
         self.name = name
         self.candidates = candidates
+        self.signatures: tuple[tuple[str, bool], ...] = ()
+
+    def __overload__(self, signature: str, const: bool | None = None) -> Overloaded:
+        """Keep an overload set when the selection only restricts receiver qualification."""
+        if not isinstance(signature, str):
+            raise TypeError("A C++ prototype must be a string.")
+        keys = [
+            i for i, (spelling, cv) in enumerate(self.signatures)
+            if (signature == ":any:" or _normal_signature(signature) == _normal_signature(spelling))
+            and (const is None or cv == const)
+        ]
+        if not keys:
+            raise LookupError(f"No {self.name} overload matches ({signature}).")
+        result = Overloaded(self.name, *(self.candidates[i] for i in keys))
+        result.signatures = tuple(self.signatures[i] for i in keys)
+        return result
 
     def __get__(self, obj: Any, owner: Any = None) -> Any:
         if obj is None:
             return self
-        return lambda *args: self(obj, *args)
+        return _BoundOverload(self, obj)
 
     def __call__(self, *args: Any) -> Any:
         chosen = self._chosen(args)
         if chosen is None:
             raise TypeError(f"no overload of {self.name} takes {len(args)} arguments")
         return chosen[0](*args)
+
+    #: Keep Python ownership and the translated destructor's release flag in sync.
+    ownership = property(
+        lambda obj: not obj._cxx_released,
+        lambda obj, flag: setattr(obj, "_cxx_released", not flag),
+    )
+
+    @staticmethod
+    def dispatch(obj: Any, name: str, signature: str) -> Any:
+        return getattr(obj, name).__overload__(signature)
+
+    @staticmethod
+    def vector(cls: type, values: Any) -> Any:
+        """Reject narrowing before NumPy can truncate or wrap the caller's numbers."""
+        if isinstance(values, cls):
+            return values
+        dtype = getattr(cls, "dtype", None)
+        if dtype is not None and dtype.kind in "iu":
+            bounds = np.iinfo(dtype)
+            for value in values:
+                if not isinstance(value, INTEGRAL):
+                    raise TypeError("An integer vector requires integral elements.")
+                if not bounds.min <= int(value) <= bounds.max:
+                    raise OverflowError("An element is outside the vector's integer range.")
+        return cls(values)
 
     def _chosen(self, args: tuple[Any, ...]) -> Candidate | None:
         """The candidate a call goes to, or ``None`` where none takes this many arguments."""

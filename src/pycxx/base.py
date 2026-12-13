@@ -141,6 +141,10 @@ class EmitterBase:
         ``CXX.std.vector`` - and, with a dialect whose host is a namespace of its own, that
         namespace dropped: ``LIB::Math::X`` as ``LIB.Math.X``."""
         dialect = active()
+        if len(parts) > 1:
+            scoped = dialect.constants.get("::".join(parts))
+            if scoped is not None:
+                return scoped
         rest = parts[1:] if parts[0] == dialect.host_namespace and len(parts) > 1 else parts
         text = dialect.host
         for part in map(python_operator, rest):
