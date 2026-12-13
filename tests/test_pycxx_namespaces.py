@@ -132,3 +132,18 @@ def test_the_class_stays_findable_by_its_own_name_in_the_run() -> None:
     )
     assert value == 5
     assert isinstance(DECLARED["A"], type) and isinstance(DECLARED["B"], type)
+
+
+def test_a_namespace_a_program_uses_comes_before_those_the_host_has_by_itself():
+    from types import SimpleNamespace
+
+    from pycxx.runtime.namespace import HostNamespace
+
+    library = SimpleNamespace(
+        Usual=SimpleNamespace(join=lambda: "usual", only=lambda: "only"),
+        Asked=SimpleNamespace(join=lambda: "asked"),
+    )
+    host = HostNamespace(lambda: library, used=("Usual",))
+    assert host.join() == "usual"  # and remembered
+    host.use("Asked")
+    assert host.join() == "asked" and host.only() == "only"
