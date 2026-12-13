@@ -528,6 +528,11 @@ class _Atomic:
     def store(self, value: Any) -> None:
         self._value = self.value_type(value)
 
+    def assigned(self, value: Any) -> Any:
+        """``a = v``: the value stored, which is what C++'s ``operator=`` gives back."""
+        self.store(value)
+        return self._value
+
     def exchange(self, value: Any) -> Any:
         """``exchange(v)``: the value it had, with ``v`` in its place."""
         old, self._value = self._value, self.value_type(value)

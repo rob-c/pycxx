@@ -304,3 +304,16 @@ def test_a_held_result_says_itself_whether_it_is_null() -> None:
     assert "r == None" in python and "r != None" in python
     assert "p is None" in python and "h is not None" in python  # pointers are as they were
     assert "r is None" in translate(source, "f.cxx", TEMPLATED)  # and so is any other class
+
+
+def test_a_string_class_given_what_a_library_answers_is_made_of_it() -> None:
+    """``s = h->Label()`` keeps ``s`` the class it was declared: what the library answers with
+    may be a plain string, or another of the class that C++ copies."""
+    source = "void f(LabHist *h) { LabText s = h->Label(); s = h->Title(); s = \"x\"; s.Cut(1); }"
+    texts = Dialect(**{
+        **{field: getattr(LAB, field) for field in LAB.__dataclass_fields__},
+        "name": "lab-texts", "string_classes": frozenset({"LabText"}),
+    })  # fmt: skip
+    python = translate(source, "f.cxx", texts)
+    assert "s = LAB.LabText(h.Title())" in python
+    assert "s = LAB.LabText('x')" in python
