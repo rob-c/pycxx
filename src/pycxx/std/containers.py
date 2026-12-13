@@ -1476,7 +1476,7 @@ class _Map(_Container):
 
     def items(self) -> list[tuple[Any, Any]]:
         """Every key and its value, in the key order a ``std::map`` keeps."""
-        return sorted(self._items.items(), key=lambda item: item[0])
+        return [(key, self._items[key]) for key in _by_less(self._items)]
 
     def keys(self) -> list[Any]:
         return [key for key, _ in self.items()]
@@ -1657,7 +1657,7 @@ class _Set(_Container):
         counts off: a set has no place to index, so its iterator is a step count. The order is
         the element order a ``std::set`` promises; an unordered spelling overrides it with the
         order its own hash table keeps, which asks no ``<`` of the elements."""
-        return sorted(self._items)
+        return _by_less(self._items)
 
     def begin(self) -> _SetIterator:
         """``begin()``: an iterator at the first element, which ``*it`` and ``it += 1`` use."""
@@ -1887,8 +1887,7 @@ def _hashed_elements(self: Any) -> list[Any]:
     elements order themselves - the iteration of an unordered spelling, which C++ promises
     nothing of and so asks no ``<`` of the elements: a set of vectors of histograms is a C++
     type, and only its *ordered* spelling is not."""
-    items = list(self._items)
-    return sorted(items) if _ordered_by_less(items) else items
+    return _by_less(self._items)
 
 
 def _hashed_tally(self: Any) -> list[Any]:
@@ -1897,6 +1896,14 @@ def _hashed_tally(self: Any) -> list[Any]:
     ``unordered_multiset``, which asks no ``<`` of the elements."""
     items = [value for value, count in self._counts.items() for _ in range(count)]
     return sorted(items) if _ordered_by_less(items) else items
+
+
+def _by_less(items: Iterable[Any]) -> list[Any]:
+    """The elements in order, where they order themselves. A container of pointers to objects
+    that do not is in the order of their addresses in C++, which is whatever the allocations
+    came to: here it is the order the elements were put in."""
+    held = list(items)
+    return sorted(held) if _ordered_by_less(held) else held
 
 
 def _ordered_by_less(items: list[Any]) -> bool:
