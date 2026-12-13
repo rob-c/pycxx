@@ -6,11 +6,13 @@ counts its turns, and what is expected is what Clang's program counts.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from pycxx import run_program, translate
+from pycxx.dialect import Dialect
 
 #: A loop that is to end as the bound comes down to meet the counter, one to a line.
 LOOPS = {
@@ -87,3 +89,23 @@ def test_a_bound_that_nothing_changes_is_still_a_range(loop: str) -> None:
     around = AROUND.replace("int main()", "void use(int k) { int n = k; n++; }\nint main()")
     made = translate(around.replace("LOOP", "int n = 5; " + loop))
     assert "for i in range(0, " in made
+
+
+#: A library whose ``Read`` writes into what ``Keep`` was given the address of, and whose
+#: ``Follower`` is a variable it writes into unasked.
+READING = replace(Dialect(), refilling=frozenset({"Read"}), refilled=frozenset({"Follower"}))
+
+
+@pytest.mark.parametrize(("loop", "asked"), [
+    ("int n; store.Keep(&n); for (int i = 0; i < n; ++i) store.Read(i);", "i < n.value"),
+    ("int a[2]; store.Keep(a); for (int i = 0; i < a[0]; ++i) store.Read(i);", "i < a[0]"),
+    ("S s; store.Keep(&s.n); for (int i = 0; i < s.n; ++i) store.Read(i);", "i < s.n"),
+    ("Follower f(store); for (int i = 0; i < *f; ++i) store.Read(i);", "i < "),
+    ("int n; store.Keep(&n); for (int i = 0; i < n; ++i) store.Fill(i);", ""),
+    ("int n = 5; for (int i = 0; i < n; ++i) store.Read(i);", ""),
+])  # fmt: skip
+def test_a_variable_a_library_was_given_the_address_of_is_asked_after_it_reads(
+    loop: str, asked: str
+) -> None:
+    made = translate(f"struct S {{ int n; }};\nvoid f(Store &store) {{ {loop} }}", "f.C", READING)
+    assert (f"while {asked}" in made) if asked else ("for i in range(0, " in made)

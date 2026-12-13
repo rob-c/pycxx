@@ -7,7 +7,9 @@ source goes, and answers with names - of variables and of members alike - so it 
 something changes which does not. That costs a little speed, and the other mistake an answer.
 
 What a *library's* method does to a variable handed to it is taken from the same tables that
-decide which variables live in cells.
+decide which variables live in cells. One that writes into variables it was given the addresses
+of in some call before - an event read into them, one after another - is known by its name
+(:attr:`~.dialect.Dialect.refilling`), and may change any variable whose address is taken.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .dialect import active
 from .loops import _read_only
 from .nodes import (
     Assign,
@@ -42,6 +45,10 @@ __all__ = ["Movement", "POINTED", "names_in"]
 POINTED = "*"
 
 
+#: What a body is said to change that calls a method refilling the variables it was given.
+REFILLED = "refilled()"
+
+
 class _Part(NamedTuple):
     """A body, looked over once: the names it changes, the bodies it runs, and whether it
     changes what a parameter of its own points at."""
@@ -57,21 +64,31 @@ class Movement:
     def __init__(self, program: Program) -> None:
         self.program = program
         self._parts: dict[int, _Part] = {}
-        #: The nodes looked over, kept so that no other is ever given the ``id`` of one.
-        self._kept: list[Node] = []
+        #: The nodes looked over, held so that no other is ever given the ``id`` of one.
+        self._seen: list[Node] = []
         #: What calling each variable runs, and what each reference is another name for.
         self._runnable: dict[str, list[Node]] = {}
         self._references: dict[str, set[str]] = {}
+        #: The variables a library may have kept the addresses of.
+        self._kept: set[str] = set()
         for node in walk(program.unit):
             if isinstance(node, VarDecl):
                 self._note(node)
+            elif isinstance(node, Unary) and node.op == "&":
+                self._kept |= _base(node.operand)
 
     def _note(self, decl: VarDecl) -> None:
+        """What a variable's declaration says of it: what it may run, and what it names."""
+        if decl.ctype.is_array or decl.ctype.name in active().refilled:
+            self._kept.add(decl.name)  # an array's own name is its address
         given = [*filter(None, (decl.init, *decl.args))]
+        if given:
+            self._note_given(decl, given)
+
+    def _note_given(self, decl: VarDecl, given: list[Expr]) -> None:
         made = [body for each in given for node in walk(each) for body in self._callable(node)]
-        if made:
-            self._runnable.setdefault(decl.name, []).extend(made)
-        if decl.ctype.reference and given:
+        self._runnable.setdefault(decl.name, []).extend(made)
+        if decl.ctype.reference:
             self._references.setdefault(decl.name, set()).update(_base(given[0]))
 
     def _callable(self, node: Node) -> list[Node]:
@@ -94,6 +111,8 @@ class Movement:
             part = self._part(node)
             found |= part.changes
             todo += part.runs
+        if REFILLED in found:
+            found |= self._kept
         return self._with_aliases(found)
 
     def _with_aliases(self, names: set[str]) -> set[str]:
@@ -108,7 +127,7 @@ class Movement:
     def _part(self, node: Node) -> _Part:
         found = self._parts.get(id(node))
         if found is None:
-            self._kept.append(node)
+            self._seen.append(node)
             found = self._parts[id(node)] = self._looked_over(node)
         return found
 
@@ -131,7 +150,7 @@ class Movement:
         it calls itself - is answered for by the rest of what it does."""
         if id(func) not in self._parts:
             self._parts[id(func)] = _Part(frozenset(), (), False)
-            self._kept.append(func)
+            self._seen.append(func)
             self._parts[id(func)] = self._looked_over(func)
         return self._parts[id(func)].through
 
@@ -181,7 +200,8 @@ def _receiver(node: Node) -> set[str]:
     func = node.func if isinstance(node, Call) else None
     if not isinstance(func, Member) or _read_only(func.name):
         return set()
-    return {asked(name) for name in _base(func.obj)}
+    refilled = {REFILLED} if func.name in active().refilling else set()
+    return refilled | {asked(name) for name in _base(func.obj)}
 
 
 def asked(name: str) -> str:
