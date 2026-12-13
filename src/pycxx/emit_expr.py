@@ -107,6 +107,7 @@ from .program import by_reference as by_reference
 from .program import walk as walk
 from .sizes import layout as layout
 from .symbols import Scope as Scope
+from .symbols import member_name as member_name
 from .typeids import polymorphic as polymorphic
 from .typeids import qualified_names as qualified_names
 from .typeids import spelled as spelled
@@ -1193,7 +1194,8 @@ class ExprEmitter(NameEmitter):
             obj, index = self.value(target.obj), self.value(target.index)
             return f"set_item({obj}, {index}, {value})", P.POSTFIX
         if isinstance(target, Member):
-            return f"set_attr({self.value(target.obj)}, {target.name!r}, {value})", P.POSTFIX
+            name = self._member_called(target)
+            return f"set_attr({self.value(target.obj)}, {name!r}, {value})", P.POSTFIX
         if self._held_through(target):
             assert isinstance(target, Unary)
             return f"store_through({self.value(target.operand)}, {value})", P.POSTFIX
@@ -1221,12 +1223,20 @@ class ExprEmitter(NameEmitter):
         obj = "self" if isinstance(node.obj, This) else self.at(node.obj, P.POSTFIX)
         if node.name.startswith("~"):
             return self._destructor(node, obj), P.POSTFIX
-        return self.attribute(obj, node.name) + self.targs(node.targs), P.POSTFIX
+        return self.attribute(obj, self._member_called(node)) + self.targs(node.targs), P.POSTFIX
+
+    def _member_called(self, node: Member) -> str:
+        """The Python name of a member: a class of the program's writes one that is a keyword
+        of Python's, ``in``, as :func:`member_name` does, where a library keeps its own."""
+        if not keyword.iskeyword(node.name):
+            return node.name
+        own = isinstance(node.obj, This) or self._program_class(node) is not None
+        return member_name(node.name) if own else node.name
 
     def _destructor(self, node: Member, obj: str) -> str:
         """``p->~A()`` of a class of the program's: its destructor's body run, or nothing
         where it has none. A library's class's destructor is the library's, and refused."""
-        info = self._destroyed_class(node)
+        info = self._program_class(node)
         if info is None or node.name[1:] != info.name.split("::")[-1]:
             raise self.refuse(f"calling the destructor {node.name} by hand", node)
         found = info.methods.get(node.name, [])
@@ -1235,8 +1245,8 @@ class ExprEmitter(NameEmitter):
         declared = any(func.special is None for func in found)  # and defined by another source
         return f"(lambda: delete({obj}))" if declared else "(lambda: None)"
 
-    def _destroyed_class(self, node: Member) -> Any:
-        """The program's class whose object ``node`` names a destructor of, if it is one."""
+    def _program_class(self, node: Member) -> Any:
+        """The program's class whose object ``node`` names a member of, if it is one."""
         found = None if isinstance(node.obj, This) else self.typeof(node.obj)
         return self.program.classes.get(found.name) if found is not None else None
 
