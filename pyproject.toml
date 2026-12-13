@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pycxx"
-version = "2.3.0"
+version = "2.4.0"
 description = "A C++ front end that emits Python and runs it: programs, macros, GoogleTest - no compiler, no interpreter"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -25,6 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+native = ["libclang>=16"]
 
 [project.urls]
 Homepage = "https://github.com/rob-c/pycxx"
@@ -34,7 +35,7 @@ Repository = "https://github.com/rob-c/pycxx"
 where = ["src"]
 
 [tool.setuptools.package-data]
-pycxx = ["py.typed"]
+pycxx = ["py.typed", "native/bridge.hpp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
