@@ -21,10 +21,18 @@ from __future__ import annotations
 from typing import Any as Any
 
 import numpy as np
-from numpy.lib.stride_tricks import DummyArray
 
 __all__ = ["CharBuffer", "put_char", "text_into", "pointer_diff", "pointer_moved", "pointer_order",
            "same_pointer"]  # fmt: skip
+
+
+class _Window:
+    """What NumPy is told of an array it is to look at: where it is, its shape and strides, and
+    whose memory that is, which stays while the look does and is found from it as any base is."""
+
+    def __init__(self, interface: dict[str, Any], base: Any) -> None:
+        self.__array_interface__ = interface
+        self.base = base
 
 
 class CharBuffer(np.ndarray):  # type: ignore[misc]
@@ -139,7 +147,7 @@ def pointer_moved(pointer: Any, by: Any) -> Any:
     ahead = (first + whole.nbytes - at) // stride if inside else 0
     made = {**pointer.__array_interface__, "shape": (ahead, *pointer.shape[1:]),
             "strides": pointer.strides, "data": (at, not pointer.flags.writeable)}  # fmt: skip
-    return np.asarray(DummyArray(made, base=whole)).view(type(pointer))
+    return np.asarray(_Window(made, whole)).view(type(pointer))
 
 
 def pointer_order(left: Any, right: Any) -> int:
