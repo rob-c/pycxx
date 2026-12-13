@@ -102,3 +102,39 @@ def test_the_directories_a_source_reads_its_headers_from_are_given_it(tmp_path: 
     (tmp_path / "a.h").write_text("class A { public: void f(); };\n")
     program = program_of('#include "a.h"\n', str(tmp_path / "a.cxx"), [tmp_path])
     assert described(program, "A") is not None
+
+
+def test_a_class_knows_its_header_and_size_including_tail_padding(tmp_path: Path) -> None:
+    from pycxx import run_source
+
+    header = tmp_path / "types.hxx"
+    header.write_text("\nstruct Reading { double measurement; char flag; };\n")
+    names = run_source('#include "types.hxx"', str(tmp_path / "use.cxx"), call=False)
+    cls = names["Reading"]
+    assert cls._cxx_decl_ == (str(header), 2, "struct")
+    assert cls._cxx_size_ == 16
+    assert cls._cxx_offsets_ == {"measurement": 0, "flag": 8}
+
+
+def test_only_the_concrete_template_has_a_size_when_the_argument_sets_it() -> None:
+    from pycxx import run_source
+
+    names = run_source("template<class T> struct Cell { T value; }; Cell<int> c;", call=False)
+    assert names["Cell"]._cxx_size_ is None
+    assert type(names["c"])._cxx_size_ == 4
+
+
+def test_a_dependent_default_base_is_the_alias_in_the_concrete_template() -> None:
+    from pycxx import run_source
+
+    code = """
+    template<class T> struct Traits { using Base = Traits<T>; int n = 17; };
+    template<class T, class B = typename Traits<T>::Base> struct Derived : B {};
+    struct Override { int n = 24; };
+    int use() {
+        Derived<int> a;
+        Derived<int, Override> b;
+        return a.n + b.n;
+    }
+    """
+    assert run_source(code, "use.cxx") == 41

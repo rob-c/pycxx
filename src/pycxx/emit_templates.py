@@ -32,9 +32,12 @@ from typing import Any as Any
 
 from .ctype import CType as CType
 from .emit_classes import ClassEmitter as ClassEmitter
+from .emit_funcs import _ordered as _ordered
 from .emit_funcs import kind_of as kind_of
 from .instantiate import _specificity as _specificity
 from .instantiate import deduce_call as deduce_call
+from .instantiate import most_specialised as most_specialised
+from .instantiate import ordering_pattern as ordering_pattern
 from .nodes import Call as Call
 from .nodes import Function as Function
 from .nodes import Member as Member
@@ -120,7 +123,7 @@ def _taking_exactly(funcs: list[Function], given: list[CType | None]) -> bool:
         and func.specialises is None
         and len(func.params) == len(given)
         and all(
-            one is not None and one.value().name == param.ctype.value().name
+            one is not None and one.name == param.ctype.name and one.pointer == param.ctype.pointer
             for param, one in zip(func.params, given, strict=False)
         )
         for func in funcs
@@ -132,6 +135,20 @@ def _more_specialised(func: Function) -> int:
     among template overloads which all deduce: ``vector<NestedCont>&`` fixes more of its
     argument than ``NestedCont&``, so a call with a vector names the first."""
     return _specificity([param.ctype for param in func.params])
+
+
+def _qualified_candidates(funcs: list[Function], given: list[CType | None]) -> list[Function]:
+    """For T* versus const T*, a mutable pointer needs no conversion for the first."""
+
+    def conversions(func: Function) -> set[int]:
+        return {
+            i
+            for i, (p, t) in enumerate(zip(func.params, given, strict=False))
+            if t is not None and t.pointer and not t.const and p.ctype.pointer and p.ctype.const
+        }
+
+    costs = {f: conversions(f) for f in funcs}
+    return [f for f in funcs if not any(cost < costs[f] for cost in costs.values())]
 
 
 class TemplateEmitter(ClassEmitter):
@@ -156,7 +173,7 @@ class TemplateEmitter(ClassEmitter):
         return self._template_taking(func, self.function_named(symbol), given)
 
     def _template_taking(
-        self, func: Name, funcs: list[Function], given: list[CType | None]
+        self, func: Name | Member, funcs: list[Function], given: list[CType | None]
     ) -> Function | None:
         """The one template among ``funcs`` a call of the arguments ``given`` names: a
         template with a body, and where the name has several the one whose parameters
@@ -172,7 +189,7 @@ class TemplateEmitter(ClassEmitter):
         own dispatcher prefers it by kind."""
         if len(funcs) == 1:
             return _sole_template(funcs[0])
-        if self._taken_by_ordinary(funcs, given):
+        if func.targs is None and self._taken_by_ordinary(funcs, given):
             return None
         fitting = _fitting(funcs, given, True)
         if not fitting:
@@ -189,7 +206,7 @@ class TemplateEmitter(ClassEmitter):
         return any(one is None for one in given) and bool(_fitting(funcs, given, False))
 
     def _the_deducing(
-        self, func: Name, fitting: list[Function], given: list[CType | None]
+        self, func: Name | Member, fitting: list[Function], given: list[CType | None]
     ) -> Function | None:
         """The one template of those that fit whose parameters deduce, the most specialized
         where more than one does."""
@@ -200,10 +217,16 @@ class TemplateEmitter(ClassEmitter):
             return deduced[0]
         if not deduced:
             return None
-        return max(deduced, key=_more_specialised)
+        if any(one is None for one in given):
+            return max(deduced, key=_more_specialised)
+        deduced = _qualified_candidates(deduced, given)
+        best = most_specialised([ordering_pattern(one, len(given)) for one in deduced])
+        if best is None:
+            raise self.refuse(f"an ambiguous call of the template {deduced[0].name}", func)
+        return deduced[best]
 
     def _deducing(
-        self, func: Name, funcs: list[Function], given: list[CType | None]
+        self, func: Name | Member, funcs: list[Function], given: list[CType | None]
     ) -> list[Function]:
         """The templates of ``funcs`` whose parameters deduce from a call of the arguments
         ``given``, as ``deduce_call`` reads it for the call's own ``<...>`` arguments."""
@@ -241,9 +264,16 @@ class TemplateEmitter(ClassEmitter):
     def function_instance(
         self, func: Name, node: Call, symbol: Symbol | None
     ) -> tuple[str, Function] | None:
-        """The Python name of the instance a call of a function template calls - asked for
-        now, to be written before the declaration that calls it - and the instance, or
-        ``None``."""
+        """Resolve a known arithmetic overload or request a concrete template instance.
+
+        The selected body and its parameters together tell the call which conversions
+        to apply. The runtime still chooses calls with unknown argument types.
+        """
+        if symbol is not None and symbol.kind == "function" and func.targs is None:
+            funcs = self.function_named(symbol)
+            chosen = self.arithmetic_overload(symbol, node, funcs)
+            if chosen is not None:
+                return dict(_ordered(symbol.py, funcs))[chosen], chosen
         template = self._template_of(func, symbol, node)
         bindings = self._bindings(func, node, template) if template is not None else None
         if template is None or bindings is None:
@@ -272,7 +302,10 @@ class TemplateEmitter(ClassEmitter):
         """The Python function a call of a member template calls - its instance for the call's
         arguments, written at module level and handed the object - or ``None``."""
         info = self.program.classes.get(owner.name) if owner is not None else None
-        template = self._member_template(info, func.name)
+        funcs = info.methods.get(func.name, []) if info is not None else []
+        if not any(_is_template(one) for one in funcs):
+            return None
+        template = self._template_taking(func, funcs, [self.typeof(arg) for arg in node.args])
         bindings = self._bindings(func, node, template) if template is not None else None
         if info is None or template is None or bindings is None:
             return None
@@ -283,13 +316,6 @@ class TemplateEmitter(ClassEmitter):
         if made is not None:
             self._made(key, made, info.name)
         return key
-
-    @staticmethod
-    def _member_template(info: Any, name: str) -> Function | None:
-        """The member template ``name`` of the class ``info``, if it is one, with a body."""
-        funcs = info.methods.get(name, []) if info is not None else []
-        found: Function | None = funcs[0] if len(funcs) == 1 else None
-        return found if found is not None and found.template is not None and found.body else None
 
     def instance_returns(self, func: Name, node: Call, symbol: Symbol | None) -> CType | None:
         """What a call of a function template returns: its return type, the arguments in."""

@@ -43,6 +43,7 @@ from .nodes import (
 from .nodes import (
     Expr as Expr,
 )
+from .nodes import Function as Function
 from .nodes import (
     Index as Index,
 )
@@ -221,6 +222,41 @@ def _takes(func: Any, count: int) -> bool:
     )
 
 
+def _conversion_rank(given: CType, wanted: CType) -> int:
+    """A promotion is better than a conversion even when both widen the number."""
+    if given.name == wanted.name:
+        return 0
+    if given.name == "float" and wanted.name == "double":
+        return 1
+    if given.integral and INTEGRAL[given.name] < 32 and wanted.name == "int":
+        return 1
+    return 2
+
+
+def _better(left: list[int], right: list[int]) -> bool:
+    """C++ requires a better conversion somewhere and a worse one nowhere."""
+    return left != right and all(a <= b for a, b in zip(left, right, strict=True))
+
+
+def _arithmetic_candidate(func: Function) -> bool:
+    """A free function whose conversions are completely known from arithmetic types."""
+    if func.variadic or func.template is not None or func.body is None:
+        return False
+    return all(p.ctype.scalar and not p.ctype.reference and not p.pack for p in func.params)
+
+
+def _best_arithmetic(taking: list[Function], types: list[CType]) -> Function | None:
+    """An exact match on one input cannot compensate for a conversion on another."""
+    scores = {
+        f: [_conversion_rank(t, p.ctype) for t, p in zip(types, f.params, strict=False)]
+        for f in taking
+    }
+    for f, score in scores.items():
+        if all(_better(score, other) for g, other in scores.items() if g is not f):
+            return f
+    return None
+
+
 class Inference(EmitterBase):
     """The emitter's type pass: :meth:`typeof` of any expression, or ``None``."""
 
@@ -244,6 +280,8 @@ class Inference(EmitterBase):
             return self._type_unbound(node)
         if symbol.ctype is None:
             return None
+        if symbol.ctype.pointer:
+            return replace(symbol.ctype, reference=False)
         return symbol.ctype.value() if not symbol.ctype.dims else symbol.ctype
 
     def _type_unbound(self, node: Name) -> CType | None:
@@ -400,7 +438,29 @@ class Inference(EmitterBase):
             return self.instance_returns(func, node, symbol)
         if symbol.kind == "function" and symbol.name in self.shared:
             return None
-        return _one_result(funcs, len(node.args))
+        chosen = self.arithmetic_overload(symbol, node, funcs)
+        return chosen.returns if chosen is not None else _one_result(funcs, len(node.args))
+
+    def arithmetic_overload(
+        self, symbol: Symbol, node: Call, funcs: list[Function]
+    ) -> Function | None:
+        """Resolve before Python erases distinctions like int/long and float/double.
+
+        Leave open session overload sets and unknown argument types to the runtime.
+        """
+        if symbol.kind != "function" or len(funcs) < 2 or symbol.name in self.shared:
+            return None
+        taking = [f for f in funcs if _takes(f, len(node.args))]
+        if not taking or not all(_arithmetic_candidate(f) for f in taking):
+            return None
+        args = [self.typeof(arg) for arg in node.args]
+        types = [kind for kind in args if kind is not None and kind.scalar and not kind.enum]
+        if len(types) != len(args):
+            return None
+        best = _best_arithmetic(taking, types)
+        if best is None:
+            raise self.refuse(f"an ambiguous call of the function {symbol.name}", node)
+        return best
 
     def _library_call(self, func: Name, node: Call) -> CType | None:
         parts = func.parts[1:] if func.parts[0] == "std" else func.parts

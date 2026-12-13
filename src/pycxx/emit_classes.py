@@ -33,6 +33,7 @@ from .operators import conversion as conversion
 from .program import ClassInfo as ClassInfo
 from .program import Program as Program
 from .sizes import member_offsets as member_offsets
+from .sizes import size_of as size_of
 from .symbols import Scope as Scope
 from .symbols import Symbol as Symbol
 from .symbols import member_name as member_name
@@ -163,6 +164,8 @@ class ClassEmitter(FunctionEmitter):
         """Base expressions in C3-consistent order: drop a base already inherited via another."""
         ancestors: list[set[str]] = []
         for base in decl.bases:
+            if base.ctype.name in (decl.template or ()):
+                raise Refusal(f"the dependent base {base.ctype.name} needs an instance", decl.where)
             other = self.program.classes.get(base.ctype.name)
             ancestors.append({k.name for k in self._lineage(other)[1:]} if other else set())
         kept: list[str] = []
@@ -186,15 +189,6 @@ class ClassEmitter(FunctionEmitter):
             for symbol in [*_data_symbols(klass), *_method_symbols(klass)]:
                 symbols[symbol.name] = symbol
 
-    def _lineage(self, info: ClassInfo) -> list[ClassInfo]:
-        """``info`` and the macro's classes it derives from, nearest first."""
-        found = [info]
-        for base in info.decl.bases:
-            other = self.program.classes.get(base.ctype.name)
-            if other is not None and other not in found:
-                found.extend(self._lineage(other))
-        return found
-
     def _class_body(self, info: ClassInfo) -> None:
         spellings = self.program.templates.spellings
         values = _enumerators(self._lineage(info))
@@ -203,6 +197,9 @@ class ClassEmitter(FunctionEmitter):
         self.out.line(
             f"_cxx_offsets_ = {member_offsets(info, self.program)!r}", info.decl.where
         )
+        where = info.decl.where
+        self.out.line(f"_cxx_decl_ = {(where.file, where.line, info.decl.kind)!r}", where)
+        self.out.line(f"_cxx_size_ = {size_of(CType(info.name), self.program)!r}", where)
         self.out.line(f"_cxx_methods_ = {_methods_layout(info, spellings)!r}", info.decl.where)
         self.out.line("_cxx_destroyed = False", info.decl.where)
         self.out.line("_cxx_released = False", info.decl.where)
