@@ -17,7 +17,10 @@ from typing import Any as Any
 
 from .buffers import CharBuffer as CharBuffer
 from .buffers import pointer_diff as pointer_diff
+from .buffers import pointer_moved as pointer_moved
+from .buffers import pointer_order as pointer_order
 from .buffers import put_char as put_char
+from .buffers import same_pointer as same_pointer
 from .buffers import text_into as text_into
 from .ranges import combined_at_once, copied_at_once
 
@@ -27,6 +30,9 @@ __all__ = [
     "text_into",
     "std_member",
     "pointer_diff",
+    "pointer_moved",
+    "pointer_order",
+    "same_pointer",
     "strlen",
     "strcmp",
     "strncmp",

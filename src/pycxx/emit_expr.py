@@ -197,6 +197,14 @@ def _addressing(ctype: CType | None) -> bool:
     return ctype is not None and (ctype.is_pointer or ctype.is_array)
 
 
+def _into_numbers(ctype: CType | None) -> bool:
+    """Is a value of this type a pointer into an array of numbers or characters, or such an
+    array: what the runtime keeps as a view, whose own ``==`` and ``<`` ask about its elements?"""
+    if ctype is None or not _addressing(ctype) or ctype.is_object_pointer:
+        return False
+    return ctype.element().scalar
+
+
 def _c_string(ctype: CType) -> bool:
     """Is ``ctype`` a pointer to characters - a C string, which is a Python ``str`` here?"""
     chars = ctype.name in ("char", "signed char", "unsigned char")
@@ -585,8 +593,19 @@ class ExprEmitter(NameEmitter):
         if node.op in ("==", "!=") and self._null_test(left, right):
             subject = right if _is_null(left) else left
             return self._null_compared(subject, node.op), P.COMPARE
+        if _into_numbers(self.typeof(left)) and _into_numbers(self.typeof(right)):
+            return self._pointers_compared(node)
         level = P.COMPARE + 1
         return f"{self.at(left, level)} {node.op} {self.at(right, level)}", P.COMPARE
+
+    def _pointers_compared(self, node: Binary) -> Out:
+        """``p != end`` and ``p < end`` of two pointers into arrays: of where they point."""
+        both = f"({self.value(node.left)}, {self.value(node.right)})"
+        if node.op == "==":
+            return f"same_pointer{both}", P.POSTFIX
+        if node.op == "!=":
+            return f"not same_pointer{both}", P.NOT
+        return f"pointer_order{both} {node.op} 0", P.COMPARE
 
     def _null_compared(self, subject: Expr, op: str) -> str:
         """``p == nullptr``: is ``p`` the ``None`` a null pointer is here - or, of an object
@@ -681,9 +700,11 @@ class ExprEmitter(NameEmitter):
         text = self._text_offset(node, left)
         if text is not None:
             return text, P.POSTFIX
-        if node.op == "-" or left.is_string or not left.element().scalar:
+        back = node.op == "-"
+        if (back and left.is_array) or left.is_string or not left.element().scalar:
             raise self.refuse(f"pointer arithmetic on a {_spelled(left)}", node)
-        return f"{self.at(node.left, P.POSTFIX)}[{self.value(node.right)}:]", P.POSTFIX
+        count = f"-{self.at(node.right, P.UNARY)}" if back else self.value(node.right)
+        return f"pointer_moved({self.value(node.left)}, {count})", P.POSTFIX
 
     def _text_offset(self, node: Binary, left: CType) -> str | None:
         """A ``char *`` moved by a number: the bytes, when it holds an object's address; the
@@ -1110,17 +1131,17 @@ class ExprEmitter(NameEmitter):
 
     def _pointer_step(self, node: Unary) -> Out | None:
         """``p++`` in an expression, of a pointer into an array: the view one element on - not
-        Python's ``+``, which adds to every element - and ``p--``, refused, as no view goes
-        back; ``None`` for anything else."""
+        Python's ``+``, which adds to every element - and ``p--`` the one before it, refused of
+        text, as a string has nothing behind it; ``None`` for anything else."""
         found = self.typeof(node.operand)
         if found is None or not found.is_pointer or found.is_object_pointer:
             return None
-        if node.op == "--":
+        if node.op == "--" and _c_string(found):
             raise self.refuse(f"moving a {_spelled(found)} back with --", node)
         name = self.local_name(node.operand)
         if name is None:
             raise self.refuse(f"{_spelled(found)}++ of a pointer that is not a variable", node)
-        step = f"({name} := {name}[1:])"
+        step = f"({name} := pointer_moved({name}, {'-1' if node.op == '--' else '1'}))"
         return (f"({name}, {step})[0]", P.POSTFIX) if node.postfix else (step, P.ATOM)
 
     # -- assignment inside an expression -------------------------------------

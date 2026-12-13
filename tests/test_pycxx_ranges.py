@@ -77,7 +77,7 @@ def test_a_place_in_characters_is_text_and_in_a_vector_of_vectors_is_the_vectors
         "void f(std::vector<char> c, std::vector<std::vector<int>> v, std::vector<int> i) {\n"
         "  auto x = c.data(); auto y = v.data(); auto z = i.data() + 2; }"
     )
-    assert "z = i.data()[2:]" in python and "x = c.data()" in python
+    assert "z = pointer_moved(i.data(), 2)" in python and "x = c.data()" in python
 
 
 def test_numbers_of_another_kind_are_copied_one_by_one(capsys):

@@ -21,8 +21,10 @@ from __future__ import annotations
 from typing import Any as Any
 
 import numpy as np
+from numpy.lib.stride_tricks import DummyArray
 
-__all__ = ["CharBuffer", "put_char", "text_into", "pointer_diff"]
+__all__ = ["CharBuffer", "put_char", "text_into", "pointer_diff", "pointer_moved", "pointer_order",
+           "same_pointer"]  # fmt: skip
 
 
 class CharBuffer(np.ndarray):  # type: ignore[misc]
@@ -101,5 +103,65 @@ def pointer_diff(later: Any, earlier: Any) -> int:
     if np.shares_memory(later, earlier) is False and later.size and earlier.size:
         raise ValueError("the distance between two pointers into different arrays, which C "
                          "leaves undefined")  # fmt: skip
-    start: int = later.__array_interface__["data"][0] - earlier.__array_interface__["data"][0]
-    return int(start // later.itemsize)
+    return (_address(later) - _address(earlier)) // later.itemsize
+
+
+def _address(view: np.ndarray[Any, Any]) -> int:
+    """Where in memory a view begins, which is what a pointer into an array is."""
+    return int(view.__array_interface__["data"][0])
+
+
+def _memory(view: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """The whole array a view is into, however many views there are between them."""
+    whole, under = view, view.base
+    while under is not None:
+        if isinstance(under, np.ndarray):
+            whole = under
+        under = getattr(under, "base", None)
+    return whole
+
+
+def pointer_moved(pointer: Any, by: Any) -> Any:
+    """``p + n``, ``p++`` and ``p - n``: the view of the same array that begins ``by`` elements on.
+
+    A slice is that view while the pointer stays among the elements ahead of it. One past the
+    last is a pointer too, which every loop over an array compares with, and one before the first
+    is what a loop running down ends on; NumPy gives an empty slice the address it was cut from,
+    so these are made with their own, and can be moved back among the elements.
+    """
+    count = int(by)
+    if not isinstance(pointer, np.ndarray) or 0 <= count < len(pointer):
+        return pointer[count:]
+    whole, stride = _memory(pointer), pointer.strides[0]
+    at = _address(pointer) + count * stride
+    first = _address(whole)
+    inside = first <= at < first + whole.nbytes
+    ahead = (first + whole.nbytes - at) // stride if inside else 0
+    made = {**pointer.__array_interface__, "shape": (ahead, *pointer.shape[1:]),
+            "strides": pointer.strides, "data": (at, not pointer.flags.writeable)}  # fmt: skip
+    return np.asarray(DummyArray(made, base=whole)).view(type(pointer))
+
+
+def pointer_order(left: Any, right: Any) -> int:
+    """Less than nought, nought or more, as ``left`` points before, at or beyond ``right``.
+
+    Of two pointers into one text, which are strings here, the one with less text left is the
+    further on; whatever else a pointer may be is compared as it compares itself.
+    """
+    if isinstance(left, np.ndarray) and isinstance(right, np.ndarray):
+        return _address(left) - _address(right)
+    if isinstance(left, str) and isinstance(right, str) and (
+        left.endswith(right) or right.endswith(left)
+    ):  # fmt: skip
+        return len(right) - len(left)
+    return int(left > right) - int(left < right)
+
+
+def same_pointer(left: Any, right: Any) -> bool:
+    """``p == q``: one place in memory, where both are arrays - not whether they hold the same,
+    which is what comparing two arrays asks here - and otherwise as the two compare."""
+    if isinstance(left, np.ndarray) and isinstance(right, np.ndarray):
+        return _address(left) == _address(right)
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return False
+    return bool(left is right or left == right)
