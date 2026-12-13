@@ -73,6 +73,8 @@ from .nodes import (
 )
 from .operators import _dunder_of as _dunder_of
 from .operators import conversion as conversion
+from .passing import needs_converting as needs_converting
+from .passing import parameter_kinds as parameter_kinds
 from .program import _same_type as _same_type
 from .program import by_reference as by_reference
 from .symbols import Symbol as Symbol
@@ -159,9 +161,13 @@ class CallEmitter(ExprEmitter):
     # -- arguments -------------------------------------------------------------
 
     def arguments(self, node: Call) -> str:
-        """A call's arguments, with those passed by reference passed as something writable
-        and a braced list built as the parameter of the program's own it is given to."""
-        built = self._braced_arguments(node.args, self._parameter_types(node))
+        """A call's arguments, with those passed by reference passed as something writable, a
+        braced list built as the parameter of the program's own it is given to, and a number
+        as the number that parameter holds."""
+        built = {
+            **self._converted_arguments(node.args, self._callees(node.func)),
+            **self._braced_arguments(node.args, self._parameter_types(node)),
+        }
         return self.argument_list(node.args, self.program.reference_positions(node), built)
 
     def constructor_arguments(self, ctype: CType, args: list[Expr]) -> str:
@@ -172,7 +178,52 @@ class CallEmitter(ExprEmitter):
             return text
         positions = self.program.constructor_positions(ctype.name, len(args))
         types = self.program.braced_types(self.own_class(ctype) or "", len(args))
-        return self.argument_list(args, positions, self._braced_arguments(args, types))
+        built = {
+            **self._converted_arguments(args, self._built_by(ctype)),
+            **self._braced_arguments(args, types),
+        }
+        return self.argument_list(args, positions, built)
+
+    def _built_by(self, ctype: CType) -> list[Function]:
+        """The constructors of the program's class ``ctype`` is, or is an instance of."""
+        info = self.program.classes.get(self.own_class(ctype) or "")
+        return [] if info is None else info.methods.get(info.name, [])
+
+    def _callees(self, func: Expr) -> list[Function]:
+        """The program's own functions a call of ``func`` may reach: an overload set, a class's
+        constructors, or the methods of that name the object's class - or a base of it - has."""
+        if isinstance(func, Member):
+            owner = self.typeof(func.obj)
+            held = owner.args[0] if owner is not None and owner.is_smart and owner.args else owner
+            return self._methods_named(held, func.name) if isinstance(held, CType) else []
+        symbol = self.symbol(func) if isinstance(func, Name) else None
+        if symbol is None:
+            return []
+        if symbol.kind == "class":
+            return self._built_by(CType(symbol.name))
+        if symbol.kind in ("method", "member", "static"):
+            return self._methods_named(CType(symbol.owner or ""), symbol.name)
+        if symbol.kind != "function" or symbol.name in self.shared:
+            return []  # no function of the program's, or one overloaded out of its sight
+        return self.program.overloads(symbol.name)
+
+    def _methods_named(self, ctype: CType, name: str) -> list[Function]:
+        """The methods ``name`` of the nearest class with any: ``ctype``'s own, or a base's."""
+        info = self.program.classes.get(self.own_class(ctype) or "")
+        if info is None or name in info.methods:
+            return [] if info is None else info.methods[name]
+        found = (self._methods_named(base.ctype, name) for base in info.decl.bases)
+        return next(filter(None, found), [])
+
+    def _converted_arguments(self, args: list[Expr], funcs: list[Function]) -> dict[int, str]:
+        """The numbers among ``args`` that are others once passed, by index: what is given for a
+        ``Float_t`` to single precision, 2.7 for an ``int`` as 2."""
+        kinds = parameter_kinds(funcs, [self.typeof(arg) for arg in args]) if funcs else []
+        return {
+            index: self._arithmetic_store(kind, arg)
+            for index, (kind, arg) in enumerate(zip(kinds, args, strict=False))
+            if kind is not None and needs_converting(kind, self.typeof(arg), arg)
+        }
 
     def _text_of_characters(self, ctype: CType, args: list[Expr]) -> str | None:
         """``TString s('a')`` and ``s('a', 3)`` of one of the dialect's string classes: the text
@@ -200,7 +251,7 @@ class CallEmitter(ExprEmitter):
         klass = self.own_class(owner) or ""
         return self.program.method_types(klass, func.name, len(node.args))
 
-    def _braced_arguments(self, args: list[Expr], types: list[CType]) -> dict[int, str] | None:
+    def _braced_arguments(self, args: list[Expr], types: list[CType]) -> dict[int, str]:
         """The braced lists among ``args`` that C++ builds an object of: each as the class of
         the program's, or the container, its parameter is - by index, for the others to be
         passed as they are."""
@@ -209,7 +260,7 @@ class CallEmitter(ExprEmitter):
             wanted = self.builds_own(kind) or (is_container(kind) and not kind.pointer)
             if isinstance(arg, InitList) and arg.ctype is None and wanted:
                 found[index] = self.braced(kind, arg)
-        return found or None
+        return found
 
     def own_class(self, ctype: CType) -> str | None:
         """The class of the program's that ``ctype`` names, by the name it is kept under."""
