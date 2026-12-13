@@ -43,8 +43,13 @@ class Duration:
         self.real = real
 
     def count(self) -> Any:
+        """The ticks: of an integer count those that are whole, a hair under one being the one
+        that the seconds in between, which are a ``double``, came short of."""
         ticks = self.seconds / self.period
-        return ticks if self.real else int(ticks)
+        whole = round(ticks)
+        if self.real or abs(ticks - whole) > 1e-9 + 1e-12 * abs(ticks):
+            return ticks if self.real else int(ticks)
+        return whole
 
     def total_seconds(self) -> float:
         return self.seconds
@@ -55,11 +60,26 @@ class Duration:
     def __sub__(self, other: Any) -> Duration:
         return Duration((self.seconds - _seconds(other)) / self.period, self.period, self.real)
 
+    def __mul__(self, times: Any) -> Duration:
+        return Duration(self.seconds * float(times) / self.period, self.period, self.real)
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other: Any) -> Any:
+        """A duration over a number is a duration; over another, how many times it goes in."""
+        if isinstance(other, Duration):
+            ratio = self.seconds / other.seconds
+            return ratio if self.real or other.real else int(ratio)
+        return Duration(self.seconds / float(other) / self.period, self.period, self.real)
+
     def __eq__(self, other: object) -> bool:
         return self.seconds == _seconds(other)
 
     def __lt__(self, other: Any) -> bool:
         return self.seconds < _seconds(other)
+
+    def __le__(self, other: Any) -> bool:
+        return self.seconds <= _seconds(other)
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -74,13 +94,30 @@ def _seconds(value: Any) -> float:
 
 
 class TimePoint:
-    """A clock's ``now()``: subtracting another gives the nanoseconds between them."""
+    """A clock's ``now()``: subtracting another gives the nanoseconds between them, and a
+    duration added or taken away the time that much later or earlier."""
 
     def __init__(self, seconds: float) -> None:
         self.seconds = seconds
 
-    def __sub__(self, other: TimePoint) -> Duration:
+    def __add__(self, later: Duration) -> TimePoint:
+        return TimePoint(self.seconds + later.seconds)
+
+    def __sub__(self, other: TimePoint | Duration) -> Any:
+        if isinstance(other, Duration):
+            return TimePoint(self.seconds - other.seconds)
         return Duration((self.seconds - other.seconds) / 1e-9, 1e-9, real=False)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, TimePoint) and self.seconds == other.seconds
+
+    def __lt__(self, other: TimePoint) -> bool:
+        return self.seconds < other.seconds
+
+    def __le__(self, other: TimePoint) -> bool:
+        return self.seconds <= other.seconds
+
+    __hash__ = None  # type: ignore[assignment]
 
     def time_since_epoch(self) -> Duration:
         return Duration(self.seconds / 1e-9, 1e-9, real=False)

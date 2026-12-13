@@ -400,8 +400,22 @@ class CallEmitter(ExprEmitter):
         written = self.text_written(func, node)
         if written is not None:
             return written, P.POSTFIX
+        if func.parts in (["string"], ["std", "string"]) and len(node.args) > 1:
+            return self._string_of(node.args), P.MUL
         text = self._text_of_characters(CType(func.last), node.args)
         return f"{self.library(func)[0]}({text or self.arguments(node)})", P.POSTFIX
+
+    def _string_of(self, args: list[Expr]) -> str:
+        """``std::string(n, c)``, ``n`` of ``c``; ``std::string(p, n)``, ``n`` characters from
+        ``p``; ``std::string(istreambuf_iterator<char>(f), {})``, the rest of the stream ``f``."""
+        stream = _streambuf(args[0])
+        if stream is not None:
+            return f"stream_rest({self.value(stream)})"
+        found = self.typeof(args[0])
+        if found is not None and (found.is_string or found.pointer or found.dims):
+            return f"chars_of({', '.join(self.value(arg) for arg in args)})"
+        count, char = (self.value(arg) for arg in args[:2])
+        return f"chr({char}) * {count}"
 
     def _alias_call(self, func: Name, node: Call) -> str | None:
         """``cv_milli_t(end - start)``: a name ``typedef`` or ``using`` gave a type *is* that type.
@@ -1161,8 +1175,6 @@ class CallEmitter(ExprEmitter):
         form of the same construction already answered (``emit_vars._string_of``)."""
         if ctype.pointer or not ctype.is_string or not isinstance(node, Call) or not node.args:
             return None
-        from .emit_vars import _streambuf  # the two emitters are one module apart
-
         stream = _streambuf(node.args[0])
         return None if stream is None else f"stream_rest({self.value(stream)})"
 
@@ -1361,6 +1373,13 @@ def _runtime_method(name: str) -> Callable[[str, list[str]], str]:
     return lambda obj, args: f"{name}({', '.join([obj, *args])})"
 
 
+def _streambuf(node: Expr) -> Expr | None:
+    """The stream ``std::istreambuf_iterator<char>(f)`` iterates over, if ``node`` is one."""
+    if not (isinstance(node, Call) and isinstance(node.func, Name) and len(node.args) == 1):
+        return None
+    return node.args[0] if node.func.last.split("<")[0] == "istreambuf_iterator" else None
+
+
 #: ``std::string``'s members, as the Python over a ``str`` that does what each does.
 STRING_METHODS: dict[str, Callable[[str, list[str]], str]] = {
     "c_str": lambda obj, args: obj,
@@ -1375,7 +1394,7 @@ STRING_METHODS: dict[str, Callable[[str, list[str]], str]] = {
         name: _runtime_method(name)
         for name in ("find_first_of", "find_last_of", "find_first_not_of", "find_last_not_of")
     },
-    "compare": lambda obj, args: f"strcmp({obj}, {args[0]})",
+    "compare": lambda obj, args: f"str_compare({', '.join([obj, *args])})",
     "at": lambda obj, args: f"char_at({obj}, {args[0]})",
     "front": lambda obj, args: f"char_at({obj}, 0)",
     "back": lambda obj, args: f"char_at({obj}, len({obj}) - 1)",

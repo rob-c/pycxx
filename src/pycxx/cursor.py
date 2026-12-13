@@ -67,7 +67,8 @@ KNOWN_TEMPLATES = frozenset(
     is_pointer_v is_reference is_reference_v is_array is_array_v is_const is_const_v is_void
     is_void_v is_enum is_enum_v is_class is_class_v is_fundamental is_fundamental_v is_scalar
     is_scalar_v is_base_of is_base_of_v any_cast get_if holds_alternative make_optional
-    static_pointer_cast dynamic_pointer_cast const_pointer_cast declval bit_cast""".split()
+    static_pointer_cast dynamic_pointer_cast const_pointer_cast declval bit_cast
+    duration_cast time_point_cast""".split()
 )
 
 #: The standard names of types, as opposed to the functions std also declares.
