@@ -164,6 +164,9 @@ class Dialect:
     associated: Mapping[str, str] = field(default_factory=dict)
     #: What a member of one of the library's classes looks like, used in a derived class.
     member_pattern: re.Pattern[str] = NEVER
+    #: The library's functions that its classes have a member of the same name as: called with
+    #: no qualifier in a method of a derived class, the object's own, as C++ looks there first.
+    member_functions: frozenset[str] = frozenset()
     #: The types a library class's member aliases stand for - ``TCpu<double>::Matrix_t`` - by
     #: the class's name and the arguments of the template instance it is, or ``None`` where
     #: the class is no template of the library's: ``(name, args) -> {member: CType}``.

@@ -430,8 +430,10 @@ class NameEmitter(Inference):
         function = self.scope.function
         if not self.scope.klass or function is None or getattr(function, "static", False):
             return None
-        if func.targs or not self.derives_from_library():
-            return None
+        if func.targs or func.rooted or not self.derives_from_library():
+            return None  # ``::f`` is the namespace's, whatever the class has
+        if len(func.parts) == 1 and func.last in active().member_functions:
+            return f"getattr(self, {func.last!r}, {self.library(func)[0]})"
         if len(func.parts) == 1:
             return self._inherited_name(func.last)
         owner = func.parts[:-1]
