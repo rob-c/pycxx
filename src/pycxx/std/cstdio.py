@@ -22,6 +22,7 @@ from typing import IO as IO
 from typing import Any as Any
 
 from .buffers import text_into as text_into
+from .cerrno import failed
 from .cformat import EOF as EOF
 from .cformat import sscanf as sscanf
 
@@ -57,7 +58,8 @@ def fopen(name: Any, mode: Any = "r") -> FILE | None:
     """``fopen``: the file opened, or ``None`` - a null ``FILE *`` - if it cannot be."""
     try:
         stream = open(os.fspath(str(name)), _mode(str(mode)))
-    except OSError:
+    except OSError as error:
+        failed(error)
         return None
     return FILE(stream, str(name))
 

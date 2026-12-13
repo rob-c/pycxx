@@ -12,6 +12,8 @@ import os
 import time
 from typing import Any as Any
 
+from .cerrno import failed
+
 __all__ = ["symlink", "getpid", "usleep", "fork", "waitpid", "mkstemp", "mkstemp_name",
            "mark_child", "exit_process"]
 
@@ -21,7 +23,8 @@ def symlink(target: Any, link: Any) -> int:
     -1 when it could not be, as C answers."""
     try:
         os.symlink(str(target), str(link))
-    except OSError:
+    except OSError as error:
+        failed(error)
         return -1
     return 0
 

@@ -81,6 +81,7 @@ C_NAMES = {
     "round": "cround",
     "assert": "cassert",
     "time": "c_time",
+    "errno": "c_errno.value",
     "stdout": "'stdout'",
     "stderr": "'stderr'",
 }

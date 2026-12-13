@@ -17,6 +17,7 @@ import sys
 from typing import Any as Any
 from typing import TextIO as TextIO
 
+from .cerrno import failed
 from .printf import hexadecimal
 from .turns import STDERR, STDOUT, Turns
 
@@ -381,7 +382,8 @@ class ofstream(ostream):
         self._name = str(filename)
         try:
             self._file = open(self._name, "a" if append else "w", encoding="utf-8")
-        except OSError:
+        except OSError as error:
+            failed(error)
             # The open failed: the stream is bad and its writes are discarded, as C++'s
             # failbit does - it is the same silence ``ifstream`` keeps below.
             self._file = None

@@ -14,6 +14,8 @@ import re
 from pathlib import Path as Path
 from typing import Any as Any
 
+from .cerrno import failed
+
 __all__ = ["istream", "ifstream", "istringstream", "stream_after", "extracted", "find_if",
            "stream_rest"]  # fmt: skip
 
@@ -171,7 +173,8 @@ class ifstream(istream):
     def open(self, path: Any, *mode: Any) -> None:
         try:
             self._text = Path(str(path)).read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as error:
+            failed(error)
             self._failed = True
             return
         self._at, self._failed, self._open = 0, False, True
