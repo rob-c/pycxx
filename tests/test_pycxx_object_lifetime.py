@@ -184,3 +184,21 @@ def test_a_smart_pointer_that_holds_nothing_destroys_nothing(
         "held.C",
     )
     assert capsys.readouterr().out == "held\ngone\nnothing\n"
+
+
+def test_static_objects_are_destroyed_once_in_reverse_order_before_streams_close(monkeypatch):
+    seen = []
+
+    class Item:
+        _cxx_released = False
+
+        def _destruct(self):
+            seen.append(self)
+
+    first, last, released = Item(), Item(), Item()
+    released._cxx_released = True
+    monkeypatch.setattr(objects, "STATIC", [{"first": first, "last": last, "alias": first,
+                                           "released": released}])
+    monkeypatch.setattr("pycxx.runtime.namespace.DECLARED", {"Item": Item})
+    objects.exiting()
+    assert seen == [last, first]

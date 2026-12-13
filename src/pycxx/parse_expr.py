@@ -646,7 +646,8 @@ class ExprParser(TypeParser):
             parts.append(self.identifier())
             own = self._name_targs(parts) if self.at_("<") else None
             each.append(own)
-            targs = own or targs
+            if own is not None:  # An empty <> still excludes non-template overloads.
+                targs = own
             if not ((self.at_("::") and self.peek(1).kind == "id") or self._scoped_operator()):
                 break
             self.take()

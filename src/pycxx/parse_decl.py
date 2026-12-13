@@ -14,6 +14,7 @@ from typing import Any as Any
 from typing import ClassVar as ClassVar
 
 from .apart import apart as apart
+from .apart import as_written as as_written
 from .ctype import CType as CType
 from .cursor import NoParse as NoParse
 from .errors import Where as Where
@@ -510,12 +511,14 @@ class Parser(StmtParser):
         if destructor:
             ahead += 1
             last = self.peek(ahead)
-        if last.text != parts[-1] or not self.peek(ahead + 1).is_("("):
+        # The owner of Box<T>::Box may have been renamed to distinguish namespaces.
+        owner = parts[-1]
+        if as_written(last.text) != as_written(owner) or not self.peek(ahead + 1).is_("("):
             return None
         self.owner_args = self._args_at(self._scoped_at)
         self.at += ahead + 1
         kind = "destructor" if destructor else "constructor"
-        return parts, ("~" if destructor else "") + last.text, kind
+        return parts, ("~" if destructor else "") + owner, kind
 
     def _args_at(self, at: int | None) -> list[Any]:
         """The template arguments written from the ``<`` at token ``at``, if one is there."""
@@ -824,7 +827,9 @@ class Parser(StmtParser):
 
     def _enumerator(self) -> tuple[str, Expr | None]:
         item = self.identifier()
-        return item, self.ternary() if self.accept("=") else None
+        value = self.ternary() if self.accept("=") else None
+        self.declare(item)
+        return item, value
 
     def enum_declaration(
         self, fallback_name: str | None = None, typedef: bool = False
@@ -839,7 +844,13 @@ class Parser(StmtParser):
             self.alias_scopes[0][name] = CType("int", enum=name)
         if self.accept(";"):
             return EnumDecl(where, name, [], scoped, underlying=underlying)
-        decl = EnumDecl(where, name, self._enumerators(), scoped, underlying=underlying)
+        if scoped:
+            self.push()
+        try:
+            decl = EnumDecl(where, name, self._enumerators(), scoped, underlying=underlying)
+        finally:
+            if scoped:
+                self.pop()
         if typedef:
             self._enum_aliases(name or "int")
         elif not self.at_(";"):

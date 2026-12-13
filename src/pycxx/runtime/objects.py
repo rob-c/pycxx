@@ -193,10 +193,9 @@ def exiting() -> None:
     """At exit C++ destroys the objects of static storage and nothing else: an object made with
     ``new`` and never deleted - one a ROOT tree still points at - never has its destructor run.
 
-    Python collects every object still alive as it shuts down, and a translated class runs its
-    destructor when one of its objects is collected; so each class a program declared is told
-    its objects are released now, all but a global's, which keeps its own and is destroyed as
-    its namespace is cleared, as before.
+    Run destructors in reverse order while their modules and output streams are
+    still available. Waiting for Python to clear module dictionaries loses the
+    effects of destructors on cyclic objects. Aliases must only be destroyed once.
     """
     from .namespace import DECLARED
 
@@ -204,10 +203,11 @@ def exiting() -> None:
     for declared in list(DECLARED.values()):
         if isinstance(declared, type) and "_cxx_released" in declared.__dict__:
             type.__setattr__(declared, "_cxx_released", True)
-    for value in kept:
+    globals_ = {id(value): value for value in kept if hasattr(type(value), "_cxx_released")}
+    for value in reversed(globals_.values()):
         held = getattr(value, "__dict__", None)
-        if isinstance(held, dict) and hasattr(type(value), "_cxx_released"):
-            held.setdefault("_cxx_released", False)
+        if isinstance(held, dict) and not held.setdefault("_cxx_released", False):
+            delete(value)
 
 
 atexit.register(exiting)

@@ -185,6 +185,7 @@ def _same_type_key(ctype: CType) -> tuple[Any, ...]:
         ctype.name,
         ctype.pointer,
         ctype.reference,
+        ctype.const and bool(ctype.pointer or ctype.reference),
         tuple(
             _same_type_key(arg) if isinstance(arg, CType) else str(arg)
             for arg in ctype.args

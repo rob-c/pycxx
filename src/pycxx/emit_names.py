@@ -241,6 +241,10 @@ class NameEmitter(Inference):
         return symbol.py, P.ATOM if "." not in symbol.py else P.POSTFIX
 
     def name(self, node: Name) -> Out:
+        # An enumerator or static initialiser in the primary cannot look up a
+        # value parameter on the host. Its value belongs to a concrete instance.
+        if self.scope.kind == "class" and node.parts[0] in self.template_names:
+            raise self.refuse(f"the dependent name {node.parts[0]} needs an instance", node)
         if len(node.parts) == 1 and node.last in self.vector_names:
             return self.vector_names[node.last], P.ATOM  # the array a fill loop draws into
         symbol = self.symbol(node)

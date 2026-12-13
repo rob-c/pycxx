@@ -73,6 +73,7 @@ from .nodes import (
 )
 from .operators import _dunder_of as _dunder_of
 from .operators import conversion as conversion
+from .program import ClassInfo as ClassInfo
 from .program import _same_type as _same_type
 from .program import by_reference as by_reference
 from .symbols import Symbol as Symbol
@@ -440,7 +441,7 @@ class CallEmitter(ExprEmitter):
         arguments."""
         positions = tuple(
             index for index, param in enumerate(written.params) if by_reference(param.ctype))
-        replaced: dict[int, str] = {}
+        replaced = self._converted_arguments(node, written)
         given_back: list[str] = []
         for index in positions:
             arg = node.args[index] if index < len(node.args) else None
@@ -451,6 +452,17 @@ class CallEmitter(ExprEmitter):
             replaced[index] = f"{held} := Cell({self.value(arg)})"
             given_back.append(f"{variable} := {held}.value")
         return self.argument_list(node.args, positions, replaced), ", ".join(given_back)
+
+    def _converted_arguments(self, node: Call, written: Function) -> dict[int, str]:
+        """Explicit template arguments may fix a parameter type different from its input."""
+        converted = {}
+        for i, (arg, param) in enumerate(zip(node.args, written.params, strict=False)):
+            target = param.ctype
+            if target.scalar and not by_reference(target):
+                kind = self.typeof(arg)
+                if kind is not None and kind.scalar and kind.name != target.name:
+                    converted[i] = self.store(target, arg)
+        return converted
 
     def method_instance(self, owner: CType | None, func: Member, node: Call) -> str | None:
         """The instance of a member template a call of a method calls, if it is one."""
@@ -897,7 +909,11 @@ class CallEmitter(ExprEmitter):
         owner = self.typeof(func.obj)
         instance = self.method_instance(owner, func, node)
         if instance is not None:
-            return f"{instance}({self.value(func.obj)}, {self.arguments(node)})", P.POSTFIX
+            written = self.program.templates.functions[instance]
+            arguments, given_back = self.instance_arguments(node, written)
+            own = "" if written.static else f"{self.value(func.obj)}, "
+            call = f"{instance}({own}{arguments})"
+            return (f"written_after({call}, {given_back})" if given_back else call), P.POSTFIX
         special = (
             self._typed_method(owner, func, node)
             if owner is not None
@@ -937,7 +953,42 @@ class CallEmitter(ExprEmitter):
             return self._smart_method(func, node)
         if func.name == "what" and not node.args and not func.arrow:
             return f"what_of({self.value(func.obj)})", P.POSTFIX
-        return None
+        return self._nonvirtual(owner, func, node)
+
+    def _nonvirtual(self, owner: CType, func: Member, node: Call) -> Out | None:
+        """A pointer or reference calls the declared class's non-virtual member.
+
+        A method overriding a virtual remains virtual even if the override omits
+        the keyword. Python's ordinary bound method then does the right thing.
+        """
+        info = self.program.classes.get(owner.name)
+        if info is None or func.name not in info.methods:
+            return None
+        own = info.methods[func.name]
+        if any(f.static or f.body is None or f.template for f in own):
+            return None
+        if any(f.virtual for c in self._lineage(info) for f in c.methods.get(func.name, [])):
+            return None
+        # A reference's type is its referent in an expression. Leave ordinary
+        # calls alone when no derived class hides this particular member.
+        if not any(
+            func.name in other.methods and info in self._lineage(other)[1:]
+            for other in self.program.classes.values()
+        ):
+            return None
+        symbol = self._class_member(owner.name, func.name)
+        assert symbol is not None
+        args = ", ".join(filter(None, (self.value(func.obj), self.arguments(node))))
+        return f"{symbol.py}({args})", P.POSTFIX
+
+    def _lineage(self, info: ClassInfo) -> list[ClassInfo]:
+        """``info`` and the macro's classes it derives from, nearest first."""
+        found = [info]
+        for base in info.decl.bases:
+            other = self.program.classes.get(base.ctype.name)
+            if other is not None and other not in found:
+                found.extend(self._lineage(other))
+        return found
 
     def _string_method(self, func: Member, node: Call) -> Out:
         obj = self.value(func.obj)

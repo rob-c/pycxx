@@ -75,6 +75,10 @@ class ClassTemplate:
         return list(self.decl.template or [])
 
 
+def _display_pattern(match: re.Match[str]) -> str:
+    return match[0].replace("const ", "").replace("&", "")
+
+
 def mangled(spelling: str) -> str:
     """A C++ spelling made a Python identifier no C++ name has: ``Box<int*>`` is
     ``Box__int_p``, its double underscore a name C++ reserves to the implementation."""
@@ -202,6 +206,7 @@ class Templates:
         own parameters deduce against that template, with the arguments it wrote in -
         or ``None`` where no template of its name takes them."""
         assert func.specialises is not None
+        matches = []
         for template in self.program.functions.get(func.name, []):
             if (
                 template.specialises is not None
@@ -213,8 +218,14 @@ class Templates:
                 template, list(func.specialises), [p.ctype for p in func.params], self.arguments
             )
             if found is not None:
-                return template, [found[name] for name in template.template]
-        return None
+                matches.append((template, [found[name] for name in template.template]))
+        if not matches:
+            return None
+        patterns = [ordering_pattern(template, len(func.params)) for template, _ in matches]
+        best = most_specialised(patterns)
+        if best is None:
+            raise Refusal(f"An explicit specialisation of {func.name} is ambiguous.", func.where)
+        return matches[best]
 
     def _template_spelled(self, func: Function, owner: str | None) -> str:
         """The spelling of a function template's own identity: its name, and where another
@@ -230,16 +241,12 @@ class Templates:
     def _shares_name(self, func: Function, owner: str | None) -> bool:
         """Does the program declare another function template of this one's name, that an
         instance's key must tell it apart from?"""
-        return (
-            sum(
-                1
-                for one in self.program.order
-                if isinstance(one, Function)
-                and one.template
-                and one.name == func.name
-                and one is not func
-            )
-            > 0
+        if owner is not None:
+            methods = self.program.classes[owner].methods.get(func.name, [])
+            return any(one.template and one is not func for one in methods)
+        return any(
+            isinstance(one, Function) and one.template and one.name == func.name and one is not func
+            for one in self.program.order
         )
 
     def instance_member(self, func: Function) -> bool:
@@ -298,7 +305,10 @@ class Templates:
         found = self.keys.get(spelling)
         if found is not None:
             return found
-        key = mangled(spelling)
+        # Keep the established readable name for reference parameters. The
+        # full spelling still keys lookup and distinguishes cv/ref overloads.
+        display = re.sub(r"\[[^]]*\]", _display_pattern, spelling) if "[" in name else spelling
+        key = mangled(display)
         while key in self.spellings or key in self.program.classes:
             key += "_"
         self.keys[spelling], self.spellings[key], self.origins[key] = key, spelling, name
@@ -437,6 +447,14 @@ class Templates:
         head, _, last = ctype.name.rpartition("::")
         key = self.instance(head.split("::")[-1], ctype.scope_args, params)
         if key is not None:
+            # A nested alias is the type it names in this particular instance.  Keep
+            # qualifiers of the use as well as the alias's own, as for a parameter.
+            info = self.program.classes[key]
+            for member in info.decl.members:
+                if isinstance(member, Typedef) and member.name == last:
+                    resolved = substituted(ctype, {ctype.name: member.ctype})
+                    vars(ctype).update(vars(resolved))
+                    return
             nested = f"{key}__{last}"
             ctype.name = nested if nested in self.program.classes else f"{key}::{last}"
             ctype.scope_args = []
@@ -554,11 +572,17 @@ class Templates:
         matches = self._matches(template, args)
         if not matches:
             return template.decl, dict(zip(template.parameters, args, strict=False))
-        ranks = [_specificity(partial.specialises or []) for partial, _ in matches]
-        if ranks.count(max(ranks)) > 1:
+        if len(matches) == 1:
+            return matches[0]
+        patterns = [
+            (set(part.template or []), self._arguments(template, part.specialises or []) or [])
+            for part, _ in matches
+        ]
+        best = most_specialised(patterns)
+        if best is None:
             why = f"an instance of {template.name} more than one partial specialisation matches"
             raise Refusal(why, template.decl.where)
-        return matches[ranks.index(max(ranks))]
+        return matches[best]
 
     def _matches(
         self, template: ClassTemplate, args: list[Any]
@@ -700,9 +724,14 @@ def _match_type(
 ) -> bool:
     if not _match_dims(pattern, arg, params, found):
         return False
-    if pattern.name in params:
+    if pattern.name in params and not pattern.args:
         return _match_parameter(pattern, arg, found)
     name, args = known.get(arg.name, (arg.name, arg.args)) if pattern.args else (arg.name, [])
+    # C<T> deduces the template C separately from the arguments of its instance.
+    if pattern.name in params:
+        if not _settle(pattern.name, CType(name), found):
+            return False
+        pattern = dataclasses.replace(pattern, name=name)
     return _match_args(pattern, arg, name, args, params, found, known, vacuous)
 
 
@@ -826,6 +855,34 @@ def _specificity(patterns: list[Any]) -> int:
     return total
 
 
+def ordering_pattern(func: Function, count: int) -> tuple[set[str], list[Any]]:
+    """Only parameters which have arguments at the call take part in ordering."""
+    return set(func.template or []), [param.ctype for param in func.params[:count]]
+
+
+def most_specialised(candidates: list[tuple[set[str], list[Any]]]) -> int | None:
+    """Order patterns by deduction both ways, as C++ orders partial specialisations.
+
+    A candidate wins only if every other pattern can be deduced from its pattern
+    and the reverse fails. For example, (A*, B) accepts (T*, T) but (T*, T)
+    cannot take (A*, B). Counting pointers would miss the repeated parameter.
+    """
+
+    def accepts(general: int, specific: int) -> bool:
+        names, patterns = candidates[general]
+        args = candidates[specific][1]
+        if len(patterns) != len(args):
+            return False
+        bindings: Bindings = {}
+        return all(match(p, a, names, bindings, {}) for p, a in zip(patterns, args, strict=True))
+
+    for i in range(len(candidates)):
+        others = (j for j in range(len(candidates)) if j != i)
+        if all(accepts(j, i) and not accepts(i, j) for j in others):
+            return i
+    return None
+
+
 def _partial(node: Node) -> bool:
     """A partial specialisation is a template of its own, instantiated only through its primary."""
     return isinstance(node, ClassDecl) and bool(node.template) and node.specialises is not None
@@ -844,15 +901,29 @@ def deduce_call(
     ``f<double>`` whose parameter is ``const T&`` takes a double and refuses a set."""
     names = list(func.template or [])
     params = set(names)
+    if len(explicit) > len(names) and not any(p.pack for p in func.params):
+        return None
     vacuous = _vacuous_parameters(func, set(names[len(explicit) :]))
-    found: Bindings = dict(zip(names, explicit, strict=False))
+    fixed = dict(zip(names, explicit, strict=False))
+    found: Bindings = fixed.copy()
     for param, kind in zip(func.params, given, strict=False):
         pattern = _parameter_pattern(param.ctype)
         if kind is None or not _mentions(pattern, params):
             continue
-        if not match(pattern, _argument_type(kind, param.ctype), params, found, known, vacuous):
+        if _fixed_number(fixed.get(pattern.name), param.ctype, kind):
+            # Explicitly fixed arithmetic types use the usual conversions at the call.
+            continue
+        arg = _argument_type(kind, param.ctype)
+        if not match(pattern, arg, params, found, known, vacuous):
             return None
     return _defaulted(names, func.defaults, found)
+
+
+def _fixed_number(fixed: Any, param: CType, arg: CType) -> bool:
+    """A conversion may bind a const reference, but never a mutable one."""
+    if param.pointer or param.dims or (param.reference and not param.const):
+        return False
+    return isinstance(fixed, CType) and fixed.scalar and arg.scalar
 
 
 def _defaulted(names: list[str], defaults: list[Any], found: Bindings) -> Bindings | None:
@@ -880,6 +951,8 @@ def _argument_type(kind: CType, param: CType) -> CType:
         kind = dataclasses.replace(kind, dims=kind.dims[1:], pointer=kind.pointer + 1)
     if not kind.pointer:
         kind = dataclasses.replace(kind, const=False)
+    elif param.const and param.pointer == kind.pointer:
+        kind = dataclasses.replace(kind, const=True)
     return dataclasses.replace(kind, reference=False)
 
 
@@ -893,12 +966,12 @@ def _mentions(ctype: Any, params: set[str]) -> bool:
 
 
 def _pattern_text(ctype: CType) -> str:
-    """A parameter's type as the pattern it is: the head with its own arguments spelled
-    the same way, no ``const`` and no reference, which are no part of which template a
-    parameter belongs to."""
+    """The parameter pattern is part of the instance key. Both f(T*) and f(T)
+    can be instantiated for T=int and need separate bodies."""
     spelled = [_pattern_text(one) if isinstance(one, CType) else str(one) for one in ctype.args]
     joined = ", ".join(spelled)
-    return f"{ctype.name}<{joined}>" if joined else ctype.name
+    head = f"{ctype.name}<{joined}>" if joined else ctype.name
+    return "const " * ctype.const + head + "*" * ctype.pointer + "&" * ctype.reference
 
 
 def _vacuous_parameters(func: Function, params: set[str]) -> frozenset[str]:
