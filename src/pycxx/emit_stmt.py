@@ -684,7 +684,7 @@ class StmtEmitter(CallEmitter):
 
     def counted(self, node: For) -> bool:
         """``for (int i = a; i < b; ++i)`` as ``for i in range(a, b)``, when that is the same."""
-        found = _counter(node)
+        found = _counter(node) or self._outer_counter(node)
         if found is None:
             return False
         decl, op, bound, step = found
@@ -695,8 +695,37 @@ class StmtEmitter(CallEmitter):
         if stop is None:
             return False
         stride = "" if step == 1 else f", {step}"
-        self._counted_body(node, decl, f"range({start}, {stop}{stride})", step)
+        turns = f"range({start}, {stop}{stride})"
+        if isinstance(node.init, DeclStmt):
+            self._counted_body(node, decl, turns, step)
+        else:
+            self._counted_past(node, decl, turns, step)
         return True
+
+    def _outer_counter(self, node: For) -> tuple[VarDecl, str, Expr, int] | None:
+        """``for (i = 0; i < n; ++i)`` of an ``int i`` declared before it: a counted loop too,
+        as one that declares its counter is, where ``i`` is a plain variable of the function's
+        and nothing leaves the loop before its end."""
+        start = node.init.expr if isinstance(node.init, ExprStmt) else None
+        if not isinstance(start, Assign) or start.op != "=" or not isinstance(start.target, Name):
+            return None
+        symbol = self.symbol(start.target)
+        if symbol is None or symbol.kind not in ("local", "param") or symbol.alias is not None:
+            return None
+        if symbol.ctype is None or jumps(node.body, Break):
+            return None
+        decl = VarDecl(node.where, start.target.last, symbol.ctype, start.value, "=")
+        found = _counted_by(node, decl)
+        return None if found is None or decl.name in names_in(found[2]) else found
+
+    def _counted_past(self, node: For, decl: VarDecl, turns: str, step: int) -> None:
+        """The loop of a counter that outlives it, which is then one step past the last turn."""
+        taken = self.fresh("turns")
+        self.out.line(f"{taken} = {turns}", node.where)
+        self._counted_body(node, decl, taken, step)
+        symbol = self.lookup(decl.name)
+        stride = "" if step == 1 else f" * {step}"
+        self.out.line(f"{self.use(symbol)[0]} = {taken}.start + len({taken}){stride}", node.where)
 
     def _counted_body(self, node: For, decl: VarDecl, turns: str, step: int) -> None:
         """The loop over ``turns``, or where its body is empty the bounds alone: the counter is
@@ -722,7 +751,8 @@ class StmtEmitter(CallEmitter):
 
     def _turns(self, node: For, decl: VarDecl, turns: str) -> None:
         """A counted loop as it is written: a turn of Python's for each of C++'s."""
-        symbol = self.declare(decl.name, "local", decl.ctype)
+        own = isinstance(node.init, DeclStmt)
+        symbol = self.declare(decl.name, "local", decl.ctype) if own else self.lookup(decl.name)
         self.out.line(f"for {symbol.py} in {turns}:", node.where)
         self.loop_body(node.body, Loop("loop"))
 
@@ -1294,9 +1324,15 @@ def _items(step: Expr | None) -> list[Expr]:
 def _counter(node: For) -> tuple[VarDecl, str, Expr, int] | None:
     """The loop variable, comparison, bound and step of a counted ``for``, if it is one."""
     init = node.init
-    if not isinstance(init, DeclStmt) or len(init.decls) != 1 or node.cond is None:
+    if not isinstance(init, DeclStmt) or len(init.decls) != 1:
         return None
-    decl = init.decls[0]
+    return _counted_by(node, init.decls[0])
+
+
+def _counted_by(node: For, decl: VarDecl) -> tuple[VarDecl, str, Expr, int] | None:
+    """What :func:`_counter` says of a ``for`` whose counter ``decl`` declares."""
+    if node.cond is None:
+        return None
     bound = bound_of(node.cond, decl.name)
     step = is_literal_step(node.step, decl.name) if node.step is not None else None
     if bound is None or step is None or decl.style not in ("=", None):
