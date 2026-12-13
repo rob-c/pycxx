@@ -107,6 +107,7 @@ from .program import by_reference as by_reference
 from .program import walk as walk
 from .sizes import layout as layout
 from .symbols import Scope as Scope
+from .symbols import member_name as member_name
 from .typeids import polymorphic as polymorphic
 from .typeids import qualified_names as qualified_names
 from .typeids import spelled as spelled
@@ -920,7 +921,7 @@ class ExprEmitter(NameEmitter):
         if isinstance(target, Index):
             return f"ItemRef({self.value(target.obj)}, {self.value(target.index)})"
         if isinstance(target, Member):
-            return f"AttrRef({self.value(target.obj)}, {target.name!r})"
+            return f"AttrRef({self.value(target.obj)}, {self.stored_name(target)!r})"
         found = self._name_reference(target) if isinstance(target, Name) else None
         if found is not None:
             return found
@@ -1198,7 +1199,8 @@ class ExprEmitter(NameEmitter):
             obj, index = self.value(target.obj), self.value(target.index)
             return f"set_item({obj}, {index}, {value})", P.POSTFIX
         if isinstance(target, Member):
-            return f"set_attr({self.value(target.obj)}, {target.name!r}, {value})", P.POSTFIX
+            obj, name = self.value(target.obj), self.stored_name(target)
+            return f"set_attr({obj}, {name!r}, {value})", P.POSTFIX
         if self._held_through(target):
             assert isinstance(target, Unary)
             return f"store_through({self.value(target.operand)}, {value})", P.POSTFIX
@@ -1226,7 +1228,26 @@ class ExprEmitter(NameEmitter):
         obj = "self" if isinstance(node.obj, This) else self.at(node.obj, P.POSTFIX)
         if node.name.startswith("~"):
             return self._destructor(node, obj), P.POSTFIX
-        return self.attribute(obj, node.name) + self.targs(node.targs), P.POSTFIX
+        return self.attribute(obj, self.stored_name(node)) + self.targs(node.targs), P.POSTFIX
+
+    def stored_name(self, node: Member) -> str:
+        """The attribute the member ``node`` names is kept as: its own name, but the one its
+        class was written with for a member of the program's called ``in`` or ``from``. A
+        library's object has the names it has, which ``getattr`` reaches."""
+        if not keyword.iskeyword(node.name):
+            return node.name
+        owner = self.typeof(node.obj)
+        declared = owner is not None and self._has_member(owner.name, node.name)
+        return member_name(node.name) if declared else node.name
+
+    def _has_member(self, klass: str, name: str) -> bool:
+        """Does the program's class ``klass``, or one it derives from, declare a member ``name``?"""
+        info = self.program.classes.get(klass)
+        if info is None:
+            return False
+        if name in info.fields or name in info.statics or name in info.methods:
+            return True
+        return any(self._has_member(base.ctype.name, name) for base in info.decl.bases)
 
     def _destructor(self, node: Member, obj: str) -> str:
         """``p->~A()`` of a class of the program's: its destructor's body run, or nothing
@@ -1252,7 +1273,7 @@ class ExprEmitter(NameEmitter):
 
     def _index(self, node: Index) -> Out:
         found = self.typeof(node.obj)
-        if found is not None and _characters(found):
+        if _characters(found) if found is not None else self.text_answer(node.obj):
             return f"char_at({self.value(node.obj)}, {self.value(node.index)})", P.POSTFIX
         return f"{self.at(node.obj, P.POSTFIX)}[{self.value(node.index)}]", P.POSTFIX
 
@@ -1409,7 +1430,7 @@ class ExprEmitter(NameEmitter):
         if node.place is not None:
             return self._placed(node), P.POSTFIX
         if node.count is not None:
-            return self.new_array(ctype, node.count), P.POSTFIX
+            return self.new_array(ctype, node.count, node.args or []), P.POSTFIX
         args = self.constructor_arguments(ctype, node.args or [])
         if ctype.scalar or ctype.pointer:
             first = node.args[0] if node.args else None
@@ -1427,19 +1448,23 @@ class ExprEmitter(NameEmitter):
         built = f"{self.class_expr(node.ctype)}({args})"
         return f"construct_at({self.value(place.obj)}, {self.value(place.index)}, {built})"
 
-    def new_array(self, ctype: CType, count: Expr) -> str:
+    def new_array(self, ctype: CType, count: Expr, items: list[Expr]) -> str:
         """``new T[n]``: an array of ``n`` zeros, or of ``None`` for pointers and objects;
-        ``new T[n][m]``, ``n`` rows of ``m`` numbers."""
+        ``new T[n][m]``, ``n`` rows of ``m`` numbers; ``new T[n]{a, b}``, those values first."""
+        given = f", [{', '.join(self.value(item) for item in items)}]" if items else ""
         if ctype.dims:
             if not ctype.element().scalar or ctype.pointer:
                 raise self.refuse(f"new of an array of arrays of {ctype.name}", count)
             dims = ", ".join(self.value(dim) for dim in [count, *ctype.dims])
-            return f"array({ctype.name!r}, ({dims}))"
+            return f"array({ctype.name!r}, ({dims}){given})"
         if ctype.scalar:
-            return f"array({ctype.name!r}, {self.value(count)})"
+            return f"array({ctype.name!r}, {self.value(count)}{given})"
+        if ctype.pointer and given:
+            return f"array({self.spelled(ctype)!r}, {self.value(count)}{given})"
         if ctype.pointer:
             return f"[None] * {self.at(count, P.MUL)}"
-        return f"array({self.spelled(ctype)!r}, {self.value(count)}, make={self.class_expr(ctype)})"
+        size, make = self.value(count), self.class_expr(ctype)
+        return f"array({self.spelled(ctype)!r}, {size}{given}, make={make})"
 
     def _delete(self, node: Delete) -> Out:
         raise self.refuse("delete inside an expression", node)

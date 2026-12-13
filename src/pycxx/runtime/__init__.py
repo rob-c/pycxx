@@ -39,6 +39,8 @@ from .printf import *  # noqa: F403
 from .printf import __all__ as _printf
 from .references import *  # noqa: F403
 from .references import __all__ as _references
+from .sincos import *  # noqa: F403
+from .sincos import __all__ as _sincos
 from .streams import *  # noqa: F403
 from .streams import __all__ as _streams
 from .strings import *  # noqa: F403
@@ -60,6 +62,7 @@ LIBRARY = [
     *_contraction,
     *_objects,
     *_printf,
+    *_sincos,
     *_cstdio,
     *_streams,
     *_strings,

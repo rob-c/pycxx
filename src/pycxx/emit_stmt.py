@@ -156,6 +156,7 @@ from .nodes import (
 from .nodes import (
     While as While,
 )
+from .pairs import paired_sines as paired_sines
 from .pointwise import Moved, moved
 
 __all__ = ["StmtEmitter", "Loop", "STOPS"]
@@ -231,7 +232,16 @@ class StmtEmitter(CallEmitter):
     def body(self, node: Stmt) -> None:
         """A statement as the indented body of the line just written."""
         with self.out.indented(), self.scoped():
-            self.statement(node)
+            self._lone(node)
+
+    def _lone(self, node: Stmt) -> None:
+        """What a loop or a branch is of: a block, or one statement with no braces round it."""
+        self._pair([node])
+        self.statement(node)
+
+    def _pair(self, body: list[Stmt]) -> None:
+        """Note which sines of ``body`` are compiled together with a cosine (:mod:`.pairs`)."""
+        self.paired |= paired_sines(body)
 
     def _block_statement(self, node: Block) -> None:
         with self.scoped():
@@ -247,6 +257,7 @@ class StmtEmitter(CallEmitter):
         ``ofstream`` locals nests past the number of blocks Python's own compiler accepts in
         a function, and ROOT's own tests write runs that long.
         """
+        self._pair(body)
         index = 0
         total = len(body)
         while index < total:
@@ -613,7 +624,7 @@ class StmtEmitter(CallEmitter):
         self.loops.append(loop)
         try:
             with self.scoped():
-                self.statement(body)
+                self._lone(body)
         finally:
             self.loops.pop()
 
@@ -751,7 +762,7 @@ class StmtEmitter(CallEmitter):
 
     def _label(self, node: Label) -> None:
         """``again:`` - the loop it heads is written already, so only what it labels is."""
-        self.statement(node.body)
+        self._lone(node.body)
 
     def _goto(self, node: Goto) -> None:
         """``goto again;``, which the label it names made a ``continue`` of its loop."""

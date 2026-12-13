@@ -11,6 +11,8 @@ rewrites to Python when the type says a value is a string.
 from __future__ import annotations
 
 import re
+import string as characters_of
+from collections.abc import Callable as Callable
 from typing import Any as Any
 
 from .buffers import CharBuffer as CharBuffer
@@ -51,6 +53,18 @@ __all__ = [
     "resize",
     "tolower",
     "toupper",
+    "isalnum",
+    "isalpha",
+    "isblank",
+    "iscntrl",
+    "isdigit",
+    "isgraph",
+    "islower",
+    "isprint",
+    "ispunct",
+    "isspace",
+    "isupper",
+    "isxdigit",
     "transformed",
     "char_pointer",
 ]
@@ -278,6 +292,26 @@ def tolower(char: Any) -> int:
 
 def toupper(char: Any) -> int:
     return ord(chr(int(char)).upper()) if 0 <= int(char) < 128 else int(char)
+
+
+def _asking(characters: str) -> Callable[[Any], int]:
+    """One of ``<cctype>``'s questions: is a character, a number, one of these?"""
+    numbers = frozenset(map(ord, characters))
+    return lambda char: int(int(char) in numbers)
+
+
+_PUNCTUATION = characters_of.punctuation
+_LETTERS, _DIGITS = characters_of.ascii_letters, characters_of.digits
+
+#: ``<cctype>``: what kind of character one is, in the "C" locale every program starts in.
+isalnum, isalpha, isdigit = _asking(_LETTERS + _DIGITS), _asking(_LETTERS), _asking(_DIGITS)
+isupper = _asking(characters_of.ascii_uppercase)
+islower = _asking(characters_of.ascii_lowercase)
+isxdigit = _asking(characters_of.hexdigits)
+isgraph = _asking(_LETTERS + _DIGITS + _PUNCTUATION)
+isprint = _asking(_LETTERS + _DIGITS + _PUNCTUATION + " ")
+ispunct, isspace, isblank = _asking(_PUNCTUATION), _asking(" \t\n\v\f\r"), _asking(" \t")
+iscntrl = _asking("".join(map(chr, (*range(32), 127))))
 
 
 def _same(item: Any) -> Any:

@@ -1,0 +1,37 @@
+"""Arrays made by ``new`` with the values they begin with.
+
+What is expected here is what clang 17 prints of the same program compiled.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from pycxx import run_source
+
+PROGRAM = r"""
+#include <cstdio>
+struct P { int x; P(int a = 0) : x(a) {} };
+void arrays() {
+   int n = 4, seven = 7;
+   int *a = new int[n]{3, 4};
+   double *b = new double[2]{1.5, n + 0.25};
+   int *none = new int[2]{};
+   double (*rows)[2] = new double[2][2]{{1, 2}, {3}};
+   const char **names = new const char *[2]{"one", "two"};
+   int **to = new int *[2]{&seven, nullptr};
+   P *made = new P[3]{P(5), P(6)};
+   printf("%d %d %d %d\n", a[0], a[1], a[2], a[3]);
+   printf("%g %g %d\n", b[0], b[1], none[0] + none[1]);
+   printf("%g %g %g %g\n", rows[0][0], rows[0][1], rows[1][0], rows[1][1]);
+   printf("%s %s %d %d\n", names[0], names[1], *to[0], to[1] == nullptr);
+   printf("%d %d %d\n", made[0].x, made[1].x, made[2].x);
+}
+"""
+
+
+def test_an_array_made_with_values_begins_with_them(capsys: pytest.CaptureFixture[str]) -> None:
+    run_source(PROGRAM, "arrays.C")
+    assert capsys.readouterr().out == (
+        "3 4 0 0\n1.5 4.25 0\n1 2 3 0\none two 7 1\n5 6 0\n"
+    )
