@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from pycxx import run_program
+from pycxx.std.containers import std
 
 PROGRAM = r"""
 #include <cstdio>
@@ -39,3 +40,14 @@ def test_a_vector_is_assigned_a_count_of_one_value_a_range_or_a_list(
     run_program([source], use_cache=False)
     assert capfd.readouterr().out == "3 7 7\n2 7\n3 3\n3 3\n0\n2 ab\n2 ab\n" \
         "3 2 2 4 0\n4 2 9\n"
+
+
+def test_a_container_of_c_strings_gives_back_text_and_one_of_strings_gives_strings() -> None:
+    names = std.array["const char*", 3](["Jean", "Odile"])
+    assert [type(name) for name in names] == [str, str, type(None)]  # the third was never set
+    pointers = std.vector["char*"]()
+    pointers.push_back(std.string("Fons"))
+    assert (type(pointers[0]), pointers[0]) == (str, "Fons")
+    assert type(pointers).__name__ == "vector<const char*>"
+    assert std.vector[type(pointers).element] is type(pointers)
+    assert type(std.vector["std::string"](["Rene"])[0]) is std.string

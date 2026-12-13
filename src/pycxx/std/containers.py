@@ -151,6 +151,8 @@ PYTHON_TYPES: dict[type, str] = {float: "float64", int: "int32", bool: "bool"}
 
 #: The names a string is spelled with - a C string's too, which cppyy hands back as a ``str``.
 STRINGS: tuple[str, ...] = ("string", "std::string", "const char*", "const char *", "char*")
+#: The C string's among them.
+CHAR_POINTERS = STRINGS[2:]
 
 #: Additional names are supplied by callers, never discovered through ROOT imports.
 TYPE_ALIASES: dict[str, str] = {}
@@ -338,7 +340,7 @@ def element_type(given: Any) -> Any:
     if text in NUMBERS:
         return np.dtype(NUMBERS[text])
     if text in STRINGS:
-        return string
+        return _CharPointer if text in CHAR_POINTERS else string
     return _templated(text)
 
 
@@ -348,7 +350,7 @@ def _class_type(given: type) -> Any:
         return np.dtype(PYTHON_TYPES[given])
     if issubclass(given, np.generic):
         return np.dtype(given)
-    if issubclass(given, (string, _Container)):
+    if issubclass(given, (string, _CharPointer, _Container)):
         return given
     if issubclass(given, str):
         return string
@@ -483,6 +485,17 @@ class string:
     def compare(self, other: Any) -> int:
         text = str(other)
         return (self._text > text) - (self._text < text)
+
+
+class _CharPointer(str):
+    """``const char*`` as an element type: text that is no object of its own, so what a
+    container of them gives back is a plain ``str``, as PyROOT's does, or ``None`` for null."""
+
+    __slots__ = ()
+    __cpp_name__ = "const char*"
+
+    def __new__(cls, text: Any = None) -> Any:  # type: ignore[misc]
+        return None if text is None else str(text)
 
 
 class _Container:
