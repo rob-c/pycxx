@@ -187,6 +187,11 @@ class atomic:
         with self._lock:
             self._value = value
 
+    def assigned(self, value: Any) -> Any:
+        """``a = v``: the value stored, which is what C++'s ``operator=`` gives back."""
+        self.store(value)
+        return value
+
     def fetch_add(self, delta: Any) -> Any:
         with self._lock:
             old = self._value
