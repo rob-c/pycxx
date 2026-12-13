@@ -446,6 +446,7 @@ COMPLEX_NAMES = frozenset({"exp", "log", "log10", "sqrt", "pow", "sin", "cos", "
 
 #: What each C++ name a complex is asked for keeps its parts in, and how C++ spells it.
 COMPLEX_PARTS: dict[str, tuple[Any, str]] = {
+    "int": (np.int32, "int"),
     "float": (np.float32, "float"),
     "double": (np.float64, "double"),
     "long double": (np.float64, "long double"),
@@ -481,15 +482,14 @@ _ATOMIC_CLASSES: dict[str, type] = {}
 def complex_type(kind: Any) -> type:
     """``std::complex<float>`` and its kin: the class of that name keeping that width.
 
-    C++ makes one of a floating type and of nothing else, so a complex of a
-    class is refused by name rather than kept at a width it never had.
+    The integer specialisation is an extension used by existing C++ libraries.
     """
     spelled = _cxx_name(kind)
     known = COMPLEX_PARTS.get(spelled)
     if known is None:
         raise TypeError(
-            f"std::complex<{spelled}> is not a complex this kit has: C++ makes one of float, "
-            f"double or long double, and {spelled} is none of them")
+            f"std::complex<{spelled}> is not a complex this kit has. "
+            "Use int, float, double or long double.")
     part, name = known
     if name not in _COMPLEX_CLASSES:
         members = {"part": part, "__cpp_name__": f"complex<{name}>"}

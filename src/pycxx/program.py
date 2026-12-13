@@ -146,7 +146,7 @@ class ClassInfo:
         self._overload(func)
         found = self.methods.setdefault(func.name, [])
         for index, other in enumerate(found):
-            if _same_signature(other, func):
+            if other.const == func.const and _same_signature(other, func):
                 if func.body is not None:
                     found[index] = _merged(other, func)
                 return

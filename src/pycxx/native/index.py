@@ -55,6 +55,8 @@ def _index(compiler: str) -> Any:
 def _entry(cursor: Any, name: str, kind: str) -> Declaration:
     method = kind == "CXX_METHOD"
     size = cursor.type.get_size() if kind in ("STRUCT_DECL", "CLASS_DECL", "UNION_DECL") else -1
+    alignment = cursor.type.get_align() if size >= 0 else -1
+    signature = method or kind in ("FUNCTION_DECL", "CONSTRUCTOR", "FUNCTION_TEMPLATE")
     offset = cursor.get_field_offsetof() if kind == "FIELD_DECL" else -1
     spelling = cursor.type.spelling or cursor.displayname
     if kind == "CXX_BASE_SPECIFIER":
@@ -69,6 +71,13 @@ def _entry(cursor: Any, name: str, kind: str) -> Declaration:
         offset if offset >= 0 else None,
         method and cursor.is_virtual_method(),
         method and cursor.is_static_method(),
+        cursor.result_type.get_canonical().spelling if signature else "",
+        tuple(a.type.get_canonical().spelling for a in cursor.get_arguments()) if signature else (),
+        method and cursor.is_const_method(),
+        method and cursor.is_pure_virtual_method(),
+        alignment if alignment >= 0 else None,
+        (method or size >= 0)
+        and any(child.kind.name == "CXX_FINAL_ATTR" for child in cursor.get_children()),
     )
 
 
