@@ -2348,6 +2348,7 @@ class _Namespace:
     unique_ptr = _stdlib.smart_pointer("unique_ptr")
     shared_ptr = _stdlib.smart_pointer("shared_ptr")
     remove = staticmethod(_stdlib.remove)
+    rename = staticmethod(_stdlib.rename)
     #: ``std::binary_function``/``unary_function``: the typedefs an older functor derives from.
     binary_function = _stdlib.binary_function
     unary_function = _stdlib.unary_function
