@@ -17,6 +17,7 @@ import sys
 from typing import Any as Any
 from typing import TextIO as TextIO
 
+from .printf import hexadecimal
 from .turns import STDERR, STDOUT, Turns
 
 __all__ = [
@@ -243,6 +244,8 @@ class ostream:
             return f"%{sign}.{self.digits}f" % value
         if self.floatfield == "scientific":
             return f"%{sign}.{self.digits}e" % value
+        if self.floatfield == "hex":  # to the last bit, whatever the precision
+            return hexadecimal(value, f"%{sign}")
         return f"%{sign}.{max(self.digits, 1)}g" % value
 
     # -- the member functions macros call ----------------------------------

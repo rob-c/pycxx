@@ -192,6 +192,16 @@ def test_cached_translations_are_kept_apart_by_dialect(tmp_path) -> None:
     assert Path(cache.directory()).parent == tmp_path
 
 
+def test_a_translation_is_made_again_when_the_runtime_has_a_name_it_had_not() -> None:
+    """A name the runtime lacks is looked for in the library, and found there no more once the
+    runtime has one: a translation kept from before would go on asking the library."""
+    from pycxx import cache
+
+    more = replace(LAB, runtime_names=LAB.runtime_names | {"Note"})
+    assert cache.key("", "a.C", LAB) == cache.key("", "a.C", replace(LAB))
+    assert cache.key("", "a.C", LAB) != cache.key("", "a.C", more)
+
+
 def test_a_macro_the_dialect_refuses_is_defined_and_refused_where_it_is_used() -> None:
     source = '#include "lab/units.h"\n#ifdef FURLONGS\nint f() { return FURLONGS(2); }\n#endif\n'
     with pytest.raises(Refusal, match="FURLONGS, a unit no lab measures in"):

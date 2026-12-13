@@ -11,9 +11,11 @@ thousands flag ``'`` is ignored as the C locale does.
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 from collections.abc import Callable as Callable
+from fractions import Fraction
 from typing import Any as Any
 
 from .cells import address_of as address_of
@@ -127,6 +129,43 @@ def _spec(found: re.Match[str], arguments: _Arguments) -> str:
     return "%" + flags + (width or "") + ("" if prec is None else "." + (prec or "0"))
 
 
+#: A Python ``%`` specification's parts.
+PARTS = re.compile(r"%([-+ #0]*)(\d*)(?:\.(\d+))?")
+#: The hexadecimal digits a double's fraction has.
+HEX_DIGITS = 13
+
+
+def _mantissa(value: float, digits: int | None) -> tuple[str, int]:
+    """The fraction's hexadecimal digits - as many as asked for, rounded to the nearest, or as
+    few as say it exactly - and the power of two, of a number written ``1.fraction``."""
+    half, power = math.frexp(abs(value))
+    whole = int(math.ldexp(half, 53))  # 1.fraction, as a whole number of its last bit
+    kept = HEX_DIGITS if digits is None else min(digits, HEX_DIGITS)
+    whole = round(Fraction(whole, 16 ** (HEX_DIGITS - kept)))
+    if whole >= 2 * 16**kept:  # 1.fff rounded up to 2
+        whole, power = whole // 2, power + 1
+    text = f"{whole:x}"[1:] if value else "0" * kept
+    text = text.rstrip("0") if digits is None else text.ljust(digits, "0")
+    return text, power - 1 if value else 0
+
+
+def hexadecimal(value: float, spec: str = "%") -> str:
+    """``%a``: the number to the last bit, ``0x1.8p+0``, in what ``spec`` asks for."""
+    found = PARTS.match(spec)
+    assert found is not None
+    flags, width, digits = found[1], int(found[2] or 0), found[3]
+    if not math.isfinite(value):
+        return str(("%" + flags.replace("0", "") + found[2] + "f") % value)
+    sign = "-" if math.copysign(1.0, value) < 0 else "+" if "+" in flags else " " * (" " in flags)
+    fraction, power = _mantissa(value, None if digits is None else int(digits))
+    point = "." if fraction or "#" in flags else ""
+    body = f"{int(value != 0)}{point}{fraction}p{power:+d}"
+    if "0" in flags and "-" not in flags:
+        body = body.rjust(width - len(sign) - 2, "0")
+    text = f"{sign}0x{body}"
+    return text.ljust(width) if "-" in flags else text.rjust(width)
+
+
 def _conversion(found: re.Match[str], arguments: _Arguments) -> str:
     conv = found["conv"]
     if conv == "%":
@@ -138,7 +177,7 @@ def _conversion(found: re.Match[str], arguments: _Arguments) -> str:
     if conv == "p":
         return "0x" + (spec + "x") % value if value else "(nil)"
     if conv in "aA":
-        text = float.hex(value)
+        text = hexadecimal(value, spec)
         return text.upper() if conv == "A" else text
     return str((spec + {"i": "d", "u": "d"}.get(conv, conv)) % value)
 

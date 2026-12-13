@@ -81,6 +81,9 @@ __all__ = [
     "M_SQRT1_2",
     "M_LOG2E",
     "M_LOG10E",
+    "NAN",
+    "INFINITY",
+    "HUGE_VAL",
 ]
 
 M_PI = math.pi
@@ -99,6 +102,8 @@ M_LOG10E = 1 / math.log(10)
 
 NAN = float("nan")
 INF = float("inf")
+#: ``<math.h>``'s names for it.
+INFINITY = HUGE_VAL = INF
 
 
 #: A caller can preserve its own vector result type without an upward import.
