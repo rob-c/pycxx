@@ -77,6 +77,8 @@ class EmitterBase:
         #: The program's functions that programs run before have more overloads of, which a call
         #: may go to and this translation does not see: what such a call returns is not known.
         self.shared: frozenset[str] = frozenset()
+        #: The calls of a sine compiled together with the same angle's cosine (:mod:`.pairs`).
+        self.paired: set[Node] = set()
         #: The call a loop written all at once makes for every turn, and the name of how many.
         self.vector_draw: Any = None
         self.vector_count: str | None = None

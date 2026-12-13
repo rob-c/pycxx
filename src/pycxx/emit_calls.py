@@ -282,6 +282,17 @@ class CallEmitter(ExprEmitter):
             return member, P.POSTFIX
         if self._smart_alias(func):
             return self._pointer_held(node)
+        return self._outside_call(func, node)
+
+    def _of_float(self, node: Call) -> bool:
+        """Is ``node``'s first argument a ``float``, whose sine is ``sinf``'s?"""
+        found = self.typeof(node.args[0])
+        return found is not None and found.name == "float"
+
+    def _outside_call(self, func: Name, node: Call) -> Out:
+        """A call of what the program did not declare: the language's library's, or the host's."""
+        if node in self.paired and not self._of_float(node):
+            return f"paired_sin({self.value(node.args[0])})", P.POSTFIX
         special = self._special(func)
         if special is not None:
             found = special(self, func, node)
