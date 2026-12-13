@@ -34,6 +34,7 @@ from pycxx import runtime as plain
 from pycxx.base import P
 from pycxx.ctype import CType, canonical
 from pycxx.cursor import looks_like_type
+from pycxx.nodes import Literal
 from pycxx.runtime.namespace import HostNamespace
 
 
@@ -381,3 +382,16 @@ def test_a_function_the_library_s_classes_have_too_is_the_object_s_own_in_a_meth
     assert "getattr(self, 'Note', Note)(1)" in told
     assert told.count("getattr(") == 1
     assert "getattr(" not in translate(source, dialect=noting)
+
+
+def test_a_host_may_write_a_do_loop_its_own_way() -> None:
+    def once(emitter: Any, node: Any) -> bool:
+        if isinstance(node.cond, Literal):
+            return False
+        emitter.out.line("again = False", node.where)
+        return True
+
+    source = "void f(int n) { do n--; while (n > 0); do n++; while (0); }"
+    with using(replace(Dialect(), do_loop=once)):
+        made = translate(source)
+    assert "    again = False\n" in made and "n -= 1" not in made and "n += 1" in made

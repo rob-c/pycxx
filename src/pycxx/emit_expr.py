@@ -154,6 +154,9 @@ DIVISIONS = {
 #: The operators whose result in ``float`` is rounded to a float.
 SINGLE = frozenset({"+", "-", "*", "/"})
 
+#: The operators that change what they are applied to.
+STEPS = frozenset({"++", "--"})
+
 #: The shape of a multiply-add that ``fmuladd_any`` takes when told no other: its default.
 PLAIN_FORM = "a*b+c"
 
@@ -168,6 +171,19 @@ PLAIN = {
     "<<": P.SHIFT,
     ">>": P.SHIFT,
 }
+
+
+def _acts(node: Expr) -> bool:
+    """Is there a call in ``node``, or anything else that may change what another reads?"""
+    return any(
+        isinstance(one, (Call, New, Assign)) or (isinstance(one, Unary) and one.op in STEPS)
+        for one in walk(node)
+    )
+
+
+def _addend_leading(first: str, second: str, addend: str) -> list[str]:
+    """A multiply-add's operands by name, which Python works out in the order written."""
+    return [f"c={addend}", f"a={first}", f"b={second}"]
 
 
 def is_container(ctype: CType) -> bool:
@@ -420,6 +436,8 @@ class ExprEmitter(NameEmitter):
         found = self.typeof(node)
         call = "fmuladdf" if found is not None and found.name == "float" else "fmuladd"
         operands = [self._signed(*first), self.value(second), self._signed(*addend)]
+        if self._addend_first(node, addend[0]):
+            operands = _addend_leading(*operands)
         return f"{call}({', '.join(operands)})", P.POSTFIX
 
     def _loosely_contracted(self, node: Binary) -> Out | None:
@@ -435,9 +453,27 @@ class ExprEmitter(NameEmitter):
             return None
         first, second, addend, form = parts
         operands = [self.value(first), self.value(second), self.value(addend)]
-        if form != PLAIN_FORM:
+        if self._addend_first(node, addend):
+            operands = [*_addend_leading(*operands), f'form="{form}"']
+        elif form != PLAIN_FORM:
             operands.append(f'"{form}"')
         return f"fmuladd_any({', '.join(operands)})", P.POSTFIX
+
+    def _addend_first(self, node: Binary, addend: Expr) -> bool:
+        """Must the ``addend`` of a multiply-add be worked out before its factors? It is where
+        it is written first, as clang goes from left to right, and where what the product
+        calls may make a difference to it: ``r->Exp(t) + r->Rndm() * w`` takes two draws of
+        one stream, and the first is the exponential's."""
+        if node.compound or addend is not node.left or not _acts(node.right):
+            return False
+        return _acts(addend) or any(self._shared(one) for one in walk(addend))
+
+    def _shared(self, node: object) -> bool:
+        """Does ``node`` read what a function called may write: anything but a local's value?"""
+        if isinstance(node, Name):
+            symbol = self.lookup(node.last)
+            return symbol is not None and symbol.kind not in ("local", "param")
+        return isinstance(node, (Member, Index))
 
     def loose_contraction(self, node: Binary) -> tuple[Expr, Expr, Expr, str] | None:
         """The two factors, the addend and the shape of a multiply-add clang may have fused
@@ -1251,7 +1287,7 @@ class ExprEmitter(NameEmitter):
         """What an assignment stores, compound operators applied and C's conversion made."""
         value: Expr = node.value
         if node.op != "=":
-            value = Binary(node.where, node.op[:-1], node.target, node.value)
+            value = Binary(node.where, node.op[:-1], node.target, node.value, compound=True)
         return self.store(self.typeof(node.target), value)
 
     def store(self, ctype: CType | None, node: Expr) -> str:

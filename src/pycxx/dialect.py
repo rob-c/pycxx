@@ -258,6 +258,8 @@ class Dialect:
     range_loop: Callable[[Emitter, Any], bool] | None = None
     #: ``(emitter, while statement)``: write a ``while`` loop the library's way.
     while_loop: Callable[[Emitter, Any], bool] | None = None
+    #: ``(emitter, do statement)``: write a ``do ... while`` the library's way.
+    do_loop: Callable[[Emitter, Any], bool] | None = None
 
     # -- running -----------------------------------------------------------------------
 

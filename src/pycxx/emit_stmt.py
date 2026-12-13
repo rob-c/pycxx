@@ -652,6 +652,9 @@ class StmtEmitter(CallEmitter):
         self.loop_body(node.body, Loop("loop"))
 
     def _do(self, node: DoWhile) -> None:
+        written = active().do_loop
+        if written is not None and written(self, node):
+            return
         if jumps(node.body, Continue):
             first = self.fresh("first")
             self.out.line(f"{first} = True", node.where)

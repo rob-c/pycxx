@@ -1616,7 +1616,8 @@ class _Set(_Container):
     kind: Any = np.dtype("float64")
 
     def __init__(self, items: Any = None) -> None:
-        self._items: set[Any] = set()
+        #: The elements, as the keys they are: in the order they came, whatever their hashes.
+        self._items: dict[Any, None] = {}
         for item in items if items is not None else ():
             self.insert(item)
 
@@ -1672,12 +1673,12 @@ class _Set(_Container):
     cend = end
 
     def insert(self, value: Any) -> None:
-        self._items.add(_held(self.kind, self._value(value)))
+        self._items.setdefault(_held(self.kind, self._value(value)))
 
     def erase(self, value: Any) -> int:
         """``erase(value)``: how many were taken out - one, or none if it was not there."""
         found = int(value in self)
-        self._items.discard(self._value(value))
+        self._items.pop(self._value(value), None)
         return found
 
     def _tally(self) -> dict[Any, int]:
