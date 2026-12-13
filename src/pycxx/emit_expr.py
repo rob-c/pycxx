@@ -1229,8 +1229,11 @@ class ExprEmitter(NameEmitter):
         info = self._destroyed_class(node)
         if info is None or node.name[1:] != info.name.split("::")[-1]:
             raise self.refuse(f"calling the destructor {node.name} by hand", node)
-        bodies = [func for func in info.methods.get(node.name, []) if func.body is not None]
-        return f"{obj}._destruct" if bodies else "(lambda: None)"
+        found = info.methods.get(node.name, [])
+        if any(func.body is not None for func in found):
+            return f"{obj}._destruct"
+        declared = any(func.special is None for func in found)  # and defined by another source
+        return f"(lambda: delete({obj}))" if declared else "(lambda: None)"
 
     def _destroyed_class(self, node: Member) -> Any:
         """The program's class whose object ``node`` names a destructor of, if it is one."""

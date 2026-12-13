@@ -32,6 +32,9 @@ from .nodes import (
     Expr as Expr,
 )
 from .nodes import (
+    Function as Function,
+)
+from .nodes import (
     Index as Index,
 )
 from .nodes import (
@@ -169,8 +172,7 @@ class VariableEmitter(StmtEmitter):
         self._remember_return(decl, symbol, destructs)
         if destructs:
             assert self.destructed is not None
-            held = ctype is not None and ctype.is_smart and not ctype.dims
-            self.destructed.append((symbol.py, held))
+            self.destructed.append(self._destruction(symbol.py, ctype))
 
     def _holds_an_address(self, decl: VarDecl, ctype: CType | None) -> bool:
         """Is a ``char *`` local given an object's address - ``char *ele = (char *)obj`` - rather
@@ -206,6 +208,17 @@ class VariableEmitter(StmtEmitter):
             raise self.refuse(f"{why} as that statement ends", decl)
         return True
 
+    def _destruction(self, py: str, ctype: CType | None) -> str:
+        """The statement that destroys a local as its scope ends. A destructor that another
+        source defines is run where there is one: a program of this source alone has none."""
+        assert ctype is not None
+        if ctype.is_smart and not ctype.dims:  # a smart pointer may hold nothing to destroy
+            return f"if {py} is not None: {py}._destruct()"
+        destructors = self._destructors(self._owned(ctype).name)
+        if destructors and all(func.body is None for func in destructors):
+            return f"delete({py})"
+        return f"{py}._destruct()"
+
     def _owned(self, ctype: CType) -> CType:
         """The type whose destructor C++ runs for a local of ``ctype``: the local's own, the
         element of an array of them - ``A a[3]``, ``A a[2][3]`` - or the object a smart pointer
@@ -220,10 +233,19 @@ class VariableEmitter(StmtEmitter):
         return ctype
 
     def _destructs(self, name: str) -> bool:
-        """Does the macro's class ``name`` have a destructor with a body?"""
+        """Does the macro's class ``name``, or one it derives from, have a destructor with a
+        body, here or in another source of the program?"""
+        return any(func.body is not None or func.special is None
+                   for func in self._destructors(name))  # fmt: skip
+
+    def _destructors(self, name: str) -> list[Function]:
         info = self.program.classes.get(name)
-        destructors = info.methods.get("~" + info.name, []) if info is not None else []
-        return any(func.body is not None for func in destructors)
+        if info is None:
+            return []
+        found = list(info.methods.get("~" + info.name, []))
+        for base in info.decl.bases:
+            found += self._destructors(base.ctype.name)
+        return found
 
     def write_variable(self, symbol: Symbol, value: str, decl: VarDecl) -> None:
         if symbol.cell:

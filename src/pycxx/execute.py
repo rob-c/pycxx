@@ -175,7 +175,8 @@ def run_program(
 ) -> int:
     """The files as one program, run from its entry point; its exit status.
 
-    Each file is translated and run, in order, in one namespace; then the
+    Each file is translated and run, in order, in one namespace, and a class
+    that several of them include the header of is one class; then the
     program is started as the first file says. A function named like the
     first file is called with ``args``, its value printed as the dialect
     prints it and exited with - unless it needs arguments none were given and
@@ -185,11 +186,14 @@ def run_program(
     ``argv`` is the program's whole command line, its name first.
     """
     from .runtime import gtest
+    from .runtime.linkage import one_class_each
 
     chosen = dialect or active()
     wheres = [Path(path) for path in paths]
     module: dict[str, Any] = {"__name__": MODULE, "__file__": str(wheres[0])}
     static_storage(module)
+    if len(wheres) > 1:
+        one_class_each(module)
     gtest.reset()
     _reset_streams()
     try:

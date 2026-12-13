@@ -206,6 +206,9 @@ class ClassEmitter(FunctionEmitter):
         self.out.line(f"_cxx_methods_ = {_methods_layout(info, spellings)!r}", info.decl.where)
         self.out.line("_cxx_destroyed = False", info.decl.where)
         self.out.line("_cxx_released = False", info.decl.where)
+        elsewhere = self._elsewhere(info)
+        if elsewhere:
+            self.out.line(f"_cxx_elsewhere_ = {elsewhere!r}", info.decl.where)
         shared = _shared_members(self._lineage(info))
         if shared:
             self.out.line(f"__deepcopy__ = copy_sharing{shared!r}", info.decl.where)
@@ -221,6 +224,28 @@ class ClassEmitter(FunctionEmitter):
         for name, funcs in info.methods.items():
             self._method(info, name, [func for func in funcs if func.body is not None])
         self._finalizer(info)
+
+    def _elsewhere(self, info: ClassInfo) -> tuple[str, ...]:
+        """The members written below that this source does not define in full: a static member
+        it only declares, and a constructor or a method with an overload it only declares.
+        Another source of the program does (:mod:`.runtime.linkage`)."""
+        found = {
+            member_name(name) for name, var in info.statics.items()
+            if var.init is None and id(var) not in self.program.class_statics
+        }  # fmt: skip
+        for name, funcs in info.methods.items():
+            found.update(self._declared_only(name == info.name, funcs))
+        return tuple(sorted(found))
+
+    def _declared_only(self, constructor: bool, funcs: list[Function]) -> set[str]:
+        """The Python name of a set of overloads some of which this source only declares, when
+        it writes that name at all: a constructor always, a method where it defines another."""
+        declared = [func for func in funcs if func.body is None and func.special is None]
+        if constructor:
+            return {"__init__"} if declared else set()
+        if len(declared) == len(funcs):
+            return set()
+        return {self._method_name(func) for func in declared}
 
     def _body_names(self, info: ClassInfo, scope: Scope) -> None:
         """The names a class's Python body can read by themselves: its enumerators as the body
