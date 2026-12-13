@@ -1389,7 +1389,7 @@ class ExprEmitter(NameEmitter):
         if node.place is not None:
             return self._placed(node), P.POSTFIX
         if node.count is not None:
-            return self.new_array(ctype, node.count), P.POSTFIX
+            return self.new_array(ctype, node.count, node.args or []), P.POSTFIX
         args = self.constructor_arguments(ctype, node.args or [])
         if ctype.scalar or ctype.pointer:
             first = node.args[0] if node.args else None
@@ -1407,19 +1407,23 @@ class ExprEmitter(NameEmitter):
         built = f"{self.class_expr(node.ctype)}({args})"
         return f"construct_at({self.value(place.obj)}, {self.value(place.index)}, {built})"
 
-    def new_array(self, ctype: CType, count: Expr) -> str:
+    def new_array(self, ctype: CType, count: Expr, items: list[Expr]) -> str:
         """``new T[n]``: an array of ``n`` zeros, or of ``None`` for pointers and objects;
-        ``new T[n][m]``, ``n`` rows of ``m`` numbers."""
+        ``new T[n][m]``, ``n`` rows of ``m`` numbers; ``new T[n]{a, b}``, those values first."""
+        given = f", [{', '.join(self.value(item) for item in items)}]" if items else ""
         if ctype.dims:
             if not ctype.element().scalar or ctype.pointer:
                 raise self.refuse(f"new of an array of arrays of {ctype.name}", count)
             dims = ", ".join(self.value(dim) for dim in [count, *ctype.dims])
-            return f"array({ctype.name!r}, ({dims}))"
+            return f"array({ctype.name!r}, ({dims}){given})"
         if ctype.scalar:
-            return f"array({ctype.name!r}, {self.value(count)})"
+            return f"array({ctype.name!r}, {self.value(count)}{given})"
+        if ctype.pointer and given:
+            return f"array({self.spelled(ctype)!r}, {self.value(count)}{given})"
         if ctype.pointer:
             return f"[None] * {self.at(count, P.MUL)}"
-        return f"array({self.spelled(ctype)!r}, {self.value(count)}, make={self.class_expr(ctype)})"
+        size, make = self.value(count), self.class_expr(ctype)
+        return f"array({self.spelled(ctype)!r}, {size}{given}, make={make})"
 
     def _delete(self, node: Delete) -> Out:
         raise self.refuse("delete inside an expression", node)
