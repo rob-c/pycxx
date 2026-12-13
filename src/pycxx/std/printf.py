@@ -18,6 +18,7 @@ from typing import Any as Any
 
 from .cells import address_of as address_of
 from .cstdio import standard as standard
+from .turns import STDOUT
 
 __all__ = ['cformat', 'printf', 'sprintf', 'fprintf', 'puts', 'putchar']
 
@@ -151,7 +152,7 @@ def cformat(fmt: Any, *args: Any) -> str:
 def printf(fmt: Any, *args: Any) -> int:
     """C's ``printf``: the formatted text on standard output, and how many characters it was."""
     text = cformat(fmt, *args)
-    sys.stdout.write(text)
+    STDOUT.write(sys.stdout, text)
     return len(text)
 
 
@@ -163,12 +164,12 @@ def fprintf(stream: Any, fmt: Any, *args: Any) -> int:
 
 
 def puts(text: Any) -> int:
-    sys.stdout.write(f"{text}\n")
+    STDOUT.write(sys.stdout, f"{text}\n")
     return 1
 
 
 def putchar(char: Any) -> int:
-    sys.stdout.write(chr(char) if isinstance(char, int) else str(char)[:1])
+    STDOUT.write(sys.stdout, chr(char) if isinstance(char, int) else str(char)[:1])
     return 1
 
 
