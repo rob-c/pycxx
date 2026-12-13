@@ -158,3 +158,26 @@ def test_a_class_is_completed_and_what_it_has_is_kept() -> None:
     assert completed(first, second) is first
     assert (first.counted, first.still, first.mine, first.more) == (7, 0, "first", "new")
     assert vars(first)["_cxx_elsewhere_"] == ("still",)
+
+
+def test_a_compiled_program_starts_at_its_main_whatever_its_file_is_called(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """``start.cxx`` with a function ``start`` is a macro to ``root``, and no executable's."""
+    (tmp_path / "start.cxx").write_text("""
+        #include <cstdio>
+        void start() { puts("start"); }
+        int main(int argc, char **argv) { printf("%s %d\\n", argv[0], argc); return 3; }
+    """)
+    where = [tmp_path / "start.cxx"]
+    assert run_program(where, use_cache=False) == 0
+    assert run_program(where, argv=["./prog", "x"], use_cache=False, compiled=True) == 3
+    assert capfd.readouterr().out == "start\n./prog 2\n"
+
+
+def test_an_executable_with_no_main_starts_as_its_first_file_says(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "only.cxx").write_text("#include <cstdio>\nvoid only() { puts(\"only\"); }")
+    run_program([tmp_path / "only.cxx"], use_cache=False, compiled=True)
+    assert capfd.readouterr().out == "only\n"

@@ -172,6 +172,7 @@ def run_program(
     *,
     dialect: Dialect | None = None,
     use_cache: bool = True,
+    compiled: bool = False,
 ) -> int:
     """The files as one program, run from its entry point; its exit status.
 
@@ -183,7 +184,9 @@ def run_program(
     there is a ``main``; else ``main(argc, argv)``, its value the exit
     status, as a compiled program's; else the GoogleTest tests the files
     define, as ``gtest_main`` runs them; else - nothing to run - a refusal.
-    ``argv`` is the program's whole command line, its name first.
+    ``argv`` is the program's whole command line, its name first. One
+    ``compiled`` is an executable built of the files, which starts at
+    ``main`` whatever they are called - ``main.cxx`` is no macro ``main``.
     """
     from .runtime import gtest
     from .runtime.linkage import one_class_each
@@ -201,7 +204,10 @@ def run_program(
             made = [_loaded(where, module, chosen, use_cache) for where in wheres]
             _declare(module)
             gtest.REGISTRY.locate = lambda why: located(why, made)
-            return _started(made, module, chosen, tuple(args), list(argv) or [wheres[0].stem])
+            words = list(argv) or [wheres[0].stem]
+            if compiled and _own_main(module) is not None:
+                return _main(_own_main(module), made, words)
+            return _started(made, module, chosen, tuple(args), words)
     finally:
         sys.stdout.flush()
 
