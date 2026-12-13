@@ -878,8 +878,10 @@ class _Vector(_Container):
             self._data[self._size : size] = self._stored(value)
         self._size = size
 
-    def assign(self, values: Iterable[Any]) -> None:
-        """Replace everything held with ``values``: any sequence, array or vector."""
+    def assign(self, values: Any, *rest: Any) -> None:
+        """Replace everything held with ``values`` - any sequence, array or vector - or with
+        C++'s ``assign(n, value)`` or ``assign(first, last)``."""
+        values = _assigned(values, rest)
         values = _numeric_vector_input(type(self), values, _NUMERIC_READERS, _ARRAY_TYPE)
         if self.chars and isinstance(values, str):
             values = [ord(letter) for letter in values]
@@ -1092,8 +1094,9 @@ class _ObjectVector(_Container):
             self._items.append(_default(self.element) if value is None else
                                self._stored(value))  # fmt: skip
 
-    def assign(self, values: Iterable[Any]) -> None:
-        self._items = [self._stored(value) for value in values]
+    def assign(self, values: Any, *rest: Any) -> None:
+        """Replace everything held, as a vector of numbers does."""
+        self._items = [self._stored(value) for value in _assigned(values, rest)]
 
     def data(self) -> list[Any]:
         return self._items
@@ -1206,16 +1209,33 @@ class _SetIterator(_VectorIterator):
 
 def _insertion(what: Sequence[Any]) -> list[Any]:
     """What ``insert`` puts in: one value, ``n`` copies of one, or another vector's range."""
-    if len(what) == 2 and isinstance(what[0], _VectorIterator):
+    if len(what) == 2 and isinstance(what[0], (_VectorIterator, np.ndarray)):
         return list(_ranged(what[0], what[1:]))
     if len(what) == 2:
         return [what[1]] * int(what[0])
     return [what[0]]
 
 
+def _assigned(values: Any, rest: tuple[Any, ...]) -> Any:
+    """What ``assign`` puts in: ``values``, or ``n`` copies of a value, or a range's."""
+    return _insertion((values, *rest)) if rest else values
+
+
+def _apart(first: Any, last: Any) -> int:
+    """How many elements lie from one pointer into an array up to another: both are the array
+    from there on, and one past its end is empty, wherever NumPy says that is."""
+    if not len(last) or not len(first):
+        return len(first)
+    ends = [each.__array_interface__["data"][0] for each in (first, last)]
+    return int((ends[1] - ends[0]) // first.strides[0])
+
+
 def _ranged(first: Any, rest: Sequence[Any]) -> Any:
     """What a vector is made of: ``first``, or the elements from iterator ``first`` up to
-    iterator ``rest[0]`` of the same vector - C++'s ``vector(begin, end)``."""
+    iterator ``rest[0]`` of the same vector - C++'s ``vector(begin, end)``, which an array's
+    ``vector(a, a + 3)`` is too."""
+    if rest and isinstance(first, np.ndarray) and isinstance(rest[0], np.ndarray):
+        return first[: _apart(first, rest[0])]
     if not (rest and isinstance(first, _VectorIterator) and isinstance(rest[0], _VectorIterator)):
         return first
     return [first._owner[at] for at in range(first._position, rest[0]._position)]
