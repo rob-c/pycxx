@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from pycxx import run_program
+from pycxx.std import unistd
 
 PROGRAM = r"""
 #include <cerrno>
@@ -46,3 +47,14 @@ def test_errno_says_why_the_last_call_that_failed_did(
     calls = ("fopen", "ifstream", "ofstream", "remove", "rename", "symlink")
     assert rest == [f"{call} 1 No such file or directory" for call in calls] + ["Not a directory"]
     assert err == "mine: Permission denied\nPermission denied\n"
+
+
+def test_mkstemp_fills_in_six_characters_and_refuses_a_whole_name_that_is_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drawn = iter("aaaaaa" "aaaaaa" "bbbbbb")
+    monkeypatch.setattr(unistd.secrets, "choice", lambda _: next(drawn))
+    for six in ("aaaaaa", "bbbbbb"):  # the second time the first name is taken
+        assert unistd.mkstemp_name(tmp_path / "a-XXXXXX.txt") == str(tmp_path / f"a-{six}.txt")
+    with pytest.raises(FileExistsError):
+        unistd.mkstemp(tmp_path / "a-aaaaaa.txt")
