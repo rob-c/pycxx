@@ -185,6 +185,9 @@ class Dialect:
     )
     #: What the library's classes give back by value, by class and method.
     method_returns: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    #: The library's methods whose whole number may be an address, as that of one that runs a
+    #: line of C++ and gives back what it came to: ``long p = run("&x")``.
+    addresses: frozenset[str] = frozenset()
     #: Methods ``m<T>()`` that give a ``shared_ptr<T>`` a value is written through.
     field_makers: frozenset[str] = frozenset()
     #: Methods that leave their object as it was, so a loop bound using them is fixed.

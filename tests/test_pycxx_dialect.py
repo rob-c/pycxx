@@ -304,3 +304,43 @@ def test_a_held_result_says_itself_whether_it_is_null() -> None:
     assert "r == None" in python and "r != None" in python
     assert "p is None" in python and "h is not None" in python  # pointers are as they were
     assert "r is None" in translate(source, "f.cxx", TEMPLATED)  # and so is any other class
+
+
+ADDRESSED = Dialect(**{
+    **{field: getattr(LAB, field) for field in LAB.__dataclass_fields__},
+    "name": "lab-addressed",
+    "addresses": frozenset({"Run"}),
+})
+
+
+def test_a_method_that_may_answer_an_address_is_read_as_one() -> None:
+    """``long p = lab->Run("&x")``: what ran the line answers a number or a pointer, and only
+    the methods a library names are asked which it was."""
+    source = """
+    void f(LabHist *h) {
+       long p = h->Run("&x"); unsigned long q = h->Run("&x"); long n = h->Entries();
+       p = h->Run("1+1"); long m = Run(1);
+    }
+    """
+    python = translate(source, "f.cxx", ADDRESSED)
+    assert "p = integer_cast(h.Run('&x'))" in python and "p = integer_cast(h.Run('1+1'))" in python
+    assert "q = u64(integer_cast(h.Run('&x')))" in python
+    assert "n = int(h.Entries())" in python and python.count("integer_cast(") == 3
+
+
+def test_an_object_becomes_a_whole_number_by_the_operator_its_class_has() -> None:
+    """A class is stored into an integer by whichever conversion it declares, cut to the
+    integer's width after; with none, C++ refuses it and so does the translation."""
+    classes = """
+    struct W { int n; operator int() const { return n; } };
+    struct D { double d; operator double() const { return d; } };
+    struct B { bool b; operator bool() const { return b; } };
+    struct N { int n; };
+    """
+    python = translate(
+        classes + "void f(W w, D d, B b) { long i = w; short j = d; int k = b; }", "f.cxx", LAB
+    )
+    assert "i = int(w)" in python and "j = i16(int(float(d)))" in python
+    assert "k = int(bool(b))" in python
+    with pytest.raises(Refusal, match="a conversion of N to long"):
+        translate(classes + "void f(N n) { long i = n; }", "f.cxx", LAB)

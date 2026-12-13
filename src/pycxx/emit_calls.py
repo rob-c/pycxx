@@ -90,6 +90,14 @@ WRAPS = {
     "signed char": "i8",
 }
 
+#: How a class's conversion makes a whole number, by the dunder that is the conversion, in the
+#: order they are preferred.
+WHOLE_BY = {
+    "__int__": "int({})",
+    "__float__": "int(float({}))",
+    "__bool__": "int(bool({}))",
+}
+
 #: ``std::max_element`` and ``std::min_element``, and the Python of what the one found holds.
 EXTREMES = {"max_element": "max", "min_element": "min"}
 
@@ -1144,38 +1152,58 @@ class CallEmitter(ExprEmitter):
         return info is not None and any(conversion(name) for name in info.methods)
 
     def _integral_store(self, ctype: CType, source: CType | None, node: Expr) -> str:
-        text = self.value(node)
         if source is not None and source.name == ctype.name and source.scalar:
-            return text
+            return self.value(node)
         if isinstance(node, Literal) and node.kind in ("int", "char", "bool"):
             return str(_wrapped(int(node.value), ctype))
-        if source is not None and not source.pointer and source.name in self.program.classes:
-            # A class of the program's converts to a number only by an ``operator`` of its own
-            # (or one it inherits): C++ refuses the cast outright where there is none, so the
-            # translation says so rather than leaving Python's ``int()`` to fail at run. The
-            # conversion makes the whole number first - by whatever operator the class has -
-            # and the target's width narrows it after, as C++ narrows a converted value.
-            dunders = self._number_conversions(source)
-            if "__int__" in dunders:
-                whole = f"int({text})"
-            elif "__float__" in dunders:
-                whole = f"int(float({text}))"
-            elif "__bool__" in dunders:
-                whole = f"int(bool({text}))"
-            else:
-                raise self.refuse(
-                    f"a conversion of {source.name} to {ctype.name}, which the class does not "
-                    f"declare - no operator of its own or of a base converts to a number, and "
-                    f"C++ refuses the same cast; cast a member, or give the class an "
-                    f"operator {ctype.name}",
-                    node,
-                )
-            wrap = WRAPS.get(ctype.name)
-            return f"{wrap}({whole})" if wrap is not None else whole
+        return self._narrowed(ctype, self._whole(ctype, source, node))
+
+    def _whole(self, ctype: CType, source: CType | None, node: Expr) -> str:
+        """``node`` as a whole number, which its type's width may narrow yet."""
+        if source is None:
+            whole = "integer_cast({})" if self._may_be_address(node) else "int({})"
+        elif not source.pointer and source.name in self.program.classes:
+            return self._converted(ctype, source, node)
+        else:
+            whole = "{}" if _plain_integer(source) else "int({})"
+        # What narrows a number makes a whole one of it first
+        narrows = ctype.name in WRAPS and whole == "int({})"
+        return self.value(node) if narrows else whole.format(self.value(node))
+
+    def _converted(self, ctype: CType, source: CType, node: Expr) -> str:
+        """An object of a class of the program's as the whole number its ``operator`` makes.
+
+        The class converts to a number only by an operator of its own (or one it inherits):
+        C++ refuses the cast outright where there is none, so the translation says so rather
+        than leaving Python's ``int()`` to fail at run. The conversion makes the whole number
+        first - by whatever operator the class has - and the target's width narrows it after,
+        as C++ narrows a converted value.
+        """
+        dunders = self._number_conversions(source)
+        for dunder, whole in WHOLE_BY.items():
+            if dunder in dunders:
+                return whole.format(self.value(node))
+        raise self.refuse(
+            f"a conversion of {source.name} to {ctype.name}, which the class does not "
+            f"declare - no operator of its own or of a base converts to a number, and "
+            f"C++ refuses the same cast; cast a member, or give the class an "
+            f"operator {ctype.name}",
+            node,
+        )
+
+    @staticmethod
+    def _narrowed(ctype: CType, whole: str) -> str:
+        """The whole number ``whole`` as a ``ctype`` keeps it."""
         wrap = WRAPS.get(ctype.name)
-        if wrap is not None:
-            return f"{wrap}({text})"
-        return text if _plain_integer(source) else f"int({text})"
+        return whole if wrap is None else f"{wrap}({whole})"
+
+    def _may_be_address(self, node: Expr) -> bool:
+        """Is ``node`` a call of a library's method that answers a pointer as a number?"""
+        return (
+            isinstance(node, Call)
+            and isinstance(node.func, Member)
+            and node.func.name in active().addresses
+        )
 
     def _number_conversions(self, source: CType) -> frozenset[str]:
         """The number conversions a class of the program's declares, its bases' inherited
