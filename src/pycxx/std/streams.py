@@ -68,11 +68,19 @@ def pointer_text(value: Any) -> str:
 
 
 def _formatter(value: Any) -> Any:
+    """What writes ``value`` piece by piece: the macro's own ``operator<<`` for its class, else
+    a library class's ``cxx_write(stream)``, whose numbers the stream's own state then formats."""
     for kind in type(value).__mro__:
         found = FORMATTERS.get(kind)
         if found is not None:
             return found
+    if hasattr(type(value), "cxx_write"):
+        return _written_by_itself
     return None
+
+
+def _written_by_itself(stream: ostream, value: Any) -> None:
+    value.cxx_write(stream)
 
 
 class Manipulator:

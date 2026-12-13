@@ -27,6 +27,16 @@ def test_formatter_registration_uses_the_nearest_registered_base() -> None:
     assert output.str() == "base"
 
 
+def test_a_class_that_writes_itself_is_formatted_by_the_streams_own_state() -> None:
+    class Pair:
+        def cxx_write(self, stream: streams.ostream) -> None:
+            stream << "(" << 1 / 3 << "," << 2.0 << ")"
+
+    output = streams.ostringstream()
+    output << Pair() << streams.setprecision(3) << Pair()
+    assert output.str() == "(0.333333,2)(0.333,2)"
+
+
 def test_the_twister_keeps_the_standards_ten_thousandth_word_and_seed_sequence() -> None:
     engine = random.mt19937()
     engine.discard(9999)
