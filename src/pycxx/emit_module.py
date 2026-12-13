@@ -17,6 +17,7 @@ from typing import Any as Any
 
 from .ctype import CType as CType
 from .dialect import active as active
+from .emit_funcs import noted as noted
 from .emit_templates import TemplateEmitter as TemplateEmitter
 from .emit_vars import addressable as addressable
 from .emit_vars import sized as sized
@@ -56,6 +57,8 @@ class Translator(TemplateEmitter):
     def __init__(self, program: Program, file: str, stem: str) -> None:
         super().__init__(program, file)
         self.stem = stem
+        #: What each free function takes: :attr:`~.translation.Translation.functions`.
+        self.functions: dict[str, list[list[Any]]] = {}
         self.contexts = []
         self.loops = []
         self.template_names = set()
@@ -263,6 +266,8 @@ class Translator(TemplateEmitter):
             self.out.line(f"{py} = function_template({py})", decl.where)
         else:
             self.overloaded(decl.name, py, funcs, self.function)
+            if decl.name != "main" and not any(func.scope or func.namespace for func in funcs):
+                self.functions[py] = noted(py, funcs)
 
     def _uninstantiated_function(self, decl: Function, py: str, why: str) -> None:
         self.out.line(f"def {py}(*args, **kwargs):", decl.where)

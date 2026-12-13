@@ -95,6 +95,7 @@ def load(source: str, file: str, dialect: Dialect | None = None) -> Translation 
         kept["unnamed"],
         kept["returns"],
         kept.get("notes"),
+        kept["functions"],
     )
 
 
@@ -110,6 +111,7 @@ def save(
         "unnamed": translation.unnamed,
         "returns": translation.returns,
         "notes": translation.notes,
+        "functions": translation.functions,
         "included_hash": _included_hash(translation.included),
     }
     where = directory()

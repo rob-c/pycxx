@@ -38,6 +38,7 @@ from .runtime import clog as clog
 from .runtime import cout as cout
 from .runtime.namespace import DECLARED as DECLARED
 from .runtime.objects import static_storage as static_storage
+from .runtime.overloads import declare_functions as declare_functions
 from .runtime.streams import FORMATTERS as FORMATTERS
 from .runtime.streams import ostream as ostream
 from .translation import Translation as Translation
@@ -118,12 +119,15 @@ def run_source(
     namespace: Any = None,
     use_cache: bool = False,
     call: bool = True,
+    kept: bool = True,
 ) -> Any:
     """Translate and run a program's text; call its function (or unnamed block) with ``args``.
 
     With ``namespace``, the host looks the names the program did not declare up
     there rather than in its own; with ``call`` false, nothing is called and
-    the module's names are what is handed back.
+    the module's names are what is handed back; with ``kept`` false, what it
+    declares is the caller's alone, and no program run later finds it - an
+    expression a library compiles for itself.
     """
     chosen = dialect or active()
     made = translated(source, file, chosen, use_cache)
@@ -134,10 +138,12 @@ def run_source(
         with placed([made]):
             exec(compile(made.python, label(made), "exec"), module)
         chosen.loaded(module, made)
-        _declare(module)
+        own = dict(module)
+        if kept:
+            _declare(module, made)
         if not call:
             return module
-        function = entry(made, module, file, args)
+        function = entry(made, own, file, args)
         if function is None:
             return None
         with placed([made]):
@@ -146,10 +152,13 @@ def run_source(
     return result
 
 
-def _declare(module: dict[str, Any]) -> None:
-    """Keep what a program declared at its top where later lines of C++ look for it."""
+def _declare(module: dict[str, Any], made: Translation) -> None:
+    """Keep what a program declared at its top where later lines of C++ look for it - its
+    functions with those of their names that there are, which its own calls choose among too."""
     DECLARED.update({name: value for name, value in module.items()
-                     if getattr(value, "__module__", None) == MODULE})  # fmt: skip
+                     if getattr(value, "__module__", None) == MODULE
+                     and name not in made.functions})  # fmt: skip
+    declare_functions(module, made.functions)
 
 
 def entry(made: Translation, module: dict[str, Any], file: str, args: tuple[Any, ...]) -> Any:
@@ -194,21 +203,27 @@ def run_program(
     _reset_streams()
     try:
         with chosen.session():
-            made = [_loaded(where, module, chosen, use_cache) for where in wheres]
-            _declare(module)
+            own: dict[str, Any] = {}
+            made = [_loaded(where, module, own, chosen, use_cache) for where in wheres]
             gtest.REGISTRY.locate = lambda why: located(why, made)
-            return _started(made, module, chosen, tuple(args), list(argv) or [wheres[0].stem])
+            names = {**module, **own}
+            return _started(made, names, chosen, tuple(args), list(argv) or [wheres[0].stem])
     finally:
         sys.stdout.flush()
 
 
-def _loaded(where: Path, module: dict[str, Any], dialect: Dialect, use_cache: bool) -> Translation:
-    """Translate the file at ``where`` and run what it declares into ``module``."""
+def _loaded(
+    where: Path, module: dict[str, Any], own: dict[str, Any], dialect: Dialect, use_cache: bool
+) -> Translation:
+    """Translate the file at ``where`` and run what it declares into ``module`` - its functions
+    kept in ``own`` too, where no program run before has any of the same names."""
     source = where.read_text(encoding="utf-8", errors="replace")
     made = translated(source, str(where), dialect, use_cache)
     with placed([made]):
         exec(compile(made.python, label(made), "exec"), module)
     dialect.loaded(module, made)
+    own.update({name: module[name] for name in made.functions})
+    _declare(module, made)
     return made
 
 

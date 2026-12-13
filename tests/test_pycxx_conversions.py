@@ -404,3 +404,23 @@ int reads() {
 def test_a_stream_reads_into_the_elements_a_loop_refers_to(capsys) -> None:
     run_source(READS, "reads.C")
     assert capsys.readouterr().out.startswith("1.5 2.5 3.5 4 5 6\n")
+
+
+def test_a_namespace_a_program_names_is_looked_in_before_the_hosts_own_choice():
+    """A host looks in namespaces a program did not name, as a courtesy; a name that two of
+    them have is the named one's, even when the other was found before ``using`` was said."""
+    from types import SimpleNamespace
+
+    from pycxx.runtime.namespace import HostNamespace, use_namespace
+
+    library = SimpleNamespace(
+        Usual=SimpleNamespace(Factory=int, Only=bool), Said=SimpleNamespace(Factory=float)
+    )
+    host = HostNamespace(lambda: library, ("Usual",))
+    assert host.Factory is int
+    use_namespace(host, "Said")
+    assert host.Factory is float and host.Only is bool
+    use_namespace(host, "Usual")
+    assert host.Factory is int
+    use_namespace(host, "Usual")  # said again: nothing changes
+    assert host.Factory is int
