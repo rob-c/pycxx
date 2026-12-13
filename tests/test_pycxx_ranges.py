@@ -252,6 +252,16 @@ def test_a_braced_list_no_class_takes_is_held_as_it_is(lab):
     assert [plans[0], others[0], pointers[0]] == [[1, 2, 3], [1], [1, 2]]
 
 
+def test_a_librarys_container_takes_a_braced_list_whole(monkeypatch: pytest.MonkeyPatch):
+    """``{2, 4}`` is a two and a four, as C++'s list constructor has it, not two fours."""
+    numbers = {"Lab::Ints": std.vector["int"]}
+    monkeypatch.setattr(containers, "TYPE_RESOLVER", numbers.get)
+    rows = std.vector["Lab::Ints"]()
+    rows.push_back([2, 4])
+    rows.push_back([])
+    assert [list(row) for row in rows] == [[2, 4], []]
+
+
 # loops that move numbers
 
 LOOP = "void run(float *out, const float *in, double *wide, int *whole, int n, int k) {{ {} }}"

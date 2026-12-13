@@ -394,8 +394,11 @@ def _converted(kind: Any, value: Any) -> Any:
 
 
 def _braced(kind: Any, values: list[Any]) -> Any:
-    """``{1, 2}`` as an element of a library's class, if there is one that takes the values."""
+    """``{1, 2}`` as an element of a library's class, if there is one that takes the values. A
+    container takes the list itself: ``{2, 4}`` is those two numbers, not two fours."""
     made = None if str(kind.__cpp_name__).rstrip().endswith("*") else _resolved_class(kind)
+    if isinstance(made, type) and issubclass(made, _Container):
+        return made(values)
     try:
         return made(*values) if made is not None else values
     except TypeError:
