@@ -1,6 +1,13 @@
 // One exception boundary for every generated C++ call. Only plain C fields cross it.
 #pragma once
 #include <cstdio>
+#include <cstdlib>
+#include <cxxabi.h>
+#include <typeinfo>
+#include <limits>
+#include <stdexcept>
+#include <tuple>
+#include <vector>
 #include <exception>
 #include <memory>
 #include <string>
@@ -36,6 +43,102 @@ template<class T> void owned(Reply &out, T *object) {
     out.release = [](const void *p) { delete static_cast<const T *>(p); };
 }
 
+template<class T> std::string dynamic_name(const T &value) {
+    const char *mangled = typeid(value).name();
+    int status;
+    std::unique_ptr<char, decltype(&std::free)> text(
+        abi::__cxa_demangle(mangled, nullptr, nullptr, &status), std::free);
+    return status == 0 ? text.get() : mangled;
+}
+
+template<class T> bool truth(T &value) {
+    if constexpr (requires { static_cast<bool>(value); }) return static_cast<bool>(value);
+    else return true;
+}
+
+struct Value {
+    char kind;
+    long long integer;
+    unsigned long long natural;
+    double real;
+    const char *text;
+    const Value *children;
+};
+
+template<class T> T convert(const Value &v);
+
+template<class T, std::size_t... I>
+T product(const Value &v, std::index_sequence<I...>) {
+    if (v.natural != sizeof...(I))
+        throw std::invalid_argument("Incorrect number of elements for the C++ product.");
+    return T{convert<std::remove_cv_t<std::tuple_element_t<I, T>>>(v.children[I])...};
+}
+
+template<class T> T convert(const Value &v) {
+    if constexpr (std::is_same_v<T, std::string>) {
+        if (v.kind == 's') return std::string(v.text, v.natural);
+    } else if constexpr (std::is_arithmetic_v<T>) {
+        if constexpr (std::is_floating_point_v<T>) {
+            if (v.kind == 'f') return static_cast<T>(v.real);
+        }
+        if (v.kind == 'i' && std::is_signed_v<T> && v.integer >= std::numeric_limits<T>::lowest())
+            return static_cast<T>(v.integer);
+        if (v.kind == 'u' && v.natural <= std::numeric_limits<T>::max())
+            return static_cast<T>(v.natural);
+    } else if (v.kind == 'l') {
+        if constexpr (requires { std::tuple_size<T>::value; }) {
+            return product<T>(v, std::make_index_sequence<std::tuple_size_v<T>>{});
+        } else {
+            T result;
+            if constexpr (requires { result.reserve(0); }) result.reserve(v.natural);
+            for (std::size_t i = 0; i < v.natural; ++i)
+                result.insert(result.end(), convert<typename T::value_type>(v.children[i]));
+            return result;
+        }
+    }
+    throw std::invalid_argument("Invalid STL element type or numeric range.");
+}
+
+// The parent frees every unclaimed entry, including when another conversion fails.
+struct Children {
+    Reply *data;
+    std::size_t size;
+    explicit Children(std::size_t n): data(new Reply[n]{}), size(n) {}
+    ~Children() {
+        for (std::size_t i = 0; i < size; ++i)
+            if (data[i].release) data[i].release(data[i].address);
+        delete[] data;
+    }
+    static void attach(Reply &out, char kind, std::unique_ptr<Children> children) {
+        out.kind = kind;
+        out.natural = children->size;
+        out.address = children.release();
+        out.release = [](const void *p) { delete static_cast<const Children *>(p); };
+    }
+};
+
+template<class F> void invoke(Reply &out, F &&call);
+
+template<class T> void element(Reply &out, T &&value) {
+    invoke(out, [&]() { return std::forward<T>(value); });
+}
+
+template<class T, std::size_t... I>
+void unpack(Reply &out, T &&value, std::index_sequence<I...>) {
+    auto items = std::make_unique<Children>(sizeof...(I));
+    (element(items->data[I], std::get<I>(std::forward<T>(value))), ...);
+    Children::attach(out, 't', std::move(items));
+}
+
+template<class T> void collection(Reply &out, const T &value) {
+    auto items = std::make_unique<Children>(value.size());
+    std::size_t index = 0;
+    for (const auto &v: value) element(items->data[index++], v);
+    constexpr char kind = requires { typename T::mapped_type; } ? 'd' :
+                          requires { typename T::key_type; } ? 'k' : 'l';
+    Children::attach(out, kind, std::move(items));
+}
+
 template<class F> void invoke(Reply &out, F &&call) {
     using R = decltype(call());
     using T = std::remove_cvref_t<R>;
@@ -66,6 +169,10 @@ template<class F> void invoke(Reply &out, F &&call) {
         out.address = data.release();
         out.release = [](const void *p) { delete[] static_cast<const char *>(p); };
         out.kind = 's';
+    } else if constexpr (requires { std::tuple_size<T>::value; }) {
+        unpack(out, call(), std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else if constexpr (requires (const T &v) { typename T::value_type; v.begin(); v.end(); v.size(); }) {
+        collection(out, call());
     } else if constexpr (std::is_pointer_v<T>) {
         out.type = name<std::remove_pointer_t<T>>();
         out.address = call();

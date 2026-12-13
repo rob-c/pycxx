@@ -25,6 +25,12 @@ class Declaration:
     offset_bits: int | None = None
     virtual: bool = False
     static: bool = False
+    result: str = ""
+    parameters: tuple[str, ...] = ()
+    constant: bool = False
+    pure: bool = False
+    alignment: int | None = None
+    final: bool = False
 
 
 def _digest(path: Path) -> str:
@@ -40,6 +46,7 @@ class Dictionary:
     declarations: tuple[Declaration, ...]
     digest: str
     flags: tuple[str, ...] = ()
+    compiled: Path | None = None
 
     @classmethod
     def generate(
@@ -69,7 +76,7 @@ class Dictionary:
         if _digest(self.header) != self.digest:
             raise ValueError(f"The header {self.header} has changed. Regenerate its dictionary.")
 
-    def write(self, path: str | Path) -> None:
+    def _document(self, path: str | Path) -> str:
         import os
 
         target = Path(path).resolve()
@@ -81,20 +88,43 @@ class Dictionary:
             "flags": self.flags,
             "declarations": [asdict(d) for d in self.declarations],
         }
-        target.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        return json.dumps(document, indent=2) + "\n"
+
+    def write(self, path: str | Path) -> None:
+        Path(path).write_text(self._document(path), encoding="utf-8")
+
+    @classmethod
+    def from_library(cls, path: str | Path) -> Dictionary:
+        """Load a trusted binary exporting the versioned PyCXX metadata entry point."""
+        import ctypes as ct
+
+        source = Path(path).resolve(strict=True)
+        binary = ct.CDLL(str(source))
+        try:
+            metadata = binary.pycxx_dictionary_v1
+        except AttributeError as exc:
+            raise ValueError(f"{source} has no PyCXX dictionary entry point.") from exc
+        metadata.argtypes, metadata.restype = (), ct.c_char_p
+        return cls._read(source, json.loads(metadata()), source)
 
     @classmethod
     def read(cls, path: str | Path) -> Dictionary:
         """Reading metadata alone does not run a compiler or any code from the header."""
         source = Path(path).resolve()
-        doc = json.loads(source.read_text(encoding="utf-8"))
+        return cls._read(source, json.loads(source.read_text(encoding="utf-8")), None)
+
+    @classmethod
+    def _read(cls, source: Path, doc: dict[str, Any], compiled: Path | None) -> Dictionary:
         if doc.get("format") != FORMAT:
             raise ValueError(f"Unknown C++ dictionary format in {source}.")
         library = doc["library"]
+        for entry in doc["declarations"]:
+            entry["parameters"] = tuple(entry.get("parameters", ()))
         return cls(
             (source.parent / doc["header"]).resolve(),
             (source.parent / library).resolve() if library else None,
             tuple(Declaration(**d) for d in doc["declarations"]),
             doc["digest"],
             tuple(doc["flags"]),
+            compiled,
         )

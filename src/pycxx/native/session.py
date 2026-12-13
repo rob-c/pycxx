@@ -12,8 +12,10 @@ from pathlib import Path
 from typing import Any
 
 from .arguments import Argument, argument
-from .bridge import Reply, compile_call, wrapper
+from .bridge import CompilationError, Reply, build_library, compile_call, wrapper
+from .containers import container
 from .dictionary import Declaration, Dictionary
+from .operators import operators
 
 #: A template argument may be a qualified type, a nested instantiation or an integer.
 _TEMPLATE = re.compile(r"[\w: ,<>&*+\-]+", re.ASCII)
@@ -69,6 +71,11 @@ def _dispose(release: Any, address: int, library: Any) -> None:
     release(address)
 
 
+def _params(start: int, stop: int) -> str:
+    return ", ".join("{" + str(i) + "}" for i in range(start, stop))
+
+
+@operators
 class Object:
     """A constructed value owns its C++ allocation. Subobject references keep the parent."""
 
@@ -89,6 +96,49 @@ class Object:
     def address(self) -> int:
         return self._address
 
+    @property
+    def _cxx_size_(self) -> int:
+        return self._session.sizeof(self.cpp_type)
+
+    def __dir__(self) -> list[str]:
+        base = self.cpp_type.removeprefix("const ").partition("<")[0]
+        return sorted(set(super().__dir__()) | self._session._members(base))
+
+    def __call__(self, *args: Any) -> Any:
+        expr = "({0})(" + _params(1, len(args) + 1) + ")"
+        return self._session._call(self._dictionary, expr, (self, *args))
+
+    def __getitem__(self, index: Any) -> Any:
+        return self._session._call(self._dictionary, "({0})[{1}]", (self, index))
+
+    def __setitem__(self, index: Any, value: Any) -> None:
+        self._session._call(self._dictionary, "(void)(({0})[{1}] = {2})", (self, index, value))
+
+    def __bool__(self) -> bool:
+        return bool(self._session._call(self._dictionary, "pycxx_bridge::truth({0})", (self,)))
+
+    def __int__(self) -> int:
+        return int(self._session._call(self._dictionary, "static_cast<long long>({0})", (self,)))
+
+    def __float__(self) -> float:
+        return float(self._session._call(self._dictionary, "static_cast<double>({0})", (self,)))
+
+    def __eq__(self, other: object) -> bool:
+        if other is None:
+            return False
+        try:
+            return bool(self._session._call(self._dictionary, "({0}) == ({1})", (self, other)))
+        except CompilationError:
+            return self is other
+
+    def __ne__(self, other: object) -> bool:
+        if other is None:
+            return True
+        try:
+            return bool(self._session._call(self._dictionary, "({0}) != ({1})", (self, other)))
+        except CompilationError:
+            return self is not other
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
@@ -98,6 +148,10 @@ class Object:
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name.startswith("_"):
+            object.__setattr__(self, name, value)
+        elif "_session" not in vars(self) or (
+            type(self) is not Object and name not in self._session._members(self.cpp_type)
+        ):
             object.__setattr__(self, name, value)
         elif name.isidentifier() and name not in {"address", "cpp_type"}:
             self._session._call(self._dictionary, f"{{0}}.{name} = {{1}}", (self, value))
@@ -116,6 +170,51 @@ class Symbol:
         owner: Object | None = None,
     ) -> None:
         self._session, self._key, self.cpp_name, self._owner = session, key, name, owner
+        self._selection: Declaration | None = None
+
+    @property
+    def _cxx_size_(self) -> int:
+        return self._session.sizeof(self.cpp_name)
+
+    @property
+    def __cpp_name__(self) -> str:
+        return self.cpp_name
+
+    @property
+    def _spelled(self) -> str:
+        return self.cpp_name
+
+    def __mro_entries__(self, bases: tuple[Any, ...]) -> tuple[type, ...]:
+        from .inheritance import python_base
+
+        if sum(isinstance(base, Symbol) for base in bases) > 1:
+            raise TypeError("Derive a single C++ base in the header before subclassing in Python.")
+        return (python_base(self),)
+
+    def __overload__(self, signature: str, const: bool | None = None) -> Symbol:
+        """Select by parameter types and optionally by the cv qualification of the receiver."""
+        matches = [
+            d
+            for d in self._session.describe(self._key)
+            if d.name == self._key
+            and d.kind in {"function_decl", "cxx_method"}
+            and "".join(",".join(d.parameters).split()) == "".join(signature.split())
+            and (const is None or d.constant == const)
+        ]
+        if len(matches) != 1:
+            raise LookupError(f"No unique {self._key} overload matches ({signature}).")
+        result = Symbol(self._session, self._key, self.cpp_name, self._owner)
+        result._selection = matches[0]
+        return result
+
+    def _selected(self, d: Declaration, params: str) -> str:
+        args = ", ".join(d.parameters)
+        if d.kind == "cxx_method" and not d.static:
+            base = self._key.rpartition("::")[0]
+            cv = " const" if d.constant else ""
+            kind = f"{d.result} ({base}::*)({args}){cv}"
+            return f"({{0}}.*static_cast<{kind}>(&{self._key}))({params})"
+        return f"(static_cast<{d.result} (*)({args})>(&{self._key}))({params})"
 
     def __dir__(self) -> list[str]:
         prefix = self._key + "::" if self._key else ""
@@ -139,9 +238,21 @@ class Symbol:
         dictionary, entry = self._session._names[self._key]
         owner = (self._owner,) if self._owner is not None else ()
         values = owner + args
-        params = ", ".join("{" + str(i) + "}" for i in range(len(owner), len(values)))
+        params = _params(len(owner), len(values))
         expr = ("{0}." if owner else "") + self.cpp_name + "(" + params + ")"
-        return self._session._call(dictionary, expr, values, entry.kind in _RECORDS)
+        target = self._key
+        if entry.kind in _RECORDS:
+            target += "::" + self._key.rpartition("::")[2]
+        candidates = [d for d in dictionary.describe(target) if d.name == target]
+        if self._selection:
+            expr = self._selected(self._selection, params)
+            candidates = [self._selection]
+        viable = [d.parameters for d in candidates if len(d.parameters) >= len(args)]
+        hints = tuple("" for _ in owner)
+        for i in range(len(args)):
+            choices = {row[i] for row in viable}
+            hints += (choices.pop() if len(choices) == 1 else "",)
+        return self._session._call(dictionary, expr, values, entry.kind in _RECORDS, hints)
 
 
 class Session:
@@ -153,6 +264,8 @@ class Session:
         weakref.finalize(self, self._directory.cleanup)
         self._path = Path(self._directory.name)
         self._lock = threading.RLock()
+        self._pending = threading.local()
+        self._bases: dict[str, type] = {}
         self._names: dict[str, tuple[Dictionary, Declaration]] = {}
         self._entries: list[Dictionary] = []
         self._calls: dict[tuple[Path, str], Any] = {}
@@ -195,22 +308,70 @@ class Session:
             path.write_text(source, encoding="utf-8")
             return self.include(path, flags=flags)
 
+    def compile_dictionary(self, item: Dictionary, path: str | Path) -> Path:
+        """Bundle reflection and the call signatures exercised so far into a shared library."""
+        with self._lock:
+            if item not in self._entries:
+                raise ValueError("Register the dictionary before compiling its calls.")
+            codes = [code for header, code in self._calls if header == item.header]
+            output = Path(path).resolve()
+            build_library(self.compiler, self._path, item, codes, output)
+            return output
+
+    def evaluate(self, expression: str, *, dictionary: Dictionary | None = None) -> Any:
+        """Compile a trusted expression with the same C++ mode as the header."""
+        if not self._entries:
+            self.declare("")
+        selected = dictionary or self._entries[-1]
+        return self._execute(selected, wrapper(expression, False), ())
+
+    def dynamic_type(self, obj: Object) -> str:
+        """Ask C++ RTTI for the dynamic type visible through this reference."""
+        return str(self._call(obj._dictionary, "pycxx_bridge::dynamic_name({0})", (obj,)))
+
+    def dynamic_cast(self, target: Symbol, obj: Object) -> Pointer:
+        """A failed checked downcast returns a typed null pointer."""
+        if target._session is not self:
+            raise TypeError("The cast target belongs to another native session.")
+        expr = f"dynamic_cast<{target.cpp_name} *>(std::addressof({{0}}))"
+        result: Pointer = self._call(obj._dictionary, expr, (obj,))
+        return result
+
+    def sizeof(self, name: str) -> int:
+        key = name.removeprefix("const ").partition("<")[0]
+        dictionary, entry = self._names[key]
+        if entry.size is not None:
+            return entry.size
+        return int(self.evaluate(f"sizeof({name})", dictionary=dictionary))
+
+    def _hierarchy(self, base: str) -> list[str]:
+        search, seen = [base], []
+        while search:
+            cls = search.pop()
+            if cls in seen:
+                continue
+            seen.append(cls)
+            for entry in self.describe(cls):
+                if entry.kind == "cxx_base_specifier" and entry.name.rpartition("::")[0] == cls:
+                    search.append(entry.spelling.partition("<")[0])
+        return seen
+
+    def _members(self, base: str) -> set[str]:
+        return {
+            d.name.rpartition("::")[2]
+            for cls in self._hierarchy(base)
+            for d in self.describe(cls)
+            if d.name.rpartition("::")[0] == cls and d.access == "public"
+        }
+
     def describe(self, name: str) -> tuple[Declaration, ...]:
         return tuple(d for item in self._entries for d in item.describe(name))
 
     def _member(self, base: str, name: str) -> str:
         """Use the dictionary for the member kind. C++ checks visibility and ambiguity."""
-        search, seen = [base], set()
-        while search:
-            cls = search.pop()
-            if cls in seen:
-                continue
-            seen.add(cls)
+        for cls in self._hierarchy(base):
             if f"{cls}::{name}" in self._names:
                 return f"{cls}::{name}"
-            for entry in self.describe(cls):
-                if entry.kind == "cxx_base_specifier" and entry.name.rpartition("::")[0] == cls:
-                    search.append(entry.spelling.partition("<")[0])
         raise AttributeError(f"No registered C++ member named {base}::{name}.")
 
     def _symbol(self, key: str, name: str, owner: Object | None = None) -> Any:
@@ -229,12 +390,21 @@ class Session:
         expression: str,
         values: tuple[Any, ...],
         construct: bool = False,
+        hints: tuple[str, ...] = (),
     ) -> Any:
         for value in values:
             if isinstance(value, (Object, Pointer)) and value._session is not self:
                 raise TypeError("C++ objects cannot cross native sessions with different layouts.")
-        args = tuple(argument(v, i) for i, v in enumerate(values))
+        args = tuple(
+            container(v, i, hints[i] if hints else "")
+            if isinstance(v, (list, tuple, range, dict, set, frozenset))
+            else argument(v, i)
+            for i, v in enumerate(values)
+        )
         code = wrapper(expression.format(*(a.expression for a in args)), construct)
+        return self._execute(dictionary, code, args)
+
+    def _execute(self, dictionary: Dictionary, code: str, args: tuple[Argument, ...]) -> Any:
         key = dictionary.header, code
         with self._lock:
             if key not in self._calls:
@@ -249,6 +419,12 @@ class Session:
         result = Reply()
         slots = (ct.c_void_p * len(args))(*(a.address for a in args))
         function(ct.byref(result), slots)
+        raised = getattr(self._pending, "error", None)
+        if raised is not None:
+            del self._pending.error
+            if result.release:
+                result.release(result.address)
+            raise raised
         return self._result(dictionary, result, function, args)
 
     def _result(
@@ -260,6 +436,17 @@ class Session:
     ) -> Any:
         if result.kind == b"e":
             raise RuntimeError(result.error.decode(errors="replace"))
+        if result.kind in (b"l", b"t", b"d", b"k"):
+            try:
+                data = ct.cast(result.address, ct.POINTER(ct.POINTER(Reply)))[0]
+                items = []
+                for i in range(result.natural):
+                    child = Reply.from_buffer_copy(data[i])
+                    data[i].release = type(child.release)()
+                    items.append(self._result(dictionary, child, function, args))
+                return {b"l": list, b"t": tuple, b"d": dict, b"k": set}[result.kind](items)
+            finally:
+                result.release(result.address)
         if result.kind == b"s":
             try:
                 return ct.string_at(result.address, result.natural).decode()

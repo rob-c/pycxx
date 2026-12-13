@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes as ct
+import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -56,7 +58,36 @@ def wrapper(expression: str, construct: bool) -> str:
             + expression
             + "); });"
         )
+    return boundary(body)
+
+
+def boundary(body: str) -> str:
     return _SOURCE.replace("BODY", body)
+
+
+def _symbol(code: str) -> str:
+    return "pycxx_call_" + hashlib.sha256(code.encode()).hexdigest()
+
+
+def build_library(
+    compiler: str, directory: Path, dictionary: Dictionary, codes: list[str], output: Path
+) -> None:
+    """Publish a single metadata accessor and the exact call sites this session exercised."""
+    document = json.dumps(dictionary._document(output))
+    entry = 'extern "C" __attribute__((visibility("default"))) '
+    entry += "const char *pycxx_dictionary_v1() noexcept { return " + document + "; }"
+    wrappers = [
+        code.replace("void pycxx_call(", "void " + _symbol(code) + "(", 1) for code in codes
+    ]
+    _compile(
+        compiler, directory / "dictionary.cpp", output, dictionary, "\n".join([entry, *wrappers])
+    )
+
+
+def _bind(function: Any) -> Any:
+    function.restype = None
+    function.argtypes = (ct.POINTER(Reply), ct.POINTER(ct.c_void_p))
+    return function
 
 
 def compile_call(
@@ -67,9 +98,18 @@ def compile_call(
     code: str,
 ) -> Any:
     """Include the header directly, letting the linker use its C++ ABI and symbol names."""
-    dictionary.verify()
+    if dictionary.compiled:
+        function = getattr(ct.CDLL(str(dictionary.compiled)), _symbol(code), None)
+        if function is not None:
+            return _bind(function)
     source = directory / f"call{number}.cpp"
     output = source.with_suffix(".dylib" if sys.platform == "darwin" else ".so")
+    _compile(compiler, source, output, dictionary, code)
+    return _bind(ct.CDLL(str(output)).pycxx_call)
+
+
+def _compile(compiler: str, source: Path, output: Path, dictionary: Dictionary, code: str) -> None:
+    dictionary.verify()
     source.write_text(code, encoding="utf-8")
     command = [
         compiler,
@@ -98,7 +138,3 @@ def compile_call(
     result = subprocess.run(command, text=True, capture_output=True)
     if result.returncode:
         raise CompilationError(result.stderr)
-    function = ct.CDLL(str(output)).pycxx_call
-    function.restype = None
-    function.argtypes = (ct.POINTER(Reply), ct.POINTER(ct.c_void_p))
-    return function
