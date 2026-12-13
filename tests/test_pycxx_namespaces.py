@@ -183,3 +183,16 @@ def test_a_namespaces_variable_changed_inside_an_expression_is_stored_as_an_attr
         host.Mine = SimpleNamespace()
         assert run_source(source % change, "f.C", dialect=LIB, namespace=host) == value
     assert "(m := 3) > 2" in translate(source % "(m = 3) > 2", "f.C", dialect=LIB)
+def test_a_namespace_a_program_uses_comes_before_those_the_host_has_by_itself():
+    from types import SimpleNamespace
+
+    from pycxx.runtime.namespace import HostNamespace
+
+    library = SimpleNamespace(
+        Usual=SimpleNamespace(join=lambda: "usual", only=lambda: "only"),
+        Asked=SimpleNamespace(join=lambda: "asked"),
+    )
+    host = HostNamespace(lambda: library, used=("Usual",))
+    assert host.join() == "usual"  # and remembered
+    host.use("Asked")
+    assert host.join() == "asked" and host.only() == "only"

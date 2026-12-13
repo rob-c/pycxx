@@ -449,7 +449,7 @@ class StmtParser(ExprParser):
         finally:
             self.pop()
 
-    def _using(self) -> Stmt:
+    def _using(self, member: bool = False) -> Stmt:
         where = self.take().where
         if self.accept("namespace"):
             self._used(True)
@@ -461,15 +461,15 @@ class StmtParser(ExprParser):
             self.expect(";")
             return self.alias(Typedef(where, name, ctype))
         parts = self._using_declared()
-        if len(parts) > 1 and self.at_(";") and not self.classes:
+        if len(parts) > 1 and self.at_(";") and not member:
             self.using_names[parts[-1]] = self.unaliased(parts)
         self.skip_to(";")
         return Empty(where)
 
     def _using_declared(self) -> list[str]:
         """``ns::Name`` of ``using ns::Name;``, read up to where it ends: a name a
-        using-declaration outside any class brings into scope. (One in a class, ``using
-        Base::f;``, is the class's own and is not followed.)"""
+        using-declaration brings into scope, at the top or in a function's body. (A member of
+        a class, ``using Base::f;``, is the class's own and is not followed.)"""
         self.accept("::")
         self.accept("typename")
         parts: list[str] = []

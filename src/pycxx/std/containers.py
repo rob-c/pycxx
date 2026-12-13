@@ -64,7 +64,7 @@ from .vectorvalue import native as _native_vector_value
 from .vectorvalue import numeric_input as _numeric_vector_input
 from .vectorvalue import register as _register_vector_value
 
-__all__ = ["std"]
+__all__ = ["reinterpreted", "std"]
 
 #: Exact native NumPy storage; subclasses keep their indexing and item hooks.
 _ARRAY_TYPE = np.ndarray
@@ -231,6 +231,9 @@ def _templated(text: str) -> Any:
         return _undeclared(text)
     if outer == "array":
         return _array_type(_split_arguments(inner[:-1]))
+    if outer == "tuple":
+        kinds = tuple(element_type(each) for each in _split_arguments(inner[:-1]))
+        return _tuple_class(kinds, f"tuple<{','.join(map(cpp_name, kinds))}>")
     maker = TEMPLATES.get(outer)
     return maker[tuple(_split_arguments(inner[:-1]))] if maker is not None else _undeclared(text)
 
@@ -380,7 +383,7 @@ def _converted(kind: Any, value: Any) -> Any:
     if kind is string:
         return string(value)
     if getattr(kind, "opaque", False):
-        return value
+        return _braced(kind, value) if type(value) is list else value
     if isinstance(value, kind):
         return value
     if isinstance(value, (list, tuple)) and not issubclass(kind, _Container):
@@ -388,6 +391,15 @@ def _converted(kind: Any, value: Any) -> Any:
     if issubclass(kind, _Pair):  # a pair made elsewhere - make_pair's, a tuple - as two
         return kind(*value)
     return kind(value)
+
+
+def _braced(kind: Any, values: list[Any]) -> Any:
+    """``{1, 2}`` as an element of a library's class, if there is one that takes the values."""
+    made = None if str(kind.__cpp_name__).rstrip().endswith("*") else _resolved_class(kind)
+    try:
+        return made(*values) if made is not None else values
+    except TypeError:
+        return values
 
 
 class string:
@@ -920,6 +932,21 @@ class _Vector(_Container):
         return _VectorIterator(self, at)
 
 
+def reinterpreted(held: Any, kind: str, offset: Any = 0) -> Any:
+    """``reinterpret_cast<float*>(pool.data() + 64)``: the bytes from there on, seen as numbers.
+
+    The view is into the same memory, so what is written through it is in the pool. Anything
+    but a vector or an array of numbers is handed back: an object is itself whatever the type
+    of the pointer to it.
+    """
+    block = held._data[: held._size] if isinstance(held, _Vector) else held
+    if not isinstance(block, np.ndarray) or kind not in NUMBERS:
+        return held
+    dtype = np.dtype(NUMBERS[kind])
+    raw = np.asarray(block).view(np.uint8)[int(offset) * block.itemsize :]
+    return raw[: len(raw) - len(raw) % dtype.itemsize].view(dtype)
+
+
 #: The ``char`` spellings: PyROOT reads such an element as a one-character string, and
 #: ``data()`` as the text of the whole vector, because C++'s ``data()`` is a ``char*``.
 _CHAR_TYPES = frozenset({"char", "signed char", "unsigned char"})
@@ -1316,6 +1343,35 @@ class _Pair(_Container):
         """The two members, hashed as the tuple ``__eq__`` compares - a pair may be the
         element a hashed container holds."""
         return hash(tuple(self))
+
+
+class _Tuple(tuple):  # type: ignore[type-arg]
+    """``std::tuple`` as a container holds it: each value of its own type, read by ``std::get``.
+
+    A tuple on its own is Python's, made of what it is given; an element is converted to the
+    types the container was declared with, as ``v.emplace_back(1, 2.5, true)`` converts its
+    arguments, and one nothing was given for holds each type's zero.
+    """
+
+    __slots__ = ()
+    kinds: ClassVar[tuple[Any, ...]] = ()
+
+    def __new__(cls, *values: Any) -> Any:
+        if len(values) == 1 != len(cls.kinds):  # another tuple, or a pair, to be converted
+            values = tuple(values[0])
+        if not values:
+            return super().__new__(cls, [_default(kind) for kind in cls.kinds])
+        return super().__new__(cls, map(_element, cls.kinds, values))
+
+    def __getnewargs__(self) -> Any:
+        """What a copy is made of: the values, as a declaration gives them."""
+        return tuple(self)
+
+
+@functools.cache
+def _tuple_class(kinds: tuple[Any, ...], name: str) -> type:
+    """The class of the elements of a ``std::vector<std::tuple<...>>``, one for its types."""
+    return type(name, (_Tuple,), {"__slots__": (), "kinds": kinds, "__cpp_name__": name})
 
 
 def _pair_class(first: Any, second: Any) -> type:
@@ -2077,6 +2133,13 @@ def _shuffle(first: Any, last: Any, engine: Any = None) -> None:
     shuffle_range(*_range_span(first, last, "shuffle"), engine)
 
 
+def _fill(first: Any, last: Any, value: Any) -> None:
+    """``std::fill(begin, end, value)``: every element of the span set."""
+    from .objects import fill_range
+
+    fill_range(*_range_span(first, last, "fill"), value)
+
+
 def _generate(first: Any, last: Any, generate: Any) -> None:
     """``std::generate(begin, end, gen)``: ``gen()`` called into each element in turn."""
     from .objects import generate_range
@@ -2165,6 +2228,57 @@ class equal_to(_Comparator):
 class not_equal_to(_Comparator):
     """``std::not_equal_to<T>``: ``a != b``."""
 
+
+
+class _Operation:
+    """``std::plus<T>`` and its kin: an operation on two values, its answer a ``T``.
+
+    ``plus<>`` takes the type from its arguments, as Python's operators do.
+    """
+
+    #: The operation, the array function that does it to whole ranges, and C++'s ``T``.
+    _apply: ClassVar[Callable[[Any, Any], Any]]
+    _ufunc: ClassVar[Any] = None
+    _kind: ClassVar[Any] = None
+
+    def __call__(self, first: Any, second: Any) -> Any:
+        found = type(self)._apply(first, second)
+        return found if self._kind is None else self._kind(found).item()
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        held = element_type(kind) if kind else None
+        if not isinstance(held, np.dtype):  # ``plus<>``, or of strings: what the values make
+            return cls
+        return type(cls.__name__, (cls,), {"_kind": held.type, "__module__": cls.__module__})
+
+    @property
+    def whole(self) -> tuple[Any, Any] | None:
+        """The operation on arrays and the type they have to be of, where it can be had."""
+        if self._ufunc is None or self._kind is None:
+            return None
+        return self._ufunc, np.dtype(self._kind)
+
+
+class plus(_Operation):
+    """``std::plus<T>``: ``a + b``."""
+
+    _apply = operator.add
+    _ufunc = np.add
+
+
+class minus(_Operation):
+    """``std::minus<T>``: ``a - b``."""
+
+    _apply = operator.sub
+    _ufunc = np.subtract
+
+
+class multiplies(_Operation):
+    """``std::multiplies<T>``: ``a * b``."""
+
+    _apply = operator.mul
+    _ufunc = np.multiply
 
 
 class _Adapter:
@@ -2420,6 +2534,9 @@ class _Namespace:
     greater_equal = greater_equal
     equal_to = equal_to
     not_equal_to = not_equal_to
+    plus = plus
+    minus = minus
+    multiplies = multiplies
     distance = staticmethod(_distance)
     count = staticmethod(_count)
     make_tuple = staticmethod(_make_tuple)
@@ -2430,6 +2547,7 @@ class _Namespace:
     rand = staticmethod(_stdlib.rand)
     srand = staticmethod(_stdlib.srand)
     shuffle = staticmethod(_shuffle)
+    fill = staticmethod(_fill)
     generate = staticmethod(_generate)
     next_permutation = staticmethod(_next_permutation)
 

@@ -24,6 +24,8 @@ import numpy as np
 
 from .buffers import CharBuffer as CharBuffer
 from .cells import ItemRef as ItemRef
+from .ranges import filled_at_once
+from .ranges import moved_at_once as moved_at_once
 from .valuecopy import copy_sharing as copy_sharing
 from .valuecopy import value_copy as value_copy
 
@@ -54,6 +56,8 @@ __all__ = [
     "count_if_range",
     "find_range",
     "fill_n_at",
+    "fill_range",
+    "moved_at_once",
     "advance",
     "CppException",
     "throw",
@@ -850,6 +854,13 @@ def fill_n_at(container: Any, start: Any, count: Any, value: Any) -> int:
     for index in range(at, at + int(count)):
         container[index] = value
     return at + int(count)
+
+
+def fill_range(container: Any, start: Any, stop: Any, value: Any) -> None:
+    """``std::fill(first, last, value)``: each element from ``start`` to ``stop`` set."""
+    end = len(container) if stop is None else int(stop)
+    if not filled_at_once(container, int(start), end, value):
+        fill_n_at(container, start, end - int(start), value)
 
 
 def advance(iterator: Any, count: Any) -> None:

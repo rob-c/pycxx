@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator as Iterator
 from contextlib import contextmanager as contextmanager
 
+from .apart import quoted_as_written
 from .errors import Where as Where
 
 __all__ = ["Writer", "INDENT"]
@@ -27,7 +28,7 @@ class Writer:
         self.depth = 0
 
     def line(self, text: str, where: Where | None = None) -> None:
-        self.lines.append(INDENT * self.depth + text if text else "")
+        self.lines.append(INDENT * self.depth + quoted_as_written(text) if text else "")
         self.places.append(where)
 
     def blank(self, count: int = 1) -> None:

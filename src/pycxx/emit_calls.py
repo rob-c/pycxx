@@ -73,6 +73,7 @@ from .nodes import (
 )
 from .operators import _dunder_of as _dunder_of
 from .operators import conversion as conversion
+from .program import _same_type as _same_type
 from .program import by_reference as by_reference
 from .symbols import Symbol as Symbol
 
@@ -226,6 +227,14 @@ class CallEmitter(ExprEmitter):
         if is_container(ctype):
             return self._container_of(ctype, self.braced_items(ctype, node.items))
         return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, node.items)})"
+
+    def filled_container(self, ctype: CType, items: list[Expr]) -> str:
+        """A container made of a braced list: filled with the items - or, for the one item that
+        is such a container already, ``return {v};``, a copy of it, as C++ reads that."""
+        found = self.typeof(items[0]) if len(items) == 1 else None
+        if found is not None and not found.dims and _same_type(found.value(), ctype.value()):
+            return f"value_copy({self.value(items[0])})"
+        return self._container_of(ctype, self.braced_items(ctype, items))
 
     def braced_items(self, ctype: CType, items: list[Expr]) -> str:
         """The items of a braced list that fills a container: each built as the element, where
@@ -717,6 +726,14 @@ class CallEmitter(ExprEmitter):
         count, value = self.value(node.args[1]), self.value(node.args[2])
         return f"fill_n_at({container}, {start}, {count}, {value})", P.POSTFIX
 
+    def _fill(self, func: Name, node: Call) -> Out | None:
+        """``std::fill(first, last, value)``: every element between the two set."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        value = self.value(node.args[2])
+        return f"fill_range({container}, {start}, {stop}, {value})", P.POSTFIX
+
     def _advance(self, func: Name, node: Call) -> Out | None:
         """``std::advance(it, n)``: the iterator moved ``n`` along, in place."""
         if len(node.args) != 2:
@@ -838,6 +855,7 @@ class CallEmitter(ExprEmitter):
         "for_each": _for_each,
         "count_if": _count_if,
         "find": _find,
+        "fill": _fill,
         "fill_n": _fill_n,
         "advance": _advance,
         "sprintf": _unsupported,
@@ -1002,7 +1020,7 @@ class CallEmitter(ExprEmitter):
             if is_container(ctype):
                 # ``fVec = {17., 18.}`` where ``fVec`` is a ``std::vector``: C++ picks the
                 # container's ``initializer_list`` assignment, so the target stays one.
-                return self._container_of(ctype, self.braced_items(ctype, node.items))
+                return self.filled_container(ctype, node.items)
             if ctype.scalar:
                 return self.store(ctype, node.items[0]) if node.items else zero(ctype)
         if ctype.scalar:

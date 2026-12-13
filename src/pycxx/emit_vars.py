@@ -381,7 +381,7 @@ class VariableEmitter(StmtEmitter):
         if ctype.scalar:
             return self.store(ctype, init.items[0]) if init.items else zero(ctype)
         if is_container(ctype):
-            return self._container_of(ctype, self.braced_items(ctype, init.items))
+            return self.filled_container(ctype, init.items)
         return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, init.items)})"
 
     def _converted_by_constructor(self, ctype: CType, init: Expr) -> bool:
