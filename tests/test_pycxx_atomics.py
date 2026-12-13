@@ -1,0 +1,55 @@
+"""``a = v`` of a ``std::atomic`` changes the value it keeps, and the name goes on being it.
+
+Python's ``=`` gives a name to another object. An atomic is there for several threads to
+read, so a thread that waits for ``go`` would wait for ever on the one ``go = true`` left.
+"""
+
+from __future__ import annotations
+
+from pycxx import run_source, translate
+from pycxx.std.stdlib import atomic_type
+
+#: Every kind of name an atomic is assigned through: a global's, a member's, a reference's,
+#: a pointer's, and one in the middle of an expression.
+PROGRAM = r"""
+#include <atomic>
+std::atomic<int> waiting{3};
+std::atomic<bool> go{false};
+struct Both { std::atomic<int> n{1}; std::atomic_int m{2}; void set(int k) { n = k; m = n + 1; } };
+void reset() { waiting = 0; go = true; }
+void into(std::atomic<int> &a) { a = 9; }
+int total() {
+   reset();
+   int found = waiting.load() * 10 + go.load();
+   std::atomic<int> own{1};
+   found = found * 10 + (own = 7) + 1 - own.load();
+   into(own);
+   found = found * 10 + own.load();
+   std::atomic<int> *p = &own;
+   *p = 5;
+   found = found * 10 + own.load();
+   Both both;
+   both.set(3);
+   both.m = both.m + 2;
+   return (found * 10 + both.n.load()) * 10 + both.m.load();
+}
+"""
+
+
+def test_an_atomic_assigned_to_keeps_the_value_and_stays_an_atomic() -> None:
+    assert run_source(PROGRAM, "total.cxx") == 119536
+
+
+def test_only_an_atomic_itself_is_stored_into() -> None:
+    made = translate(
+        "#include <atomic>\n"
+        "void f() { std::atomic<int> a; std::atomic<int> *p = &a; int b;\n"
+        "           p = nullptr; a = 2; b = 3; }",
+        "f.C",
+    )
+    assert "a.assigned(2)" in made and "p = None" in made and "b = 3" in made
+
+
+def test_the_atomic_a_host_makes_is_assigned_as_its_own_type() -> None:
+    kept = atomic_type("bool")(False)
+    assert kept.assigned(3) is True and kept.load() is True

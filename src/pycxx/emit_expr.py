@@ -1145,14 +1145,22 @@ class ExprEmitter(NameEmitter):
             return numeric
         if isinstance(target, Call):
             return self.call_assignment(node, result)
-        if node.op == "=" and isinstance(target, Name) and (
-            _assigned_into(self.typeof(target))
-            or _filled_with_number(self.typeof(target), self.typeof(node.value))
+        kept = self._kept_object_assignment(node) if node.op == "=" else None
+        if kept is not None or not self._held_through(target):
+            return kept
+        return self.store_expression(target, self.assigned_value(node))[0]
+
+    def _kept_object_assignment(self, node: Assign) -> str | None:
+        """``a = v`` of an object that takes the value and goes on being itself, if it is one."""
+        target = node.target
+        ctype = self.typeof(target)
+        if _is_atomic(ctype):
+            return f"{self.at(target, P.POSTFIX)}.assigned({self.value(node.value)})"
+        if isinstance(target, Name) and (
+            _assigned_into(ctype) or _filled_with_number(ctype, self.typeof(node.value))
         ):
             return f"assign_into({self.value(target)}, {self.value(node.value)})"
-        if not self._held_through(target):
-            return None
-        return self.store_expression(target, self.assigned_value(node))[0]
+        return None
 
     def _numeric_vector_assignment(self, node: Assign) -> str | None:
         if node.op != "=":
@@ -1594,6 +1602,15 @@ def _holds_value(ctype: CType) -> bool:
         return True
     held = ctype.args[0] if ctype.is_smart and ctype.args else None
     return isinstance(held, CType) and (held.scalar or held.is_string)
+
+
+def _is_atomic(ctype: CType | None) -> bool:
+    """Is ``ctype`` a ``std::atomic``, whose ``=`` changes the value it keeps? Every thread
+    reads that one object, so its name is never bound to another."""
+    if ctype is None or ctype.pointer:
+        return False
+    name = ctype.name.split("::")[-1]
+    return name.split("<")[0] == "atomic" or (name.startswith("atomic_") and name != "atomic_flag")
 
 
 def _assigned_into(ctype: CType | None) -> bool:

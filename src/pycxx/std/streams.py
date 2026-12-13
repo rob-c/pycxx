@@ -17,6 +17,8 @@ import sys
 from typing import Any as Any
 from typing import TextIO as TextIO
 
+from .turns import STDERR, STDOUT, Turns
+
 __all__ = [
     "ostream",
     "ostringstream",
@@ -86,8 +88,11 @@ def _written_by_itself(stream: ostream, value: Any) -> None:
 class Manipulator:
     """``std::endl``, ``std::setw(8)`` and the rest: a change to a stream's format state."""
 
-    def __init__(self, name: str, **changes: Any) -> None:
+    def __init__(self, name: str, text: str = "", **changes: Any) -> None:
         self.name = name
+        #: What it writes. It is written from here and not through the stream's state, which
+        #: the threads writing to one stream share: one would take another's end of line.
+        self.text = text
         self.changes = changes
 
     def __repr__(self) -> str:
@@ -98,7 +103,7 @@ class Manipulator:
             setattr(stream, key, value)
 
 
-endl = Manipulator("endl", _pending="\n")
+endl = Manipulator("endl", "\n")
 flush = Manipulator("flush")
 fixed = Manipulator("fixed", floatfield="fixed")
 scientific = Manipulator("scientific", floatfield="scientific")
@@ -146,7 +151,9 @@ def _object_text(value: Any) -> str:
 class ostream:
     """A C++ output stream over a Python text file: ``<<`` writes, as C++ would format it."""
 
-    def __init__(self, target: TextIO | None = None, name: str = "stdout") -> None:
+    def __init__(
+        self, target: TextIO | None = None, name: str = "stdout", turns: Turns | None = None
+    ) -> None:
         self._target = target
         self._name = name
         self.floatfield: str | None = None
@@ -159,7 +166,8 @@ class ostream:
         self._width = 0
         self.digits = 6
         self.fill = " "
-        self._pending = ""
+        #: The turns threads take at its lines, for a stream they share without asking.
+        self._turns = turns
 
     @property
     def target(self) -> Any:
@@ -171,9 +179,8 @@ class ostream:
     def __lshift__(self, value: Any) -> ostream:
         if isinstance(value, Manipulator):
             value.apply(self)
-            if self._pending:
-                self.target.write(self._pending)
-                self._pending = ""
+            if value.text:
+                self.write(value.text)
             return self
         writer = _formatter(value)
         if writer is not None:
@@ -184,7 +191,10 @@ class ostream:
         return self
 
     def write(self, text: str) -> None:
-        self.target.write(text)
+        if self._turns is None:
+            self.target.write(text)
+        else:
+            self._turns.write(self.target, text)
 
     def pad(self, text: str) -> str:
         width, self._width = self._width, 0
@@ -383,13 +393,13 @@ class ofstream(ostream):
         self.close()
 
 
-cout = ostream(None, "stdout")
-cerr = ostream(None, "stderr")
-clog = ostream(None, "stderr")
+cout = ostream(None, "stdout", STDOUT)
+cerr = ostream(None, "stderr", STDERR)
+clog = ostream(None, "stderr", STDERR)
 
 
 #: ``std::ends``: the NUL that ends a C string in a buffer, written where ``endl`` ends a line.
-ends = Manipulator("ends", _pending="\0")
+ends = Manipulator("ends", "\0")
 #: ``std::hexfloat``: a floating-point value written as C++'s hexadecimal form.
 hexfloat = Manipulator("hexfloat", floatfield="hex")
 

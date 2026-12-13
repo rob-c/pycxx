@@ -16,6 +16,8 @@ import threading
 import time
 from typing import Any as Any
 
+from .turns import STDERR, STDOUT
+
 __all__ = [
     "thread",
     "mutex",
@@ -47,6 +49,15 @@ def _processors() -> int:
     return os.cpu_count() or 0
 
 
+def _run(function: Any, args: tuple[Any, ...]) -> None:
+    """What a thread runs: its function, and then its turns at the standard streams given up."""
+    try:
+        function(*args)
+    finally:
+        STDOUT.leave()
+        STDERR.leave()
+
+
 class thread:
     """``std::thread(f, args...)``: ``f(args...)`` running, from the moment it is made.
 
@@ -66,7 +77,7 @@ class thread:
             # longer joins it. roottest's ttree_write builds one inside make_shared<std::thread>.
             self._thread, function._thread = function._thread, None
         elif function is not None:
-            self._thread = threading.Thread(target=function, args=args, daemon=True)
+            self._thread = threading.Thread(target=_run, args=(function, args), daemon=True)
             self._thread.start()
 
     @staticmethod
@@ -175,6 +186,11 @@ class atomic:
     def store(self, value: Any) -> None:
         with self._lock:
             self._value = value
+
+    def assigned(self, value: Any) -> Any:
+        """``a = v``: the value stored, which is what C++'s ``operator=`` gives back."""
+        self.store(value)
+        return value
 
     def fetch_add(self, delta: Any) -> Any:
         with self._lock:

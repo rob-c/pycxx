@@ -344,3 +344,14 @@ def test_an_object_becomes_a_whole_number_by_the_operator_its_class_has() -> Non
     assert "k = int(bool(b))" in python
     with pytest.raises(Refusal, match="a conversion of N to long"):
         translate(classes + "void f(N n) { long i = n; }", "f.cxx", LAB)
+def test_a_string_class_given_what_a_library_answers_is_made_of_it() -> None:
+    """``s = h->Label()`` keeps ``s`` the class it was declared: what the library answers with
+    may be a plain string, or another of the class that C++ copies."""
+    source = "void f(LabHist *h) { LabText s = h->Label(); s = h->Title(); s = \"x\"; s.Cut(1); }"
+    texts = Dialect(**{
+        **{field: getattr(LAB, field) for field in LAB.__dataclass_fields__},
+        "name": "lab-texts", "string_classes": frozenset({"LabText"}),
+    })  # fmt: skip
+    python = translate(source, "f.cxx", texts)
+    assert "s = LAB.LabText(h.Title())" in python
+    assert "s = LAB.LabText('x')" in python
