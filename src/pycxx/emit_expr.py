@@ -1076,7 +1076,7 @@ class ExprEmitter(NameEmitter):
         if stepped is not None:
             return stepped
         delta = "1" if node.op == "++" else "-1"
-        moved = self._pointer_step(node)
+        moved = self._atomic_step(node) or self._pointer_step(node)
         if moved is not None:
             return moved
         name = self.local_name(node.operand)
@@ -1085,6 +1085,15 @@ class ExprEmitter(NameEmitter):
             return (f"({step} - {delta})", P.ADD) if node.postfix else (step, P.ATOM)
         helper = "postinc" if node.postfix else "preinc"
         return f"{helper}({self.reference(node.operand)}, {delta})", P.POSTFIX
+
+    def _atomic_step(self, node: Unary) -> Out | None:
+        """``n++`` of an atomic, where its value is used: one change of the value it keeps, which
+        no other thread comes between, and the name still the atomic's; or ``None``."""
+        if not _is_atomic(self.typeof(node.operand)):
+            return None
+        change, undone = ("fetch_add", "+") if node.op == "++" else ("fetch_sub", "-")
+        before = f"{self.at(node.operand, P.POSTFIX)}.{change}(1)"
+        return (before, P.POSTFIX) if node.postfix else (f"{before} {undone} 1", P.ADD)
 
     def _stepped(self, node: Unary) -> Out | None:
         """``(++c)--``, and ``++(i++)`` of an iterator: an increment of what an increment gave.

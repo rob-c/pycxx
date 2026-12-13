@@ -2,8 +2,8 @@
 
 A translation is filed under the hash of everything it depends on: the
 program's text and path, the text of every local header it read, the
-translator's own source, and the dialect it was translated in with the
-source of the code that defines it - so a changed program, a changed header
+translator's own source, the names its runtime has, and the dialect it was
+translated in with the source of the code that defines it - so a changed program, a changed header
 or a new version of the translator each translate afresh, and nothing stale
 is ever run. The directory is ``$XRDROOT_CINT_CACHE``, or
 ``~/.cache/xrdroot/cint``. A cache that cannot be written is simply not used.
@@ -57,7 +57,8 @@ def _hash(*parts: str) -> str:
 def key(source: str, file: str, dialect: Dialect | None = None) -> str:
     """The name a translation of ``source`` from ``file`` in ``dialect`` is filed under."""
     chosen = dialect or active()
-    return _hash(_translator_digest(chosen.sources), chosen.name, _placed(file), source)
+    names = " ".join(sorted(chosen.runtime_names))  # which names are the runtime's own
+    return _hash(_translator_digest(chosen.sources), chosen.name, names, _placed(file), source)
 
 
 def _placed(file: str) -> str:

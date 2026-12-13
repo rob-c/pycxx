@@ -6,6 +6,8 @@ read, so a thread that waits for ``go`` would wait for ever on the one ``go = tr
 
 from __future__ import annotations
 
+import pytest
+
 from pycxx import run_source, translate
 from pycxx.std.stdlib import atomic_type
 
@@ -38,6 +40,34 @@ int total() {
 
 def test_an_atomic_assigned_to_keeps_the_value_and_stays_an_atomic() -> None:
     assert run_source(PROGRAM, "total.cxx") == 119536
+
+
+STEPS = r"""
+#include <atomic>
+#include <cstdio>
+static std::atomic<int> done;
+struct Held { std::atomic<int> n{4}; };
+int next() { return done++; }
+void steps() {
+   done = 0;
+   int first = next(), second = next();
+   int third = ++done, back = done--, under = --done;
+   printf("%d %d %d %d %d %d\n", first, second, third, back, under, done.load());
+   Held held;
+   int kept = held.n++ * 10 + --held.n;
+   std::atomic<long> big{7};
+   long most = big++;
+   done = 8;
+   printf("%d %d %ld %ld %d\n", kept, held.n.load(), most, big.load(), done.load());
+}
+"""
+
+
+def test_an_atomic_counted_where_its_value_is_used_stays_an_atomic(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_source(STEPS, "steps.C")
+    assert capsys.readouterr().out == "0 1 3 3 1 1\n44 4 7 8 8\n"
 
 
 def test_only_an_atomic_itself_is_stored_into() -> None:

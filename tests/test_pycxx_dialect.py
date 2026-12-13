@@ -14,6 +14,7 @@ import sys
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -191,6 +192,16 @@ def test_cached_translations_are_kept_apart_by_dialect(tmp_path) -> None:
     assert Path(cache.directory()).parent == tmp_path
 
 
+def test_a_translation_is_made_again_when_the_runtime_has_a_name_it_had_not() -> None:
+    """A name the runtime lacks is looked for in the library, and found there no more once the
+    runtime has one: a translation kept from before would go on asking the library."""
+    from pycxx import cache
+
+    more = replace(LAB, runtime_names=LAB.runtime_names | {"Note"})
+    assert cache.key("", "a.C", LAB) == cache.key("", "a.C", replace(LAB))
+    assert cache.key("", "a.C", LAB) != cache.key("", "a.C", more)
+
+
 def test_a_macro_the_dialect_refuses_is_defined_and_refused_where_it_is_used() -> None:
     source = '#include "lab/units.h"\n#ifdef FURLONGS\nint f() { return FURLONGS(2); }\n#endif\n'
     with pytest.raises(Refusal, match="FURLONGS, a unit no lab measures in"):
@@ -355,3 +366,18 @@ def test_a_string_class_given_what_a_library_answers_is_made_of_it() -> None:
     python = translate(source, "f.cxx", texts)
     assert "s = LAB.LabText(h.Title())" in python
     assert "s = LAB.LabText('x')" in python
+
+
+def test_a_function_the_library_s_classes_have_too_is_the_object_s_own_in_a_method() -> None:
+    """C++ looks in the class before the namespace, unless it is told to with ``::``; a class
+    that is not the library's, and a static method, have none of the library's members."""
+    source = """
+    class Mine : public LabHist { public: void own() { Note(1); }
+       void free() { ::Note(2); } static void none() { Note(3); } };
+    class Plain { public: void go() { Note(4); } };
+    """
+    noting = replace(LAB, runtime_names=LAB.runtime_names | {"Note"})
+    told = translate(source, dialect=replace(noting, member_functions=frozenset({"Note"})))
+    assert "getattr(self, 'Note', Note)(1)" in told
+    assert told.count("getattr(") == 1
+    assert "getattr(" not in translate(source, dialect=noting)
