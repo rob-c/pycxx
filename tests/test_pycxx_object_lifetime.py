@@ -87,6 +87,14 @@ def test_a_class_without_statics_has_no_static_write_to_redirect():
     assert "__setattr__" not in python
 
 
+def test_a_static_nothing_may_write_needs_no_write_redirected():
+    """A constant is the class's for good; a pointer to one is a variable like any other."""
+    python = translate("struct K { static const int k = 2; constexpr static double q = 0.5; };")
+    assert "k = 2" in python and "__setattr__" not in python
+    python = translate("struct P { static const char *name; static const int k = 2; };")
+    assert "_cxx_statics_ = ['name']" in python and "__setattr__" in python
+
+
 def test_a_class_without_a_destructor_gets_no_finalizer():
     """Nothing is emitted to run at collection, so an instance is collected as any Python one."""
     python = translate("class Plain { public: int f; };\n", "plain.cxx")
