@@ -78,8 +78,9 @@ def _formatter(value: Any) -> Any:
 class Manipulator:
     """``std::endl``, ``std::setw(8)`` and the rest: a change to a stream's format state."""
 
-    def __init__(self, name: str, **changes: Any) -> None:
+    def __init__(self, name: str, *, flushes: bool = False, **changes: Any) -> None:
         self.name = name
+        self.flushes = flushes
         self.changes = changes
 
     def __repr__(self) -> str:
@@ -90,8 +91,8 @@ class Manipulator:
             setattr(stream, key, value)
 
 
-endl = Manipulator("endl", _pending="\n")
-flush = Manipulator("flush")
+endl = Manipulator("endl", flushes=True, _pending="\n")
+flush = Manipulator("flush", flushes=True)
 fixed = Manipulator("fixed", floatfield="fixed")
 scientific = Manipulator("scientific", floatfield="scientific")
 defaultfloat = Manipulator("defaultfloat", floatfield=None)
@@ -135,6 +136,10 @@ def _object_text(value: Any) -> str:
     return str(value)
 
 
+#: The streams a program is given, by the Python stream each writes to.
+STANDARD = {"stdout": "cout", "stderr": "cerr"}
+
+
 class ostream:
     """A C++ output stream over a Python text file: ``<<`` writes, as C++ would format it."""
 
@@ -160,12 +165,17 @@ class ostream:
             return self._target
         return getattr(sys, self._name)
 
+    def __repr__(self) -> str:
+        return f"<std::{STANDARD.get(self._name, 'ostream')}>"
+
     def __lshift__(self, value: Any) -> ostream:
         if isinstance(value, Manipulator):
             value.apply(self)
             if self._pending:
                 self.target.write(self._pending)
                 self._pending = ""
+            if value.flushes:
+                self.flush()
             return self
         writer = _formatter(value)
         if writer is not None:
@@ -240,6 +250,9 @@ class ostream:
         self.floatfield = None
 
     def flush(self) -> ostream:
+        """``flush``: what was written handed on, so that it is out before anything that writes
+        to the same place another way - which a line ended by ``"\\n"`` need not be."""
+        self.target.flush()
         return self
 
     def put(self, char: Any) -> ostream:
@@ -271,6 +284,9 @@ class ostringstream(ostream):
 
     def write(self, text: str) -> None:
         self._parts.append(text)
+
+    def flush(self) -> ostream:
+        return self  # the string is all there is
 
     def str(self, text: Any = None) -> str:
         if text is not None:

@@ -2091,26 +2091,6 @@ def _next_permutation(first: Any, last: Any) -> bool:
     return next_permutation_range(*_range_span(first, last, "next_permutation"))
 
 
-class _Stream:
-    """``std::cout`` and ``std::cerr``: what ``<<`` is given, written as text."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def __lshift__(self, value: Any) -> _Stream:
-        import sys
-
-        target = sys.stdout if self._name == "cout" else sys.stderr
-        target.write(str(value))
-        return self
-
-    def flush(self) -> None:
-        """``flush``: every write goes out as it is made."""
-
-    def __repr__(self) -> str:
-        return f"<std::{self._name}>"
-
-
 class _Comparator:
     """``std::less<T>`` and its kin: a comparison a container or an algorithm is handed.
 
@@ -2261,9 +2241,9 @@ class priority_queue(_Adapter):
 
 class _Namespace:
     """``ROOT.std``: the containers, the streams, and a refusal by name for the rest of it."""
-    cout = _Stream("cout")
-    cerr = _Stream("cerr")
-    endl = "\n"
+    cout = _streams.cout
+    cerr = _streams.cerr
+    endl = _streams.endl
     vector = TEMPLATES["vector"]
     map = TEMPLATES["map"]
     pair = TEMPLATES["pair"]
