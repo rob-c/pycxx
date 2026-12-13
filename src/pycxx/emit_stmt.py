@@ -34,6 +34,9 @@ from .loops import (
     cases as cases,
 )
 from .loops import (
+    does_nothing as does_nothing,
+)
+from .loops import (
     ends_in_jump as ends_in_jump,
 )
 from .loops import (
@@ -681,13 +684,22 @@ class StmtEmitter(CallEmitter):
         if stop is None:
             return False
         stride = "" if step == 1 else f", {step}"
-        written = active().counted_loop
-        if written is not None and written(self, node, decl, f"range({start}, {stop}{stride})"):
-            return True
-        symbol = self.declare(decl.name, "local", decl.ctype)
-        self.out.line(f"for {symbol.py} in range({start}, {stop}{stride}):", node.where)
-        self.loop_body(node.body, Loop("loop"))
+        self._counted_body(node, decl, f"range({start}, {stop}{stride})")
         return True
+
+    def _counted_body(self, node: For, decl: VarDecl, turns: str) -> None:
+        """The loop over ``turns``, or where its body is empty the bounds alone: the counter is
+        the loop's own, so nothing is left of a loop that does nothing but count. C++ programs
+        count so to pass the time, a million turns at once, which Python cannot afford."""
+        if does_nothing(node.body):
+            self.out.line(turns, node.where)
+            return
+        written = active().counted_loop
+        if written is not None and written(self, node, decl, turns):
+            return
+        symbol = self.declare(decl.name, "local", decl.ctype)
+        self.out.line(f"for {symbol.py} in {turns}:", node.where)
+        self.loop_body(node.body, Loop("loop"))
 
     def _countable(self, decl: VarDecl, bound: Expr, node: For) -> bool:
         if not decl.ctype.integral or decl.name in self.cell_names():
