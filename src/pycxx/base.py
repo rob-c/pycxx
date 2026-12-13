@@ -74,6 +74,9 @@ class EmitterBase:
         self.stream_writers: dict[str, str] = {}
         #: The macro's other operators defined outside a class, by name, with Python names.
         self.free_ops: dict[str, list[FreeOperator]] = free_operators(program)
+        #: The program's functions that programs run before have more overloads of, which a call
+        #: may go to and this translation does not see: what such a call returns is not known.
+        self.shared: frozenset[str] = frozenset()
         #: The call a loop written all at once makes for every turn, and the name of how many.
         self.vector_draw: Any = None
         self.vector_count: str | None = None

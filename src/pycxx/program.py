@@ -89,7 +89,7 @@ from .nodes import (
 )
 
 __all__ = [
-    "Program", "ClassInfo", "children", "walk", "by_reference", "sized"
+    "Program", "ClassInfo", "children", "walk", "by_reference", "parameters_key", "sized"
 ]
 
 def children(node: Any) -> Iterator[Node]:
@@ -164,6 +164,11 @@ def _overload_key(func: Function) -> tuple[Any, ...]:
     """What tells one overload of a name from another: its parameters, its constness, its kind."""
     return (func.name, tuple(_same_type_key(param.ctype) for param in func.params),
             func.const, func.kind)  # fmt: skip
+
+
+def parameters_key(func: Function) -> str:
+    """A function's parameters' types, which no other of its name in its scope can have."""
+    return str(tuple(_same_type_key(param.ctype) for param in func.params))
 
 
 def _same_type_key(ctype: CType) -> tuple[Any, ...]:
@@ -292,7 +297,7 @@ class Program:
                 inner = (*where, *decl.name.split("::")) if decl.name else where
                 self._flatten(decl.body, inner)
                 continue
-            if isinstance(decl, ClassDecl):
+            if isinstance(decl, (ClassDecl, Function)):
                 decl.namespace = where
             if isinstance(decl, ClassDecl) and decl.specialises is not None and not decl.template:
                 decl = self.templates.explicit(decl)

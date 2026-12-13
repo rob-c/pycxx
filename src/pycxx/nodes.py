@@ -450,6 +450,8 @@ class Function(Stmt):
     scope_args: list[Any] = field(default_factory=list)
     #: A member declared private or protected: how ``.Class`` reaches it.
     hidden: bool = False
+    #: The namespaces the function is declared inside, as a class's are.
+    namespace: tuple[str, ...] = ()
 
 
 @dataclass(eq=False)

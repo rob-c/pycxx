@@ -113,9 +113,13 @@ class HostNamespace:
             return module
 
     def use(self, dotted: str) -> None:
-        """``using namespace A::B;`` of a program: ``A.B`` looked in too, from now on."""
-        if dotted not in self._namespaces:
-            object.__setattr__(self, "_namespaces", (*self._namespaces, dotted))
+        """``using namespace A::B;`` of a program: ``A.B`` looked in from now on, and before
+        the namespaces it did not name. Two it did name cannot both have the name it uses,
+        which would be ambiguous in C++, but one of the host's own choosing may."""
+        others = tuple(used for used in self._namespaces if used != dotted)
+        if self._namespaces != (dotted, *others):
+            object.__setattr__(self, "_namespaces", (dotted, *others))
+            self._resolved.clear()
 
     def _used(self, namespace: Any, name: str) -> Any:
         """``name`` from a used namespace, declared or provided - or the refusal the
