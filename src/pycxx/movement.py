@@ -71,7 +71,13 @@ class Movement:
         self._references: dict[str, set[str]] = {}
         #: The variables a library may have kept the addresses of.
         self._kept: set[str] = set()
+        #: The program's functions whose names are used as values, not called: what a pointer
+        #: to a function may be of.
+        self._pointed: list[Node] = []
+        called = {id(node.func) for node in walk(program.unit) if isinstance(node, Call)}
         for node in walk(program.unit):
+            if id(node) not in called:
+                self._pointed += self._callable(node)
             if isinstance(node, VarDecl):
                 self._note(node)
             elif isinstance(node, Unary) and node.op == "&":
@@ -171,8 +177,7 @@ class Movement:
                 return list(self.program.methods_called(func.name))
             if isinstance(func, Name):
                 return [*self._runnable.get(func.last, []), *self._functions(func.last)]
-            # ``which()()`` and ``table[2]()``: any function there is, for all that this knows.
-            return [each for name in self.program.functions for each in self._functions(name)]
+            return self._pointed  # ``which()()`` and ``table[2]()``: any of them, for all it knows
         if isinstance(node, (New, VarDecl)):
             return list(self.program.methods_called(node.ctype.name))
         if isinstance(node, (Assign, Binary, Unary)):
