@@ -107,6 +107,7 @@ from .program import by_reference as by_reference
 from .program import walk as walk
 from .sizes import layout as layout
 from .symbols import Scope as Scope
+from .symbols import member_name as member_name
 from .typeids import polymorphic as polymorphic
 from .typeids import qualified_names as qualified_names
 from .typeids import spelled as spelled
@@ -913,7 +914,7 @@ class ExprEmitter(NameEmitter):
         if isinstance(target, Index):
             return f"ItemRef({self.value(target.obj)}, {self.value(target.index)})"
         if isinstance(target, Member):
-            return f"AttrRef({self.value(target.obj)}, {target.name!r})"
+            return f"AttrRef({self.value(target.obj)}, {self.stored_name(target)!r})"
         found = self._name_reference(target) if isinstance(target, Name) else None
         if found is not None:
             return found
@@ -1191,7 +1192,8 @@ class ExprEmitter(NameEmitter):
             obj, index = self.value(target.obj), self.value(target.index)
             return f"set_item({obj}, {index}, {value})", P.POSTFIX
         if isinstance(target, Member):
-            return f"set_attr({self.value(target.obj)}, {target.name!r}, {value})", P.POSTFIX
+            obj, name = self.value(target.obj), self.stored_name(target)
+            return f"set_attr({obj}, {name!r}, {value})", P.POSTFIX
         if self._held_through(target):
             assert isinstance(target, Unary)
             return f"store_through({self.value(target.operand)}, {value})", P.POSTFIX
@@ -1219,7 +1221,26 @@ class ExprEmitter(NameEmitter):
         obj = "self" if isinstance(node.obj, This) else self.at(node.obj, P.POSTFIX)
         if node.name.startswith("~"):
             return self._destructor(node, obj), P.POSTFIX
-        return self.attribute(obj, node.name) + self.targs(node.targs), P.POSTFIX
+        return self.attribute(obj, self.stored_name(node)) + self.targs(node.targs), P.POSTFIX
+
+    def stored_name(self, node: Member) -> str:
+        """The attribute the member ``node`` names is kept as: its own name, but the one its
+        class was written with for a member of the program's called ``in`` or ``from``. A
+        library's object has the names it has, which ``getattr`` reaches."""
+        if not keyword.iskeyword(node.name):
+            return node.name
+        owner = self.typeof(node.obj)
+        declared = owner is not None and self._has_member(owner.name, node.name)
+        return member_name(node.name) if declared else node.name
+
+    def _has_member(self, klass: str, name: str) -> bool:
+        """Does the program's class ``klass``, or one it derives from, declare a member ``name``?"""
+        info = self.program.classes.get(klass)
+        if info is None:
+            return False
+        if name in info.fields or name in info.statics or name in info.methods:
+            return True
+        return any(self._has_member(base.ctype.name, name) for base in info.decl.bases)
 
     def _destructor(self, node: Member, obj: str) -> str:
         """``p->~A()`` of a class of the program's: its destructor's body run, or nothing
