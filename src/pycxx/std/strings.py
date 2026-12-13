@@ -17,6 +17,7 @@ from .buffers import CharBuffer as CharBuffer
 from .buffers import pointer_diff as pointer_diff
 from .buffers import put_char as put_char
 from .buffers import text_into as text_into
+from .ranges import combined_at_once, copied_at_once
 
 __all__ = [
     "with_char",
@@ -283,15 +284,26 @@ def _same(item: Any) -> Any:
     return item
 
 
-def transformed(source: Any, start: Any, stop: Any, target: Any, at: Any, op: Any) -> Any:
+def transformed(source: Any, start: Any, stop: Any, target: Any, at: Any, op: Any,
+                other: Any = None, begin: Any = 0) -> Any:  # fmt: skip
     """``std::transform(first, last, out, op)``: ``target`` with ``op`` of each source item.
 
     A string is rebuilt, one ``char`` (a number) at a time, and handed back
     for the translation to store; a container is written in place. With no
-    ``op`` it is ``std::copy``.
+    ``op`` it is ``std::copy``, and with an ``other`` range, read from ``begin`` on,
+    ``op`` is of an item of each.
     """
-    if op is None:
-        op = _same
+    if other is not None:
+        count = (len(source) if stop is None else int(stop)) - int(start)
+        ranges = (source, int(start)), (other, int(begin)), (target, int(at))
+        return _combined(ranges, count, op)
+    if op is None and copied_at_once(source, int(start), stop, target, int(at)):
+        return target
+    return _each(source, start, stop, target, at, _same if op is None else op)
+
+
+def _each(source: Any, start: Any, stop: Any, target: Any, at: Any, op: Any) -> Any:
+    """``std::transform`` of one range, an item at a time."""
     if isinstance(source, str) or isinstance(target, str):
         codes = [ord(c) for c in cstr(source)][int(start) : stop]
         made = "".join(chr(int(op(code)) % 256) for code in codes)
@@ -300,6 +312,16 @@ def transformed(source: Any, start: Any, stop: Any, target: Any, at: Any, op: An
     items = list(source[int(start) : stop])
     for offset, item in enumerate(items):
         target[int(at) + offset] = op(item)
+    return target
+
+
+def _combined(ranges: tuple[tuple[Any, int], ...], count: int, op: Any) -> Any:
+    """``std::transform`` of two ranges: ``op`` of their items, pair by pair."""
+    (first, one), (second, two), (target, at) = ranges
+    whole = getattr(op, "whole", None)
+    if whole is None or not combined_at_once(ranges, count, *whole):
+        for offset in range(count):
+            target[at + offset] = op(first[one + offset], second[two + offset])
     return target
 
 

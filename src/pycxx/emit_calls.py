@@ -700,6 +700,14 @@ class CallEmitter(ExprEmitter):
         count, value = self.value(node.args[1]), self.value(node.args[2])
         return f"fill_n_at({container}, {start}, {count}, {value})", P.POSTFIX
 
+    def _fill(self, func: Name, node: Call) -> Out | None:
+        """``std::fill(first, last, value)``: every element between the two set."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        value = self.value(node.args[2])
+        return f"fill_range({container}, {start}, {stop}, {value})", P.POSTFIX
+
     def _advance(self, func: Name, node: Call) -> Out | None:
         """``std::advance(it, n)``: the iterator moved ``n`` along, in place."""
         if len(node.args) != 2:
@@ -821,6 +829,7 @@ class CallEmitter(ExprEmitter):
         "for_each": _for_each,
         "count_if": _count_if,
         "find": _find,
+        "fill": _fill,
         "fill_n": _fill_n,
         "advance": _advance,
         "sprintf": _unsupported,

@@ -162,18 +162,36 @@ def arithmetic_result(left: CType | None, right: CType | None) -> CType | None:
     return INT  # pragma: no cover - every rank is some type's
 
 
-def _named_type(text: str) -> CType:
+def _named_type(text: str, owner: CType | None = None) -> CType:
     """The type a dialect's ``method_returns`` names, as a declaration would spell it.
 
     A table entry is a class's name (``TMatrixD``) or a pointer to one written with the ``*`` a
     declaration has - ``Double_t*``, which a graph's ``GetX`` answers - and a pointer is what
     makes a range of it: ``std::is_sorted(g.GetX(), g.GetX() + n)`` needs the return type to say
     so, or the range is refused. A typedef is looked through as a declaration's is, so an entry
-    naming ``Int_t`` is the ``int`` every arithmetic rule here is written against.
+    naming ``Int_t`` is the ``int`` every arithmetic rule here is written against. ``T`` is the
+    first template argument of the class whose method or member it is, and an entry may be of a
+    template itself: ``Tensor<int>``.
     """
     starred = text.rstrip().endswith("*")
     base = text.rstrip().rstrip("*").strip() if starred else text
-    return CType(canonical(base), pointer=int(starred))
+    held = owner.args[0] if base == "T" and owner is not None and owner.args else None
+    if isinstance(held, CType):
+        return replace(held, pointer=held.pointer + int(starred))
+    name, _, inner = base.partition("<")
+    args: list[Any] = [_named_type(inner.removesuffix(">"))] if inner else []
+    return CType(canonical(name), args, pointer=int(starred))
+
+
+def _stored_numbers(owner: CType | None) -> CType | None:
+    """What ``data()`` of a ``std::vector`` of numbers points to, so that ``v.data() + n`` is
+    the numbers from ``n`` on, not ``n`` added to every one. A ``char`` vector's is text."""
+    if owner is None or owner.name not in ("vector", "std::vector") or not owner.args:
+        return None
+    held = owner.args[0]
+    if not isinstance(held, CType) or not held.scalar or held.name in ("char", "bool"):
+        return None
+    return held.pointed()
 
 
 def _made_field(func: Member) -> CType | None:
@@ -453,8 +471,11 @@ class Inference(EmitterBase):
             return held
         info = self.program.classes.get(owner.name) if owner is not None else None
         if info is None:
+            stored = _stored_numbers(owner) if func.name == "data" else None
+            if stored is not None:
+                return stored
             kept = active().method_returns.get((owner.name, func.name)) if owner else None
-            return _named_type(kept) if kept is not None else _made_field(func)
+            return _named_type(kept, owner) if kept is not None else _made_field(func)
         methods = info.methods.get(func.name, [])
         return methods[0].returns if methods else None
 
@@ -477,7 +498,8 @@ class Inference(EmitterBase):
             return None
         info = self.program.classes.get(owner.name)
         if info is None:
-            return None
+            kept = active().data_members.get((owner.name, node.name))
+            return _named_type(kept, owner) if kept is not None else None
         found = info.fields.get(node.name) or info.statics.get(node.name)
         return found.ctype if found is not None else None
 

@@ -381,7 +381,7 @@ def _converted(kind: Any, value: Any) -> Any:
     if kind is string:
         return string(value)
     if getattr(kind, "opaque", False):
-        return value
+        return _braced(kind, value) if type(value) is list else value
     if isinstance(value, kind):
         return value
     if isinstance(value, (list, tuple)) and not issubclass(kind, _Container):
@@ -389,6 +389,15 @@ def _converted(kind: Any, value: Any) -> Any:
     if issubclass(kind, _Pair):  # a pair made elsewhere - make_pair's, a tuple - as two
         return kind(*value)
     return kind(value)
+
+
+def _braced(kind: Any, values: list[Any]) -> Any:
+    """``{1, 2}`` as an element of a library's class, if there is one that takes the values."""
+    made = None if str(kind.__cpp_name__).rstrip().endswith("*") else _resolved_class(kind)
+    try:
+        return made(*values) if made is not None else values
+    except TypeError:
+        return values
 
 
 class string:
@@ -2122,6 +2131,13 @@ def _shuffle(first: Any, last: Any, engine: Any = None) -> None:
     shuffle_range(*_range_span(first, last, "shuffle"), engine)
 
 
+def _fill(first: Any, last: Any, value: Any) -> None:
+    """``std::fill(begin, end, value)``: every element of the span set."""
+    from .objects import fill_range
+
+    fill_range(*_range_span(first, last, "fill"), value)
+
+
 def _generate(first: Any, last: Any, generate: Any) -> None:
     """``std::generate(begin, end, gen)``: ``gen()`` called into each element in turn."""
     from .objects import generate_range
@@ -2210,6 +2226,57 @@ class equal_to(_Comparator):
 class not_equal_to(_Comparator):
     """``std::not_equal_to<T>``: ``a != b``."""
 
+
+
+class _Operation:
+    """``std::plus<T>`` and its kin: an operation on two values, its answer a ``T``.
+
+    ``plus<>`` takes the type from its arguments, as Python's operators do.
+    """
+
+    #: The operation, the array function that does it to whole ranges, and C++'s ``T``.
+    _apply: ClassVar[Callable[[Any, Any], Any]]
+    _ufunc: ClassVar[Any] = None
+    _kind: ClassVar[Any] = None
+
+    def __call__(self, first: Any, second: Any) -> Any:
+        found = type(self)._apply(first, second)
+        return found if self._kind is None else self._kind(found).item()
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        held = element_type(kind) if kind else None
+        if not isinstance(held, np.dtype):  # ``plus<>``, or of strings: what the values make
+            return cls
+        return type(cls.__name__, (cls,), {"_kind": held.type, "__module__": cls.__module__})
+
+    @property
+    def whole(self) -> tuple[Any, Any] | None:
+        """The operation on arrays and the type they have to be of, where it can be had."""
+        if self._ufunc is None or self._kind is None:
+            return None
+        return self._ufunc, np.dtype(self._kind)
+
+
+class plus(_Operation):
+    """``std::plus<T>``: ``a + b``."""
+
+    _apply = operator.add
+    _ufunc = np.add
+
+
+class minus(_Operation):
+    """``std::minus<T>``: ``a - b``."""
+
+    _apply = operator.sub
+    _ufunc = np.subtract
+
+
+class multiplies(_Operation):
+    """``std::multiplies<T>``: ``a * b``."""
+
+    _apply = operator.mul
+    _ufunc = np.multiply
 
 
 class _Adapter:
@@ -2465,6 +2532,9 @@ class _Namespace:
     greater_equal = greater_equal
     equal_to = equal_to
     not_equal_to = not_equal_to
+    plus = plus
+    minus = minus
+    multiplies = multiplies
     distance = staticmethod(_distance)
     count = staticmethod(_count)
     make_tuple = staticmethod(_make_tuple)
@@ -2475,6 +2545,7 @@ class _Namespace:
     rand = staticmethod(_stdlib.rand)
     srand = staticmethod(_stdlib.srand)
     shuffle = staticmethod(_shuffle)
+    fill = staticmethod(_fill)
     generate = staticmethod(_generate)
     next_permutation = staticmethod(_next_permutation)
 

@@ -40,12 +40,14 @@ from pycxx.std.objects import count_if_range as count_if_range
 from pycxx.std.objects import dynamic_cast as dynamic_cast
 from pycxx.std.objects import equal_ranges as equal_ranges
 from pycxx.std.objects import fill_n_at as fill_n_at
+from pycxx.std.objects import fill_range as fill_range
 from pycxx.std.objects import find_range as find_range
 from pycxx.std.objects import for_each_range as for_each_range
 from pycxx.std.objects import function_template as function_template
 from pycxx.std.objects import generate_range as generate_range
 from pycxx.std.objects import iota_range as iota_range
 from pycxx.std.objects import iterate as iterate
+from pycxx.std.objects import moved_at_once as moved_at_once
 from pycxx.std.objects import pointee as pointee
 from pycxx.std.objects import postinc as postinc
 from pycxx.std.objects import preinc as preinc
@@ -88,6 +90,8 @@ __all__ = [
     "count_if_range",
     "find_range",
     "fill_n_at",
+    "fill_range",
+    "moved_at_once",
     "advance",
     "accumulate_op",
     "equal_ranges",

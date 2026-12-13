@@ -371,7 +371,8 @@ class NameEmitter(Inference):
             # A library base's member, or else the library's own name: C++ looks in the
             # class and its bases first, and only the object knows what its base has.
             return f"inherited(self, {name!r}, {dialect.host})" + self.targs(node.targs), P.POSTFIX
-        return self.host_name([name]) + self.targs(node.targs), P.POSTFIX
+        found = dialect.associated.get(name, name)
+        return self.host_name(found.split("::")) + self.targs(node.targs), P.POSTFIX
 
     def _function_macro(self, name: str) -> str | None:
         """``__func__``, ``__FUNCTION__``, ``__PRETTY_FUNCTION__`` inside a C++ function."""

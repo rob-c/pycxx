@@ -113,6 +113,33 @@ class istream:
         self._at = len(self._text)
         return text
 
+    def tellg(self) -> int:
+        """``tellg()``: how many bytes into the stream the next read is, or -1 of a failed one."""
+        if self._failed:
+            return -1
+        return len(self._text[: self._at].encode("utf-8"))
+
+    def seekg(self, offset: Any, direction: Any = "beg") -> istream:
+        """``seekg(place)`` and ``seekg(offset, std::ios::cur)``: where the next read is, in bytes.
+
+        A stream that has failed stays where it was until it is cleared, and a place outside
+        the text fails it.
+        """
+        if self._failed:
+            return self
+        text = self._text.encode("utf-8")
+        start = {"beg": 0, "cur": self.tellg(), "end": len(text)}[str(direction)]
+        place = start + int(offset)
+        if 0 <= place <= len(text):
+            self._at = len(text[:place].decode("utf-8", errors="ignore"))
+        else:
+            self._failed = True
+        return self
+
+    def clear(self) -> None:
+        """``clear()``: the stream can be read again, from where it was."""
+        self._failed = False
+
     def good(self) -> bool:
         return not self._failed
 

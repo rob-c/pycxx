@@ -159,6 +159,9 @@ class Dialect:
     constants: Mapping[str, str] = field(default_factory=dict)
     #: The library's functions that are the runtime's under another name.
     functions: Mapping[str, str] = field(default_factory=dict)
+    #: The library's functions that C++ finds in the namespace of what they are given, with no
+    #: ``using`` and no qualifier, and where each is: ``plan`` is ``LIB::Memory::plan``.
+    associated: Mapping[str, str] = field(default_factory=dict)
     #: What a member of one of the library's classes looks like, used in a derived class.
     member_pattern: re.Pattern[str] = NEVER
     #: The types a library class's member aliases stand for - ``TCpu<double>::Matrix_t`` - by
@@ -183,8 +186,11 @@ class Dialect:
     numeric_namespaces: Mapping[str, tuple[frozenset[str], frozenset[str]]] = field(
         default_factory=dict
     )
-    #: What the library's classes give back by value, by class and method.
+    #: What the library's classes give back by value, by class and method; ``T`` there is the
+    #: class's first template argument, as ``T*`` is of a ``Tensor<float>`` a ``float*``.
     method_returns: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    #: The types of the library's classes' data members, by class and member.
+    data_members: Mapping[tuple[str, str], str] = field(default_factory=dict)
     #: Methods ``m<T>()`` that give a ``shared_ptr<T>`` a value is written through.
     field_makers: frozenset[str] = frozenset()
     #: Methods that leave their object as it was, so a loop bound using them is fixed.

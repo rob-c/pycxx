@@ -153,6 +153,7 @@ from .nodes import (
 from .nodes import (
     While as While,
 )
+from .pointwise import Moved, moved
 
 __all__ = ["StmtEmitter", "Loop", "STOPS"]
 
@@ -677,10 +678,36 @@ class StmtEmitter(CallEmitter):
         written = active().counted_loop
         if written is not None and written(self, node, decl, f"range({start}, {stop}{stride})"):
             return True
-        symbol = self.declare(decl.name, "local", decl.ctype)
-        self.out.line(f"for {symbol.py} in range({start}, {stop}{stride}):", node.where)
-        self.loop_body(node.body, Loop("loop"))
+        self._turned(node, decl, f"range({start}, {stop}{stride})", step)
         return True
+
+    def _turned(self, node: For, decl: VarDecl, turns: str, step: int) -> None:
+        """The loop as it is written, behind a test that has done it all at once if it can be."""
+        found = moved(node.body, decl.name, self.typeof) if step == 1 else None
+        if found is None:
+            self._turns(node, decl, turns)
+            return
+        self.out.line(f"if not moved_at_once({turns}, {self._moved(found)}):", node.where)
+        with self.out.indented():
+            self._turns(node, decl, turns)
+
+    def _turns(self, node: For, decl: VarDecl, turns: str) -> None:
+        """A counted loop as it is written: a turn of Python's for each of C++'s."""
+        symbol = self.declare(decl.name, "local", decl.ctype)
+        self.out.line(f"for {symbol.py} in {turns}:", node.where)
+        self.loop_body(node.body, Loop("loop"))
+
+    def _moved(self, found: Moved) -> str:
+        """The arguments that say what a loop moves: to where, from where, and which of it."""
+        places = (found.target, found.at), (found.source, found.begin)
+        given = [
+            f"{self.value(held)}, {'0' if begin is None else self.value(begin)}"
+            for held, begin in places
+        ]
+        if found.chosen is not None:
+            op, limit, other = found.chosen
+            given.append(f"{op!r}, {self.value(limit)}, {self.value(other)}")
+        return ", ".join(given)
 
     def _countable(self, decl: VarDecl, bound: Expr, node: For) -> bool:
         if not decl.ctype.integral or decl.name in self.cell_names():
@@ -997,19 +1024,23 @@ class StmtEmitter(CallEmitter):
         self.out.line(line, expr.where)
 
     def _transform(self, expr: Call) -> None:
+        if len(expr.args) == 5:  # of two ranges, the second as long as the first
+            other, begin = self._iterator(expr.args[2], expr, "begin")
+            op = f"{self.value(expr.args[4])}, {other}, {begin}"
+            self._copied_range(expr, op, expr.args[3])
+            return
         if len(expr.args) != 4:
-            raise self.refuse("std::transform of two ranges into a third", expr)
-        self._copied_range(expr, self.value(expr.args[3]))
+            raise self.refuse(f"std::transform with {len(expr.args)} arguments", expr)
+        self._copied_range(expr, self.value(expr.args[3]), expr.args[2])
 
     def _copy(self, expr: Call) -> None:
         if len(expr.args) != 3:
             raise self.refuse("std::copy without a range and a place to copy it to", expr)
-        self._copied_range(expr, "None")
+        self._copied_range(expr, "None", expr.args[2])
 
-    def _copied_range(self, expr: Call, op: str) -> None:
+    def _copied_range(self, expr: Call, op: str, out: Expr) -> None:
         """``std::transform`` or ``std::copy`` of ``[first, last)`` into ``out``, stored anew."""
-        first, last, out = expr.args[:3]
-        source, start, stop = self.iterator_range(first, last, expr)
+        source, start, stop = self.iterator_range(expr.args[0], expr.args[1], expr)
         target, at = self._destination(out, expr)
         call = f"transformed({source}, {start}, {stop}, {target}, {at}, {op})"
         root = out
