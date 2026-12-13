@@ -38,6 +38,9 @@ from .nodes import (
     DoWhile as DoWhile,
 )
 from .nodes import (
+    Empty as Empty,
+)
+from .nodes import (
     Expr as Expr,
 )
 from .nodes import (
@@ -86,6 +89,7 @@ from .program import children as children
 
 __all__ = [
     "jumps",
+    "does_nothing",
     "assigned_names",
     "read_names",
     "stable",
@@ -118,6 +122,13 @@ def jumps(body: Node, kind: type, through_switch: bool = False) -> bool:
     """Does ``body`` hold a ``break`` or ``continue`` (``kind``) that jumps out of it?"""
     stop: tuple[type, ...] = LOOPS if through_switch else (*LOOPS, Switch)
     return any(isinstance(node, kind) for node in descendants(body, stop))
+
+
+def does_nothing(body: Stmt) -> bool:
+    """Is it ``;``, or braces with nothing more than that between them?"""
+    if isinstance(body, Block):
+        return all(does_nothing(each) for each in body.body)
+    return isinstance(body, Empty)
 
 
 def assigned_names(body: Node) -> set[str]:

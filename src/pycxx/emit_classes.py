@@ -80,7 +80,7 @@ class ClassEmitter(FunctionEmitter):
             self.out.line(f"class {python_name(decl.name)}:", decl.where)
             with self.out.indented():
                 for name, value in values:
-                    self.out.line(f"{name} = {value}", decl.where)
+                    self.out.line(f"{member_name(name)} = {value}", decl.where)
         else:
             for name, value in values:
                 symbol = self.lookup(name)
@@ -92,7 +92,7 @@ class ClassEmitter(FunctionEmitter):
         if home:
             self.scope.add(Symbol(str(decl.name), "class", home))
         for name, _ in decl.items:
-            py = f"{home}.{name}" if home else python_name(name)
+            py = f"{home}.{member_name(name)}" if home else python_name(name)
             self.scope.add(Symbol(name, "constant", py, CType("int")))
         self.enum_def(decl)
 
@@ -134,7 +134,7 @@ class ClassEmitter(FunctionEmitter):
 
     def _class_def(self, decl: ClassDecl) -> None:
         info = self.program.info_of(decl)
-        for nested in info.types:
+        for nested in [*info.types, *_scoped_enums(decl)]:
             self.top(nested)
         py = self._class_symbol(decl.name).py
         bases = self._ordered_bases(decl)
@@ -206,6 +206,9 @@ class ClassEmitter(FunctionEmitter):
         self.out.line(f"_cxx_methods_ = {_methods_layout(info, spellings)!r}", info.decl.where)
         self.out.line("_cxx_destroyed = False", info.decl.where)
         self.out.line("_cxx_released = False", info.decl.where)
+        elsewhere = self._elsewhere(info)
+        if elsewhere:
+            self.out.line(f"_cxx_elsewhere_ = {elsewhere!r}", info.decl.where)
         shared = _shared_members(self._lineage(info))
         if shared:
             self.out.line(f"__deepcopy__ = copy_sharing{shared!r}", info.decl.where)
@@ -222,21 +225,46 @@ class ClassEmitter(FunctionEmitter):
             self._method(info, name, [func for func in funcs if func.body is not None])
         self._finalizer(info)
 
+    def _elsewhere(self, info: ClassInfo) -> tuple[str, ...]:
+        """The members written below that this source does not define in full: a static member
+        it only declares, and a constructor or a method with an overload it only declares.
+        Another source of the program does (:mod:`.runtime.linkage`)."""
+        found = {
+            member_name(name) for name, var in info.statics.items()
+            if var.init is None and id(var) not in self.program.class_statics
+        }  # fmt: skip
+        for name, funcs in info.methods.items():
+            found.update(self._declared_only(name == info.name, funcs))
+        return tuple(sorted(found))
+
+    def _declared_only(self, constructor: bool, funcs: list[Function]) -> set[str]:
+        """The Python name of a set of overloads some of which this source only declares, when
+        it writes that name at all: a constructor always, a method where it defines another."""
+        declared = [func for func in funcs if func.body is None and func.special is None]
+        if constructor:
+            return {"__init__"} if declared else set()
+        if len(declared) == len(funcs):
+            return set()
+        return {self._method_name(func) for func in declared}
+
     def _body_names(self, info: ClassInfo, scope: Scope) -> None:
-        """The names a class's Python body can read by themselves: its enumerators as the body
-        writes them, and its static members as an attribute is spelled."""
+        """The names a class's Python body can read by themselves: its enumerators and its
+        static members, each as an attribute is spelled."""
         for name in info.constants:
-            scope.add(Symbol(name, "constant", name, CType("int")))
+            scope.add(Symbol(name, "constant", member_name(name), CType("int")))
         for name, var in info.statics.items():
             scope.add(Symbol(name, "static", member_name(name), self.declared_type(var)))
 
     def _enumerators_and_statics(self, info: ClassInfo) -> None:
         """An enumerator's line and a static member's initialiser, in the order the class
         declares them - which is the order C++ needs, a static naming only what came before."""
+        for enum in _scoped_enums(info.decl):  # written before the class: its name here too
+            own = python_name(str(enum.name))
+            self.out.line(f"{own} = {own}", enum.where)
         for decl in info.decl.members:
-            if isinstance(decl, EnumDecl):
+            if isinstance(decl, EnumDecl) and not (decl.scoped and decl.name):
                 for name, value in self.enum_values(decl):
-                    self.out.line(f"{name} = {value}", decl.where)
+                    self.out.line(f"{member_name(name)} = {value}", decl.where)
         for name, var in info.statics.items():
             ctype = self.declared_type(var)
             self.out.line(f"{member_name(name)} = {self.initial(var, ctype)}", var.where)
@@ -463,6 +491,12 @@ class ClassEmitter(FunctionEmitter):
         return chosen
 
 
+def _scoped_enums(decl: ClassDecl) -> list[EnumDecl]:
+    """The ``enum class``es a class declares, each a class of its own, as a nested class is."""
+    return [each for each in decl.members
+            if isinstance(each, EnumDecl) and each.scoped and each.name]  # fmt: skip
+
+
 #: The smart pointers a copy of which points at the same object, as a pointer's copy does.
 SHARING = frozenset({"std::shared_ptr", "shared_ptr", "std::weak_ptr", "weak_ptr"})
 
@@ -484,8 +518,10 @@ def _data_symbols(klass: ClassInfo) -> list[Symbol]:
     """A class's members, static members and enumerators, as its methods see them."""
     found = [Symbol(n, "field", member_name(n), v.ctype.value(), cell=bool(
         v.ctype.reference and v.ctype.value().scalar)) for n, v in klass.fields.items()]
-    found += [Symbol(n, "static", f"{klass.name}.{n}", v.ctype) for n, v in klass.statics.items()]
-    found += [Symbol(n, "static", f"{klass.name}.{n}", CType("int")) for n in klass.constants]
+    found += [Symbol(n, "static", f"{klass.name}.{member_name(n)}", v.ctype)
+              for n, v in klass.statics.items()]  # fmt: skip
+    found += [Symbol(n, "static", f"{klass.name}.{member_name(n)}", CType("int"))
+              for n in klass.constants]  # fmt: skip
     return found
 
 
@@ -496,7 +532,8 @@ def _method_symbols(klass: ClassInfo) -> list[Symbol]:
         if name in (klass.name, "~" + klass.name):
             continue
         static = any(func.static for func in funcs)
-        kind, py = ("static", f"{klass.name}.{name}") if static else ("method", name)
+        own = member_name(name)
+        kind, py = ("static", f"{klass.name}.{own}") if static else ("method", own)
         found.append(Symbol(name, kind, py, owner=klass.name))
     return found
 

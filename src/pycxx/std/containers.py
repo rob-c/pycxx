@@ -151,6 +151,8 @@ PYTHON_TYPES: dict[type, str] = {float: "float64", int: "int32", bool: "bool"}
 
 #: The names a string is spelled with - a C string's too, which cppyy hands back as a ``str``.
 STRINGS: tuple[str, ...] = ("string", "std::string", "const char*", "const char *", "char*")
+#: The C string's among them.
+CHAR_POINTERS = STRINGS[2:]
 
 #: Additional names are supplied by callers, never discovered through ROOT imports.
 TYPE_ALIASES: dict[str, str] = {}
@@ -341,7 +343,7 @@ def element_type(given: Any) -> Any:
     if text in NUMBERS:
         return np.dtype(NUMBERS[text])
     if text in STRINGS:
-        return string
+        return _CharPointer if text in CHAR_POINTERS else string
     return _templated(text)
 
 
@@ -351,7 +353,7 @@ def _class_type(given: type) -> Any:
         return np.dtype(PYTHON_TYPES[given])
     if issubclass(given, np.generic):
         return np.dtype(given)
-    if issubclass(given, (string, _Container)):
+    if issubclass(given, (string, _CharPointer, _Container)):
         return given
     if issubclass(given, str):
         return string
@@ -498,6 +500,17 @@ class string:
     def compare(self, other: Any) -> int:
         text = str(other)
         return (self._text > text) - (self._text < text)
+
+
+class _CharPointer(str):
+    """``const char*`` as an element type: text that is no object of its own, so what a
+    container of them gives back is a plain ``str``, as PyROOT's does, or ``None`` for null."""
+
+    __slots__ = ()
+    __cpp_name__ = "const char*"
+
+    def __new__(cls, text: Any = None) -> Any:  # type: ignore[misc]
+        return None if text is None else str(text)
 
 
 class _Container:
@@ -650,15 +663,24 @@ class _Template:
         return self[arguments]
 
 
+#: What each value of a braced list is of for the list to be one of the C++ type beside it.
+DEDUCED: tuple[tuple[Any, str], ...] = (
+    (bool, "bool"),
+    ((int, np.integer), "int"),
+    (str, "std::string"),
+    ((int, float, np.number), "double"),
+)
+
+
 def deduced(values: list[Any]) -> str:
-    """The element type C++17 deduces from a braced list of values: ``{1, 2}`` is ``int``."""
-    if values and all(isinstance(value, bool) for value in values):
-        return "bool"
-    if all(isinstance(value, (int, np.integer)) for value in values):
+    """The element type C++17 deduces from a braced list of values: ``{1, 2}`` is ``int``, and
+    objects are pointed at, as what a library answers is when a program cannot say its type."""
+    if not values:
         return "int"
-    if all(isinstance(value, str) for value in values):
-        return "std::string"
-    return "double"
+    for kinds, name in DEDUCED:
+        if all(isinstance(value, kinds) for value in values):
+            return name
+    return f"{type(values[0]).__name__}*"
 
 
 def _is_type(given: Any) -> bool:
@@ -884,8 +906,10 @@ class _Vector(_Container):
             self._data[self._size : size] = self._stored(value)
         self._size = size
 
-    def assign(self, values: Iterable[Any]) -> None:
-        """Replace everything held with ``values``: any sequence, array or vector."""
+    def assign(self, values: Any, *rest: Any) -> None:
+        """Replace everything held with ``values`` - any sequence, array or vector - or with
+        C++'s ``assign(n, value)`` or ``assign(first, last)``."""
+        values = _assigned(values, rest)
         values = _numeric_vector_input(type(self), values, _NUMERIC_READERS, _ARRAY_TYPE)
         if self.chars and isinstance(values, str):
             values = [ord(letter) for letter in values]
@@ -1113,8 +1137,9 @@ class _ObjectVector(_Container):
             self._items.append(_default(self.element) if value is None else
                                self._stored(value))  # fmt: skip
 
-    def assign(self, values: Iterable[Any]) -> None:
-        self._items = [self._stored(value) for value in values]
+    def assign(self, values: Any, *rest: Any) -> None:
+        """Replace everything held, as a vector of numbers does."""
+        self._items = [self._stored(value) for value in _assigned(values, rest)]
 
     def data(self) -> list[Any]:
         return self._items
@@ -1227,16 +1252,33 @@ class _SetIterator(_VectorIterator):
 
 def _insertion(what: Sequence[Any]) -> list[Any]:
     """What ``insert`` puts in: one value, ``n`` copies of one, or another vector's range."""
-    if len(what) == 2 and isinstance(what[0], _VectorIterator):
+    if len(what) == 2 and isinstance(what[0], (_VectorIterator, np.ndarray)):
         return list(_ranged(what[0], what[1:]))
     if len(what) == 2:
         return [what[1]] * int(what[0])
     return [what[0]]
 
 
+def _assigned(values: Any, rest: tuple[Any, ...]) -> Any:
+    """What ``assign`` puts in: ``values``, or ``n`` copies of a value, or a range's."""
+    return _insertion((values, *rest)) if rest else values
+
+
+def _apart(first: Any, last: Any) -> int:
+    """How many elements lie from one pointer into an array up to another: both are the array
+    from there on, and one past its end is empty, wherever NumPy says that is."""
+    if not len(last) or not len(first):
+        return len(first)
+    ends = [each.__array_interface__["data"][0] for each in (first, last)]
+    return int((ends[1] - ends[0]) // first.strides[0])
+
+
 def _ranged(first: Any, rest: Sequence[Any]) -> Any:
     """What a vector is made of: ``first``, or the elements from iterator ``first`` up to
-    iterator ``rest[0]`` of the same vector - C++'s ``vector(begin, end)``."""
+    iterator ``rest[0]`` of the same vector - C++'s ``vector(begin, end)``, which an array's
+    ``vector(a, a + 3)`` is too."""
+    if rest and isinstance(first, np.ndarray) and isinstance(rest[0], np.ndarray):
+        return first[: _apart(first, rest[0])]
     if not (rest and isinstance(first, _VectorIterator) and isinstance(rest[0], _VectorIterator)):
         return first
     return [first._owner[at] for at in range(first._position, rest[0]._position)]
@@ -2157,26 +2199,6 @@ def _next_permutation(first: Any, last: Any) -> bool:
     return next_permutation_range(*_range_span(first, last, "next_permutation"))
 
 
-class _Stream:
-    """``std::cout`` and ``std::cerr``: what ``<<`` is given, written as text."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def __lshift__(self, value: Any) -> _Stream:
-        import sys
-
-        target = sys.stdout if self._name == "cout" else sys.stderr
-        target.write(str(value))
-        return self
-
-    def flush(self) -> None:
-        """``flush``: every write goes out as it is made."""
-
-    def __repr__(self) -> str:
-        return f"<std::{self._name}>"
-
-
 class _Comparator:
     """``std::less<T>`` and its kin: a comparison a container or an algorithm is handed.
 
@@ -2378,9 +2400,9 @@ class priority_queue(_Adapter):
 
 class _Namespace:
     """``ROOT.std``: the containers, the streams, and a refusal by name for the rest of it."""
-    cout = _Stream("cout")
-    cerr = _Stream("cerr")
-    endl = "\n"
+    cout = _streams.cout
+    cerr = _streams.cerr
+    endl = _streams.endl
     vector = TEMPLATES["vector"]
     map = TEMPLATES["map"]
     pair = TEMPLATES["pair"]
@@ -2456,6 +2478,7 @@ class _Namespace:
     unique_ptr = _stdlib.smart_pointer("unique_ptr")
     shared_ptr = _stdlib.smart_pointer("shared_ptr")
     remove = staticmethod(_stdlib.remove)
+    rename = staticmethod(_stdlib.rename)
     #: ``std::binary_function``/``unary_function``: the typedefs an older functor derives from.
     binary_function = _stdlib.binary_function
     unary_function = _stdlib.unary_function

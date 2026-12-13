@@ -34,6 +34,9 @@ from .loops import (
     cases as cases,
 )
 from .loops import (
+    does_nothing as does_nothing,
+)
+from .loops import (
     ends_in_jump as ends_in_jump,
 )
 from .loops import (
@@ -51,6 +54,7 @@ from .loops import (
 from .loops import (
     without_break as without_break,
 )
+from .movement import POINTED, names_in
 from .nodes import (
     Assign as Assign,
 )
@@ -270,7 +274,7 @@ class StmtEmitter(CallEmitter):
                     self.destructed = outer
                 index += 1
                 continue
-            ending: list[tuple[str, bool]] = []
+            ending: list[str] = []
             while index < total and self._declares(body[index]):
                 outer, self.destructed = self.destructed, ending
                 try:
@@ -288,21 +292,19 @@ class StmtEmitter(CallEmitter):
             stmt.declarators))  # ``struct Raii {...} guard("x");``
 
     def _destroyed_after(
-        self, rest: list[Stmt], ending: list[tuple[str, bool]], stmt: Stmt
+        self, rest: list[Stmt], ending: list[str], stmt: Stmt
     ) -> None:
         self.out.line("try:", stmt.where)
         with self.out.indented():
             self.statements(rest)
         self.out.line("finally:", stmt.where)
         with self.out.indented():
-            for name, held in reversed(ending):  # a smart pointer may hold nothing to destroy
-                empty = f"if {name} is not None: " if held else ""
-                self.out.line(f"{empty}{name}._destruct()", stmt.where)
+            for destruction in reversed(ending):
+                self.out.line(destruction, stmt.where)
 
-    #: The locals just declared whose destructors must run as their scope ends, or ``None``
-    #: where no scope of statements is being written for them to end with - each with whether
-    #: it is a smart pointer, whose object is the one destroyed.
-    destructed: list[tuple[str, bool]] | None = None
+    #: The statements that destroy the locals just declared whose destructors must run as their
+    #: scope ends, or ``None`` where no scope is being written for them to end with.
+    destructed: list[str] | None = None
 
     def _declarations(self, node: DeclStmt) -> None:
         for decl in node.decls:
@@ -693,11 +695,20 @@ class StmtEmitter(CallEmitter):
         if stop is None:
             return False
         stride = "" if step == 1 else f", {step}"
-        written = active().counted_loop
-        if written is not None and written(self, node, decl, f"range({start}, {stop}{stride})"):
-            return True
-        self._turned(node, decl, f"range({start}, {stop}{stride})", step)
+        self._counted_body(node, decl, f"range({start}, {stop}{stride})", step)
         return True
+
+    def _counted_body(self, node: For, decl: VarDecl, turns: str, step: int) -> None:
+        """The loop over ``turns``, or where its body is empty the bounds alone: the counter is
+        the loop's own, so nothing is left of a loop that does nothing but count. C++ programs
+        count so to pass the time, a million turns at once, which Python cannot afford."""
+        written = active().counted_loop
+        if written is not None and written(self, node, decl, turns):
+            return
+        if does_nothing(node.body):
+            self.out.line(turns, node.where)
+            return
+        self._turned(node, decl, turns, step)
 
     def _turned(self, node: For, decl: VarDecl, turns: str, step: int) -> None:
         """The loop as it is written, behind a test that has done it all at once if it can be."""
@@ -730,12 +741,21 @@ class StmtEmitter(CallEmitter):
     def _countable(self, decl: VarDecl, bound: Expr, node: For) -> bool:
         if not decl.ctype.integral or decl.name in self.cell_names():
             return False
-        if decl.name in assigned_names(node.body):
+        moved = self.program.movement.of(node.body)
+        if decl.name in moved or self._moves(bound, moved):
             return False
         found = self.typeof(bound)
         if found is not None and not found.integral:
             return False
         return stable(bound, node.body)
+
+    def _moves(self, bound: Expr, moved: set[str]) -> bool:
+        """Is a loop's bound changed by what its body ``moved``, or by being asked for?"""
+        moved = moved | self.program.movement.of(bound)
+        names = names_in(bound)
+        if names & self.cell_names():  # what has its address taken may be what is pointed at
+            names.add(POINTED)
+        return bool(names & moved)
 
     def _stop(self, op: str, bound: Expr, step: int) -> str | None:
         """Where ``range`` stops for ``i op bound`` stepping by ``step``, if it can say."""

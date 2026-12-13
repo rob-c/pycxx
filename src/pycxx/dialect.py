@@ -201,6 +201,11 @@ class Dialect:
     field_makers: frozenset[str] = frozenset()
     #: Methods that leave their object as it was, so a loop bound using them is fixed.
     read_only: frozenset[str] = frozenset()
+    #: Methods that write once more into the variables an earlier call was given the addresses
+    #: of, so a loop calling one asks anew for a bound that is such a variable.
+    refilling: frozenset[str] = frozenset()
+    #: The classes of the variables those methods change with no address given at all.
+    refilled: frozenset[str] = frozenset()
     #: The string classes a C string stored into one is converted to.
     string_classes: frozenset[str] = frozenset()
     #: The library's methods a ``char`` array handed to is memory to write into, or read from

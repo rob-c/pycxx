@@ -35,6 +35,7 @@ from .operators import python_operator as python_operator
 from .sizes import size_of as size_of
 from .symbols import Symbol as Symbol
 from .symbols import member_name as member_name
+from .symbols import python_name as python_name
 from .traits import is_trait as is_trait
 from .traits import trait as trait
 
@@ -152,7 +153,8 @@ class NameEmitter(Inference):
             return self._class_member(owner.name, parts[-1])
         enum = self.program.enums.get(parts[-2])
         if enum is not None:
-            py = f"{parts[-2]}.{parts[-1]}" if enum.scoped else parts[-1]
+            own = member_name(parts[-1])
+            py = f"{parts[-2]}.{own}" if enum.scoped else python_name(parts[-1])
             return Symbol(parts[-1], "constant", py, CType("int"))
         return None
 
@@ -191,7 +193,8 @@ class NameEmitter(Inference):
                           found.ctype if found else None)  # fmt: skip
         if name in info.methods:
             kind = self._method_kind(info.methods[name])
-            return Symbol(name, kind, f"{klass}.{python_operator(name)}", owner=klass)
+            return Symbol(name, kind, f"{klass}.{member_name(python_operator(name))}",
+                          owner=klass)  # fmt: skip
         return None
 
     def _method_kind(self, overloads: list[Any]) -> str:
@@ -218,12 +221,12 @@ class NameEmitter(Inference):
 
         A class's Python body runs before its name is bound, so ``A::k`` written in it -
         ``static int n = A::k;`` - could not be read by the name ``A``; the body's own name
-        for it is ``k``, which C++'s lookup in the class finds first anyway. A static is a
-        body name as an attribute is spelled, an enumerator as the body writes it.
+        for it is ``k``, which C++'s lookup in the class finds first anyway.
         """
+        own = member_name(name)
         if self.scope.kind == "class" and self.scope.klass == klass:
-            return member_name(name) if name in self.program.classes[klass].statics else name
-        return f"{klass}.{name}"
+            return own
+        return f"{klass}.{own}"
 
     def use(self, symbol: Symbol) -> Out:
         """What a use of ``symbol`` reads: its Python name, through a cell or ``self``."""

@@ -20,6 +20,7 @@ from typing import Any as Any
 from .ctype import SMART as SMART
 from .ctype import CType as CType
 from .dialect import active as active
+from .emit_ctad import copies, deduced_type
 from .emit_expr import _is_null as _is_null
 from .emit_expr import is_container as is_container
 from .emit_expr import zero as zero
@@ -29,6 +30,9 @@ from .nodes import (
 )
 from .nodes import (
     Expr as Expr,
+)
+from .nodes import (
+    Function as Function,
 )
 from .nodes import (
     Index as Index,
@@ -168,8 +172,7 @@ class VariableEmitter(StmtEmitter):
         self._remember_return(decl, symbol, destructs)
         if destructs:
             assert self.destructed is not None
-            held = ctype is not None and ctype.is_smart and not ctype.dims
-            self.destructed.append((symbol.py, held))
+            self.destructed.append(self._destruction(symbol.py, ctype))
 
     def _holds_an_address(self, decl: VarDecl, ctype: CType | None) -> bool:
         """Is a ``char *`` local given an object's address - ``char *ele = (char *)obj`` - rather
@@ -205,6 +208,17 @@ class VariableEmitter(StmtEmitter):
             raise self.refuse(f"{why} as that statement ends", decl)
         return True
 
+    def _destruction(self, py: str, ctype: CType | None) -> str:
+        """The statement that destroys a local as its scope ends. A destructor that another
+        source defines is run where there is one: a program of this source alone has none."""
+        assert ctype is not None
+        if ctype.is_smart and not ctype.dims:  # a smart pointer may hold nothing to destroy
+            return f"if {py} is not None: {py}._destruct()"
+        destructors = self._destructors(self._owned(ctype).name)
+        if destructors and all(func.body is None for func in destructors):
+            return f"delete({py})"
+        return f"{py}._destruct()"
+
     def _owned(self, ctype: CType) -> CType:
         """The type whose destructor C++ runs for a local of ``ctype``: the local's own, the
         element of an array of them - ``A a[3]``, ``A a[2][3]`` - or the object a smart pointer
@@ -219,10 +233,19 @@ class VariableEmitter(StmtEmitter):
         return ctype
 
     def _destructs(self, name: str) -> bool:
-        """Does the macro's class ``name`` have a destructor with a body?"""
+        """Does the macro's class ``name``, or one it derives from, have a destructor with a
+        body, here or in another source of the program?"""
+        return any(func.body is not None or func.special is None
+                   for func in self._destructors(name))  # fmt: skip
+
+    def _destructors(self, name: str) -> list[Function]:
         info = self.program.classes.get(name)
-        destructors = info.methods.get("~" + info.name, []) if info is not None else []
-        return any(func.body is not None for func in destructors)
+        if info is None:
+            return []
+        found = list(info.methods.get("~" + info.name, []))
+        for base in info.decl.bases:
+            found += self._destructors(base.ctype.name)
+        return found
 
     def write_variable(self, symbol: Symbol, value: str, decl: VarDecl) -> None:
         if symbol.cell:
@@ -249,7 +272,7 @@ class VariableEmitter(StmtEmitter):
         """The type a declaration gives its name: as written, or, for ``auto``, as initialised."""
         ctype = decl.ctype
         if not ctype.is_auto:
-            return ctype
+            return deduced_type(decl, self.typeof)
         init = _initialiser(decl)
         found = self.typeof(init) if init is not None else None
         if found is None:
@@ -316,7 +339,7 @@ class VariableEmitter(StmtEmitter):
             return self._held(ctype, args)
         if self._binds_an_object(ctype, args):
             return self.store(ctype, args[0])
-        if decl.style == "{}" and is_container(ctype):
+        if self._listed(ctype, args, decl):
             return self._container_of(ctype, self.braced_items(ctype, args))
         built = f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, args)})"
         element = self._counted_class(ctype, args)
@@ -325,6 +348,11 @@ class VariableEmitter(StmtEmitter):
         # ``std::vector<T> v(n)`` is ``n`` objects of ``T``, which the container builds of
         # the classes it knows; of any other the runtime builds each, when it finds none
         return f"default_filled({built}, lambda: {self.class_expr(element)}())"
+
+    def _listed(self, ctype: CType, args: list[Expr], decl: VarDecl) -> bool:
+        """Are the braces a list of a container's elements, not a container to copy?"""
+        listed = decl.style == "{}" and is_container(ctype)
+        return listed and not copies(ctype, args, self.typeof)
 
     def _counted_class(self, ctype: CType, args: list[Expr]) -> CType | None:
         """The class a container given only a count holds by value, when it holds one:

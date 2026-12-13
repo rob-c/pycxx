@@ -32,6 +32,7 @@ from .nodes import Stmt as Stmt
 from .nodes import VarDecl as VarDecl
 from .program import Program as Program
 from .symbols import Symbol as Symbol
+from .symbols import member_name as member_name
 from .symbols import python_name as python_name
 from .writer import Writer as Writer
 
@@ -135,7 +136,7 @@ class Translator(TemplateEmitter):
         for name in [*self.program.classes, *scoped]:
             self.class_symbols[name] = add(Symbol(name, "class", python_name(name)))
         for name, home in self.program.constants.items():
-            py = f"{home}.{name}" if home else python_name(name)
+            py = f"{home}.{member_name(name)}" if home else python_name(name)
             add(Symbol(name, "constant", py, CType("int")))
         for name in self.program.functions:
             # ``class WorldMap`` and ``void WorldMap()``: the class keeps the Python name.

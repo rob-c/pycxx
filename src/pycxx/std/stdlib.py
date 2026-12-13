@@ -25,8 +25,9 @@ from .strings import npos as _npos
 #: otherwise shadow in this module, where ``integral_constant`` hashes its value.
 _builtin_hash = hash
 
-__all__ = ["numeric_limits", "remove", "getenv", "smart_pointer", "rand", "srand", "RAND_MAX",
-           "complex_type", "atomic_type", "integral_constant", "true_type", "false_type"]
+__all__ = ["numeric_limits", "remove", "rename", "getenv", "smart_pointer", "rand", "srand",
+           "RAND_MAX", "complex_type", "atomic_type", "integral_constant", "true_type",
+           "false_type"]
 
 #: ``RAND_MAX``: the largest number ``rand`` gives.
 RAND_MAX = 0x7FFFFFFF
@@ -776,6 +777,15 @@ def remove(path: Any) -> int:
     """C's ``remove``: the file deleted, and 0 - or -1, if there was none to delete."""
     try:
         os.remove(str(path))
+    except OSError:
+        return -1
+    return 0
+
+
+def rename(old: Any, new: Any) -> int:
+    """C's ``rename``: the file given another name, and 0 - or -1, if it could not be."""
+    try:
+        os.replace(str(old), str(new))
     except OSError:
         return -1
     return 0

@@ -181,24 +181,31 @@ def run_program(
     *,
     dialect: Dialect | None = None,
     use_cache: bool = True,
+    compiled: bool = False,
 ) -> int:
     """The files as one program, run from its entry point; its exit status.
 
-    Each file is translated and run, in order, in one namespace; then the
+    Each file is translated and run, in order, in one namespace, and a class
+    that several of them include the header of is one class; then the
     program is started as the first file says. A function named like the
     first file is called with ``args``, its value printed as the dialect
     prints it and exited with - unless it needs arguments none were given and
     there is a ``main``; else ``main(argc, argv)``, its value the exit
     status, as a compiled program's; else the GoogleTest tests the files
     define, as ``gtest_main`` runs them; else - nothing to run - a refusal.
-    ``argv`` is the program's whole command line, its name first.
+    ``argv`` is the program's whole command line, its name first. One
+    ``compiled`` is an executable built of the files, which starts at
+    ``main`` whatever they are called - ``main.cxx`` is no macro ``main``.
     """
     from .runtime import gtest
+    from .runtime.linkage import one_class_each
 
     chosen = dialect or active()
     wheres = [Path(path) for path in paths]
     module: dict[str, Any] = {"__name__": MODULE, "__file__": str(wheres[0])}
     static_storage(module)
+    if len(wheres) > 1:
+        one_class_each(module)
     gtest.reset()
     _reset_streams()
     try:
@@ -206,8 +213,12 @@ def run_program(
             own: dict[str, Any] = {}
             made = [_loaded(where, module, own, chosen, use_cache) for where in wheres]
             gtest.REGISTRY.locate = lambda why: located(why, made)
+            words = list(argv) or [wheres[0].stem]
             names = {**module, **own}
-            return _started(made, names, chosen, tuple(args), list(argv) or [wheres[0].stem])
+            main = _own_main(names)
+            if compiled and main is not None:
+                return _main(main, made, words)
+            return _started(made, names, chosen, tuple(args), words)
     finally:
         sys.stdout.flush()
 

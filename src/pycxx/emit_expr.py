@@ -136,6 +136,8 @@ CONTAINERS = (
     "forward_list",
     "initializer_list",
 )
+#: Those built of a list alone, as ``std::vector{a, b}``, by the type of what is in it.
+DEDUCING = ("vector", "deque", "list", "set", "multiset")
 
 #: C's comparison operators, which are Python's.
 COMPARISONS = frozenset({"==", "!=", "<", ">", "<=", ">="})
@@ -1253,21 +1255,24 @@ class ExprEmitter(NameEmitter):
         info = self.program.classes.get(klass)
         if info is None:
             return False
-        if name in info.fields or name in info.statics or name in info.methods:
+        if any(name in own for own in (info.fields, info.statics, info.methods, info.constants)):
             return True
         return any(self._has_member(base.ctype.name, name) for base in info.decl.bases)
 
     def _destructor(self, node: Member, obj: str) -> str:
         """``p->~A()`` of a class of the program's: its destructor's body run, or nothing
         where it has none. A library's class's destructor is the library's, and refused."""
-        info = self._destroyed_class(node)
+        info = self._program_class(node)
         if info is None or node.name[1:] != info.name.split("::")[-1]:
             raise self.refuse(f"calling the destructor {node.name} by hand", node)
-        bodies = [func for func in info.methods.get(node.name, []) if func.body is not None]
-        return f"{obj}._destruct" if bodies else "(lambda: None)"
+        found = info.methods.get(node.name, [])
+        if any(func.body is not None for func in found):
+            return f"{obj}._destruct"
+        declared = any(func.special is None for func in found)  # and defined by another source
+        return f"(lambda: delete({obj}))" if declared else "(lambda: None)"
 
-    def _destroyed_class(self, node: Member) -> Any:
-        """The program's class whose object ``node`` names a destructor of, if it is one."""
+    def _program_class(self, node: Member) -> Any:
+        """The program's class whose object ``node`` names a member of, if it is one."""
         found = None if isinstance(node.obj, This) else self.typeof(node.obj)
         return self.program.classes.get(found.name) if found is not None else None
 
@@ -1510,8 +1515,10 @@ class ExprEmitter(NameEmitter):
         return self.lambda_(node)
 
     def _container_of(self, ctype: CType, items: str) -> str:
-        """A container from a braced list; a plain list when C++ deduced its type from one."""
-        if not ctype.args and ctype.name.split("::")[-1] not in active().typed_containers:
+        """A container from a braced list, which the container asks the type of its elements
+        if nothing said it; a plain list for one of two types, or of a size."""
+        last = ctype.name.split("::")[-1]
+        if not ctype.args and last not in active().typed_containers and last not in DEDUCING:
             return f"[{items}]"
         return f"{self.class_expr(ctype)}([{items}])"
 
