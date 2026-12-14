@@ -131,19 +131,35 @@ class HostNamespace:
         What a program declares is not remembered, since the next program may
         declare it again.
         """
-        for used in self._namespaces:
-            found = getattr(_member(namespace, used), name, None)
-            if found is not None:
-                if inspect.ismodule(found) or callable(found):
-                    self._resolved[(id(namespace), name)] = found
-                return found
+        found, refused = self._looked_in(namespace, name)
+        if found is not None:
+            if inspect.ismodule(found) or callable(found):
+                self._resolved[(id(namespace), name)] = found
+            return found
         if name in DECLARED:
             return DECLARED[name]
         if name in self._provided:  # remembered: every assertion of a test looks it up
             provided = self._provided[name]()
             self._resolved[(id(namespace), name)] = provided
             return provided
+        if refused is not None:
+            raise refused
         return getattr(namespace, name)
+
+    def _looked_in(self, namespace: Any, name: str) -> tuple[Any, NotImplementedError | None]:
+        """``name`` from the first used namespace that has it. One that refuses a name it has
+        not, saying why, does not keep it from the next: its refusal is given back beside it,
+        for when none of them has the name."""
+        refused = None
+        for used in self._namespaces:
+            try:
+                found = getattr(_member(namespace, used), name, None)
+            except NotImplementedError as why:
+                refused = refused or why
+                continue
+            if found is not None:
+                return found, refused
+        return None, refused
 
     def __setattr__(self, name: str, value: Any) -> None:
         """``g = v``: a program assigning one of the library's globals - or, for a global
