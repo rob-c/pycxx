@@ -154,6 +154,8 @@ def _plain(node: Expr) -> bool:
 #: The methods that add the one element they are given to a container: a braced list given
 #: to one is an element, built as the container's element type.
 PUSHES = frozenset({"push_back", "push_front"})
+#: The methods that answer an element a container goes on holding.
+ELEMENTS = frozenset({"at", "front", "back"})
 
 
 class CallEmitter(ExprEmitter):
@@ -334,8 +336,38 @@ class CallEmitter(ExprEmitter):
         if isinstance(func, Name):
             return self.named_call(func, node)
         if isinstance(func, Member):
-            return self.method_call(func, node)
+            moved = self._moved_in(func, node)
+            return (moved, P.POSTFIX) if moved is not None else self.method_call(func, node)
         return f"{self.at(func, P.POSTFIX)}({self.arguments(node)})", P.POSTFIX
+
+    def _moved_in(self, func: Member, node: Call) -> str | None:
+        """``v.push_back(T())``: an object made for the call, which C++ moves into the container
+        where ``T`` says how it moves - so that a copy constructor that prints, or counts, is
+        not run. A class with a copy constructor alone is copied, as C++ copies it."""
+        if func.name not in PUSHES or len(node.args) != 1:
+            return None
+        arg, kinds = node.args[0], self._parameter_types(node)
+        if not kinds or not self._has_default_move(kinds[0]) or not self._made_here(arg, kinds[0]):
+            return None
+        return f"moved_in({self.at(func, P.POSTFIX)}, {self.braced(kinds[0], arg)})"
+
+    def _has_default_move(self, ctype: CType) -> bool:
+        """Has the program's class ``ctype`` a move constructor it leaves to the compiler,
+        ``T(T &&) = default``?"""
+        for func in [] if ctype.pointer else self._built_by(ctype):
+            given = func.params[0].ctype if len(func.params) == 1 else None
+            if given is not None and given.reference and not given.const:
+                return func.special == "default"
+        return False
+
+    def _made_here(self, node: Expr, ctype: CType) -> bool:
+        """Is ``node`` a ``ctype`` made where it is written - ``T(1)``, ``T{1}`` or ``{1}``?"""
+        if isinstance(node, InitList):
+            return node.ctype is None or _same_type(node.ctype, ctype)
+        if not isinstance(node, Call) or not isinstance(node.func, Name):
+            return False
+        named = self.own_class(CType("::".join(node.func.parts)))
+        return named is not None and named == self.own_class(ctype)
 
     def named_call(self, func: Name, node: Call) -> Out:
         symbol = self.symbol(func)
@@ -1255,7 +1287,24 @@ class CallEmitter(ExprEmitter):
 
     def _copied(self, ctype: CType, node: Expr) -> bool:
         """Is ``T b = a`` a copy of an object - which Python would otherwise share, not copy?"""
-        return _copy_store(ctype, node, self.typeof(node))
+        return _copy_store(ctype, node, self.typeof(node)) or self._held_by_value(ctype, node)
+
+    def _held_by_value(self, ctype: CType, node: Expr) -> bool:
+        """Is ``node`` an element - ``v[0]``, ``v.at(0)``, ``v.front()`` - of a container of the
+        program's class ``ctype``? The container has the element still, so a variable made of
+        it is another object."""
+        if isinstance(node, Call) and isinstance(node.func, Member):
+            holder = node.func.obj if node.func.name in ELEMENTS else None
+        else:
+            holder = node.obj if isinstance(node, Index) else None
+        owner = self.typeof(holder) if holder is not None else None
+        if owner is None or owner.pointer or owner.dims or not is_container(owner):
+            return False
+        kind = owner.args[-1 if owner.name.endswith("map") else 0] if owner.args else None
+        if not isinstance(kind, CType) or kind.pointer or ctype.pointer or ctype.reference:
+            return False
+        named = self.own_class(kind)
+        return named is not None and named == self.own_class(ctype)
 
     def _arithmetic_store(self, ctype: CType, node: Expr) -> str:
         source = self.typeof(node)
