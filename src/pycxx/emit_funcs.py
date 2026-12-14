@@ -84,12 +84,15 @@ def _matched(func: Function, method: bool) -> tuple[list[str], list[str]]:
 def noted(py: str, funcs: list[Function]) -> list[list[Any]]:
     """What each function of an overload set takes, as plain JSON: what the dispatcher is
     written with, and the parameters' types, for the sets a session makes of its programs'."""
+    from .emit_classes import _declared_type
+
     ordered = _ordered(py, funcs)
     notes: list[list[Any]] = []
     for func, name in ordered:
         kinds, declared = _matched(func, False)
         types = [ast.literal_eval(each) for each in declared]
-        notes.append([name, *_arity(func, False), kinds, types, parameters_key(func)])
+        prototype = ",".join(_declared_type(param.ctype, {}) for param in func.params)
+        notes.append([name, *_arity(func, False), kinds, types, parameters_key(func), prototype])
     return notes
 
 
@@ -282,6 +285,12 @@ class FunctionEmitter(VariableEmitter):
             symbol = self.lookup(param.name or "")
             if symbol is not None and symbol.cell and not by_reference(param.ctype):
                 self.out.line(f"{symbol.py} = Cell({symbol.py})", param.where)
+            elif symbol is not None and param.ctype.pointer and param.ctype.reference:
+                self.out.line(
+                    f"if hasattr(type({symbol.py}), '_cxx_layout_'): "
+                    "raise TypeError('A pointer reference requires mutable pointer storage.')",
+                    param.where,
+                )
             elif symbol is not None and param.ctype.name in strings and not param.ctype.pointer:
                 made = self.host_name(param.ctype.name.split("::"))
                 line = f"if isinstance({symbol.py}, str): {symbol.py} = {made}({symbol.py})"
@@ -350,9 +359,11 @@ class FunctionEmitter(VariableEmitter):
             emit(func, each)
             self.out.blank()
             candidates.append(self._candidate(func, each, method))
-        self.out.line(f"{py} = Overloaded({name!r}, {', '.join(candidates)})", funcs[0].where)
-
-        self.out.line(f"{py}.signatures = {tuple(signatures)!r}", funcs[0].where)
+        self.out.line(
+            f"{py} = Overloaded({name!r}, {', '.join(candidates)}, "
+            f"signatures={tuple(signatures)!r})",
+            funcs[0].where,
+        )
 
     @staticmethod
     def _candidate(func: Function, py: str, method: bool) -> str:

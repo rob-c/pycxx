@@ -205,6 +205,7 @@ class ClassEmitter(FunctionEmitter):
         self.out.line("_cxx_released = False", info.decl.where)
         self.out.line("__python_owns__ = Overloaded.ownership", where)
         self.out.line("__dispatch__ = Overloaded.dispatch", where)
+        self.out.line("__destruct__ = Overloaded.destruct", where)
         elsewhere = self._elsewhere(info)
         if elsewhere:
             self.out.line(f"_cxx_elsewhere_ = {elsewhere!r}", info.decl.where)

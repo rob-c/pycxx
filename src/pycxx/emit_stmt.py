@@ -332,6 +332,10 @@ class StmtEmitter(CallEmitter):
         self.out.line(self.value(expr), expr.where)
 
     def _assign_statement(self, expr: Assign) -> bool:
+        called = self._free_compound_call(expr)
+        if called is not None:
+            self.out.line(called[0], expr.where)
+            return True
         target = expr.target
         stored = self.stored_through(expr, result=False)
         if stored is not None:
@@ -491,6 +495,10 @@ class StmtEmitter(CallEmitter):
     def _increment_statement(self, expr: Unary) -> bool:
         if expr.op not in ("++", "--"):
             return False
+        called = self._free_call(expr)
+        if called is not None:
+            self.out.line(called[0], expr.where)
+            return True
         own = self.own_operator(expr.operand, "operator" + expr.op, int(expr.postfix))
         if own is not None:
             self.out.line(own, expr.where)

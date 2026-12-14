@@ -50,6 +50,8 @@ class Signature:
     declared: tuple[str | None, ...]
     #: The parameters' types, which two functions of one set cannot both have.
     parameters: str
+    #: Old library entries carry only the identity key and lack a selectable prototype.
+    prototype: str | None = None
 
     def rank(self) -> tuple[int, ...]:
         """Functions of integers are tried before those of any number."""
@@ -90,10 +92,12 @@ def overloaded_elsewhere(module: Mapping[str, Any]) -> frozenset[str]:
 def _signed(module: dict[str, Any], notes: Iterable[Note]) -> bool:
     """Say on each function what it takes; whether any of them is new."""
     fresh = False
-    for python, fewest, most, kinds, declared, parameters in notes:
+    for python, fewest, most, kinds, declared, parameters, *prototype in notes:
         function = module[python]
         if not isinstance(function, Overloaded) and not hasattr(function, SIGNATURE):
-            signature = Signature(fewest, most, tuple(kinds), tuple(declared), parameters)
+            signature = Signature(
+                fewest, most, tuple(kinds), tuple(declared), parameters, *prototype
+            )
             setattr(function, SIGNATURE, signature)
             fresh = True
     return fresh
@@ -120,7 +124,11 @@ def _set(name: str, functions: list[Callable[..., Any]]) -> Any:
     if len(functions) == 1:
         return functions[0]
     ordered = sorted(functions, key=lambda each: getattr(each, SIGNATURE).rank())
-    made = Overloaded(name, *(getattr(each, SIGNATURE).candidate(each) for each in ordered))
+    prototypes = [getattr(each, SIGNATURE).prototype for each in ordered]
+    signatures = tuple((text, False) for text in prototypes) if None not in prototypes else ()
+    made = Overloaded(
+        name, *(getattr(each, SIGNATURE).candidate(each) for each in ordered), signatures=signatures
+    )
     update_wrapper(made, functions[0], updated=())
     made.__name__ = name  # the first's own may be ``f__1``
     return made

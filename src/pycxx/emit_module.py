@@ -30,6 +30,7 @@ from .nodes import Function as Function
 from .nodes import Namespace as Namespace
 from .nodes import Stmt as Stmt
 from .nodes import VarDecl as VarDecl
+from .operators import DUNDERS as DUNDERS
 from .program import Program as Program
 from .symbols import Symbol as Symbol
 from .symbols import member_name as member_name
@@ -285,7 +286,27 @@ class Translator(TemplateEmitter):
             return
         self.out.blank(2)
         self.function(decl, own)
+        self._operator_methods(decl, own)
         self.out.blank()
+
+    def _operator_methods(self, decl: Function, own: str) -> None:
+        """Python callers of translated classes need the free overloads on both operands."""
+        binary, unary = DUNDERS[decl.name]
+        method = unary if len(decl.params) == 1 else binary
+        if not method or not method.startswith("__"):
+            return
+        candidate = self._candidate(decl, own, False)
+        for pos, param in enumerate(decl.params):
+            name = param.ctype.name
+            if name not in self.class_symbols or param.ctype.pointer:
+                continue
+            if pos and (method.startswith("__i") or name == decl.params[0].ctype.name):
+                continue
+            target = self.class_symbols[name].py
+            self.out.line(
+                f"Overloaded.operator({target}, {method!r}, {candidate}, {bool(pos)})",
+                decl.where,
+            )
 
     def _stream_operator(self, decl: Function) -> None:
         """``ostream &operator<<(ostream &os, const T &t)``: a function ``cout << t`` calls.

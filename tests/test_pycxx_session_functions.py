@@ -150,3 +150,16 @@ def test_a_call_gives_the_type_of_the_functions_that_take_as_many_arguments() ->
               "double prog() {\n"
               "  return f(5) / 2 + f() / 2 + f(5, 2) / 2 + g(1, 2, 3) / 2;\n}")  # fmt: skip
     assert run_source(source, "prog.C") == 7.5
+
+
+def test_each_overload_keeps_its_prototype_when_a_later_program_adds_candidates() -> None:
+    from array import array
+
+    declare("int pick(int *) { return 1; }")
+    declare("int pick(double *) { return 2; } int pick(int n) { return 3; }")
+    pick = DECLARED["pick"]
+    assert pick(array("i", [0])) == 1
+    assert pick(array("d", [0])) == 2
+    assert pick(7) == 3
+    assert pick.__overload__("int*")(array("i", [0])) == 1
+    assert pick.__overload__("double *")(array("d", [0])) == 2

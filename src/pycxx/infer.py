@@ -311,7 +311,8 @@ class Inference(EmitterBase):
 
     def _type_unary(self, node: Unary) -> CType | None:
         inner = self.typeof(node.operand)
-        own = self._free_result(node.op, [inner]) if node.op in FREE_UNARY else None
+        operands = [inner, CType("int")] if node.postfix else [inner]
+        own = self._free_result(node.op, operands) if node.op in FREE_UNARY else None
         return own if own is not None else self._builtin_unary(node, inner)
 
     def _builtin_unary(self, node: Unary, inner: CType | None) -> CType | None:
