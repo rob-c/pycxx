@@ -81,7 +81,7 @@ For native execution on Linux or macOS, install a C++20-capable `clang++` and th
 optional bindings for generating dictionaries.
 
 ```bash
-pip install "pycxx[native] @ git+https://github.com/rob-c/pycxx@v2.5.0"
+pip install "pycxx[native] @ git+https://github.com/rob-c/pycxx@v2.6.0"
 ```
 
 A session holds an independent symbol table. The compiler selects overloads,
@@ -173,11 +173,26 @@ assert client.evaluate("samples::Weight{}.apply(4)") == 4.0
 print(client.describe("samples::Weight::apply"))
 ```
 
-The callback bridge supports one native base, scalar arguments and scalar or
-void results. Keep the Python instance alive while C++ holds a reference. Final
-and noexcept methods cannot be overridden. Exceptions from synchronous Python
-callbacks propagate to the caller. Use a C++ adapter for callbacks on other
-threads or for signatures carrying references to class objects.
+Python subclasses can implement several C++ bases from the same dictionary.
+For a class declared as `class Combined(api.Left, api.Right)`, pass one tuple of
+constructor arguments per base, for example `Combined((3,), (4, 5))`. With
+ordinary arguments the first base receives them and the others use their
+default constructors. C++ adjusts the base pointers during virtual dispatch.
+
+A synchronous override can receive scalar values, class references, strings
+and STL containers. Strings and containers cross by value or const reference
+and may be returned by value. A mutable numeric reference arrives as a
+`ctypes` scalar. Assign its `.value` to write back on success. Class arguments
+are borrowed for the duration of the callback. Keep the Python instance
+alive while C++ holds its address. Python exceptions propagate to the caller.
+Use a C++ adapter for mutable container references, pointer returns or callbacks
+on another thread. Final and `noexcept` methods cannot be overridden.
+
+Successive `client.declare()` calls extend one C++ header, so later declarations
+can reuse earlier types, templates and overloads. Compiler flags stay fixed.
+A syntax error leaves the previous declarations available. Keep shared mutable
+state in a linked library because separate call adapters compile independently.
+To distribute all the calls, pass the latest dictionary to `compile_dictionary`.
 
 The compiler resolves overloaded operators and ordinary calls. Use
 `obj.method.__overload__("int", True)` to select a const overload by its

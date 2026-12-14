@@ -185,4 +185,17 @@ template<class F> void invoke(Reply &out, F &&call) {
         owned(out, new T(call()));
     }
 }
+// Python takes ownership as it consumes each argument. If an earlier conversion
+// fails the unconsumed replies are still released when the override unwinds.
+struct CallbackInput {
+    Reply data{};
+    template<class T> explicit CallbackInput(T &value) {
+        invoke(data, [&]() -> T& { return value; });
+    }
+    ~CallbackInput() {
+        if (data.release) data.release(data.address);
+    }
+    CallbackInput(const CallbackInput &) = delete;
+    CallbackInput &operator=(const CallbackInput &) = delete;
+};
 } // namespace pycxx_bridge
