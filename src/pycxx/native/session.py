@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from .arguments import Argument, argument
-from .bridge import CompilationError, Reply, build_library, compile_call, wrapper
-from .containers import container
+from .bridge import CompilationError, NativeError, Reply, build_library, compile_call, wrapper
+from .containers import container, typed_value
 from .dictionary import Declaration, Dictionary
 from .operators import operators
 
@@ -24,6 +24,17 @@ _TEMPLATE = re.compile(r"[\w: ,<>&*+\-]+", re.ASCII)
 _RECORDS = {"class_decl", "struct_decl", "class_template", "union_decl"}
 #: Values which can be read directly rather than called.
 _VALUES = {"field_decl", "var_decl", "enum_constant_decl"}
+
+
+def _prototype(text: str) -> str:
+    """Inline ABI namespaces and string typedefs vary between standard libraries."""
+    text = re.sub(r"std::__\w+::", "std::", text)
+    text = "".join(text.split())
+    return re.sub(
+        r"std::basic_string<char(?:,std::char_traits<char>,std::allocator<char>)?>",
+        "std::string",
+        text,
+    )
 
 
 def _template(value: Any) -> str:
@@ -202,7 +213,7 @@ class Symbol:
             for d in self._session.describe(self._key)
             if d.name == self._key
             and d.kind in {"function_decl", "cxx_method"}
-            and "".join(",".join(d.parameters).split()) == "".join(signature.split())
+            and _prototype(",".join(d.parameters)) == _prototype(signature)
             and (const is None or d.constant == const)
         ]
         if len(matches) != 1:
@@ -269,6 +280,7 @@ class Session:
         self._path = Path(self._directory.name)
         self._lock = threading.RLock()
         self._pending = threading.local()
+        self._errors: dict[str, type[NativeError]] = {}
         self._bases: dict[str, type] = {}
         self._derived: dict[str, tuple[str, tuple[str, ...], Dictionary]] = {}
         self._names: dict[str, tuple[Dictionary, Declaration]] = {}
@@ -279,6 +291,12 @@ class Session:
     @property
     def gbl(self) -> Symbol:
         return Symbol(self, "", "")
+
+    @property
+    def dictionaries(self) -> tuple[Dictionary, ...]:
+        """Expose the active indexes for inspection or compilation by a binding client."""
+        with self._lock:
+            return tuple(self._entries)
 
     def register(self, source: Dictionary | Path | str) -> Dictionary:
         """Register metadata only. Conflicting names fail before the table changes."""
@@ -316,6 +334,13 @@ class Session:
     ) -> Dictionary:
         """Index a header and optionally link to its implementation on first use."""
         item = Dictionary.generate(header, library, compiler=self.compiler, flags=flags)
+        return self.register(item)
+
+    def import_module(
+        self, path: str | Path, library: str | Path | None = None, *, flags: tuple[str, ...] = ()
+    ) -> Dictionary:
+        """Load a compatible Clang module, leaving calls and linking until first use."""
+        item = Dictionary.from_module(path, library, compiler=self.compiler, flags=flags)
         return self.register(item)
 
     def declare(
@@ -400,6 +425,22 @@ class Session:
                     search.append(entry.spelling.partition("<")[0])
         return seen
 
+    def exception_type(self, name: str) -> type[NativeError]:
+        """A typed except clause can catch a named exception, including its known subclasses."""
+        if not name:
+            return NativeError
+        with self._lock:
+            if name not in self._errors:
+                bases = tuple(
+                    self.exception_type(entry.spelling)
+                    for entry in self.describe(name)
+                    if entry.kind == "cxx_base_specifier" and entry.name.rpartition("::")[0] == name
+                )
+                self._errors[name] = type(
+                    name.rpartition("::")[2], bases or (NativeError,), {"cpp_type": name}
+                )
+            return self._errors[name]
+
     def _members(self, base: str) -> set[str]:
         return {
             d.name.rpartition("::")[2]
@@ -428,6 +469,17 @@ class Session:
             return self._call(dictionary, name, ())
         return Symbol(self, key, name, owner)
 
+    def _argument(self, value: Any, index: int, hint: str, item: Dictionary) -> Argument:
+        if isinstance(value, (list, tuple, range, dict, set, frozenset)) or typed_value(
+            value, hint
+        ):
+            return container(value, index, hint)
+        if callable(value) and not isinstance(value, Object):
+            from .callbacks import callable_argument
+
+            return callable_argument(value, index, hint, self, item)
+        return argument(value, index)
+
     def _call(
         self,
         dictionary: Dictionary,
@@ -440,9 +492,7 @@ class Session:
             if isinstance(value, (Object, Pointer)) and value._session is not self:
                 raise TypeError("C++ objects cannot cross native sessions with different layouts.")
         args = tuple(
-            container(v, i, hints[i] if hints else "")
-            if isinstance(v, (list, tuple, range, dict, set, frozenset))
-            else argument(v, i)
+            self._argument(v, i, hints[i] if hints else "", dictionary)
             for i, v in enumerate(values)
         )
         # Multiple inheritance needs the generated complete type at every call site.
@@ -452,7 +502,9 @@ class Session:
             if isinstance(v, (Object, Pointer)) and v.cpp_type in self._derived
         )
         code = "".join(definitions) + wrapper(
-            expression.format(*(a.expression for a in args)), construct
+            expression.format(*(a.expression for a in args)),
+            construct,
+            "".join(a.setup for a in args),
         )
         return self._execute(dictionary, code, args)
 
@@ -471,7 +523,8 @@ class Session:
         result = Reply()
         slots = (ct.c_void_p * len(args))(*(a.address for a in args))
         previous = getattr(self._pending, "storage", None)
-        self._pending.storage = True
+        retained: list[Any] = []
+        self._pending.storage = retained
         try:
             function(ct.byref(result), slots)
         finally:
@@ -482,6 +535,8 @@ class Session:
             if result.release:
                 result.release(result.address)
             raise raised
+        if retained and result.kind in (b"p", b"r", b"l", b"t", b"d", b"k"):
+            args += (Argument("", None, retained),)
         return self._result(dictionary, result, function, args)
 
     def _result(
@@ -492,7 +547,8 @@ class Session:
         args: tuple[Argument, ...],
     ) -> Any:
         if result.kind == b"e":
-            raise RuntimeError(result.error.decode(errors="replace"))
+            kind = result.type.decode(errors="replace") if result.type else ""
+            raise self.exception_type(kind)(result.error.decode(errors="replace"))
         if result.kind in (b"l", b"t", b"d", b"k"):
             try:
                 data = ct.cast(result.address, ct.POINTER(ct.POINTER(Reply)))[0]

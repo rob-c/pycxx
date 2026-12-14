@@ -10,6 +10,7 @@
 #include <vector>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -51,6 +52,19 @@ template<class T> std::string dynamic_name(const T &value) {
     return status == 0 ? text.get() : mangled;
 }
 
+// The exception object dies at the catch boundary. Keep the ABI name long enough
+// for the caller to copy it, even when the thrown type has no std::exception base.
+inline const char *exception_name() noexcept {
+    const auto *info = abi::__cxa_current_exception_type();
+    if (!info) return nullptr;
+    int status = -1;
+    std::unique_ptr<char, decltype(&std::free)> name(
+        abi::__cxa_demangle(info->name(), nullptr, nullptr, &status), std::free);
+    static thread_local char label[1024];
+    std::snprintf(label, sizeof(label), "%s", status == 0 ? name.get() : info->name());
+    return label;
+}
+
 template<class T> bool truth(T &value) {
     if constexpr (requires { static_cast<bool>(value); }) return static_cast<bool>(value);
     else return true;
@@ -65,6 +79,9 @@ struct Value {
     const Value *children;
 };
 
+template<class T> struct Optional : std::false_type {};
+template<class T> struct Optional<std::optional<T>> : std::true_type {};
+
 template<class T> T convert(const Value &v);
 
 template<class T, std::size_t... I>
@@ -75,7 +92,10 @@ T product(const Value &v, std::index_sequence<I...>) {
 }
 
 template<class T> T convert(const Value &v) {
-    if constexpr (std::is_same_v<T, std::string>) {
+    if constexpr (Optional<T>::value) {
+        if (v.kind == 'v') return std::nullopt;
+        return convert<typename T::value_type>(v);
+    } else if constexpr (std::is_same_v<T, std::string>) {
         if (v.kind == 's') return std::string(v.text, v.natural);
     } else if constexpr (std::is_arithmetic_v<T>) {
         if constexpr (std::is_floating_point_v<T>) {
@@ -145,6 +165,10 @@ template<class F> void invoke(Reply &out, F &&call) {
     if constexpr (std::is_void_v<T>) {
         call();
         out.kind = 'v';
+    } else if constexpr (Optional<T>::value) {
+        auto &&item = call();
+        if (item) element(out, *std::forward<decltype(item)>(item));
+        else out.kind = 'v';
     } else if constexpr (std::is_same_v<T, bool>) {
         out.integer = call();
         out.kind = 'b';

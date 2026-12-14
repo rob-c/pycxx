@@ -47,6 +47,7 @@ class Dictionary:
     digest: str
     flags: tuple[str, ...] = ()
     compiled: Path | None = None
+    module: str | None = None
 
     @classmethod
     def generate(
@@ -65,6 +66,24 @@ class Dictionary:
         digest = _digest(source)
         entries = declarations(source, compiler, flags)
         return cls(source, binary, entries, digest, tuple(flags))
+
+    @classmethod
+    def from_module(
+        cls,
+        path: str | Path,
+        library: str | Path | None = None,
+        *,
+        flags: tuple[str, ...] = (),
+        compiler: str = "clang++",
+    ) -> Dictionary:
+        """Index a trusted binary Clang header module without reparsing its headers."""
+        from .index import module_declarations
+
+        source = Path(path).resolve(strict=True)
+        binary = Path(library).resolve(strict=True) if library is not None else None
+        digest = _digest(source)
+        name, entries = module_declarations(source, compiler)
+        return cls(source, binary, entries, digest, tuple(flags), module=name)
 
     def describe(self, name: str) -> tuple[Declaration, ...]:
         """Look up the complete overload set or the declarations in a class."""
@@ -86,6 +105,7 @@ class Dictionary:
             "library": os.path.relpath(self.library, target.parent) if self.library else None,
             "digest": self.digest,
             "flags": self.flags,
+            "module": self.module,
             "declarations": [asdict(d) for d in self.declarations],
         }
         return json.dumps(document, indent=2) + "\n"
@@ -127,4 +147,5 @@ class Dictionary:
             doc["digest"],
             tuple(doc["flags"]),
             compiled,
+            doc.get("module"),
         )

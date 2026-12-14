@@ -12,6 +12,19 @@ from .arguments import Argument
 _CONTAINER = re.compile(
     r"std::(?:__\w+::)?(?:vector|list|deque|array|tuple|pair|map|unordered_map|set|unordered_set)<"
 )
+#: Nullable value parameters carry their element type even when the Python argument is None.
+_OPTIONAL = re.compile(r"std::(?:__\w+::)?optional<")
+#: Preserve embedded zeroes in string values, including libc++ and libstdc++ spellings.
+_STRING = re.compile(r"std::(?:__\w+::)?(?:string$|basic_string<char[>,])")
+
+
+def typed_value(value: Any, hint: str) -> bool:
+    target = hint.removeprefix("const ").rstrip(" &")
+    if target.endswith("*"):
+        return False
+    if _OPTIONAL.match(target):
+        return True
+    return isinstance(value, (bytes, str)) and bool(_STRING.match(target))
 
 
 class _Value(ct.Structure):
@@ -29,6 +42,8 @@ _Value._fields_ = [
 
 
 def _pack(value: Any) -> _Value:
+    if value is None:
+        return _Value(kind=b"v")
     if isinstance(value, (bytes, str)):
         data = value.encode() if isinstance(value, str) else value
         return _Value(kind=b"s", natural=len(data), text=data)
@@ -76,7 +91,7 @@ def _common(items: Any) -> str:
 
 def container(value: Any, index: int, hint: str) -> Argument:
     target = hint.removeprefix("const ").rstrip(" &")
-    if not _CONTAINER.match(target):
+    if not _CONTAINER.match(target) and not typed_value(value, hint):
         target = _infer(value)
     storage = _pack(value)
     expr = f"pycxx_bridge::convert<{target}>(*static_cast<pycxx_bridge::Value*>(args[{index}]))"

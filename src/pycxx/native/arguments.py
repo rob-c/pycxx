@@ -34,6 +34,7 @@ class Argument:
     expression: str
     address: int | None
     keep: Any
+    setup: str = ""
 
 
 def _number(value: int) -> Any:

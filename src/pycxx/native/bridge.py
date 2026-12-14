@@ -21,8 +21,10 @@ void pycxx_call(pycxx_bridge::Reply *result, void **args) noexcept {
     } catch (const std::exception &e) {
         std::snprintf(result->error, sizeof(result->error), "%s", e.what());
         result->kind = 'e';
+        result->type = pycxx_bridge::exception_name();
     } catch (...) {
         result->kind = 'e';
+        result->type = pycxx_bridge::exception_name();
         std::snprintf(result->error, sizeof(result->error), "Unknown C++ exception");
     }
 }
@@ -45,11 +47,20 @@ class Reply(ct.Structure):
     ]
 
 
+class NativeError(RuntimeError):
+    """An exception caught at a native boundary keeps its dynamic C++ type and message."""
+
+    cpp_type = ""
+
+    def what(self) -> str:
+        return str(self)
+
+
 class CompilationError(TypeError):
     """The compiler's diagnostic includes viable overloads and failed template constraints."""
 
 
-def wrapper(expression: str, construct: bool) -> str:
+def wrapper(expression: str, construct: bool, setup: str = "") -> str:
     if construct:
         body = f"pycxx_bridge::owned(*result, new {expression});"
     else:
@@ -58,6 +69,8 @@ def wrapper(expression: str, construct: bool) -> str:
             + expression
             + "); });"
         )
+    if setup:
+        return "#include <thread>\n" + boundary(setup + body)
     return boundary(body)
 
 
@@ -66,7 +79,9 @@ def boundary(body: str) -> str:
 
 
 def _symbol(code: str) -> str:
-    return "pycxx_call_" + hashlib.sha256(code.encode()).hexdigest()
+    # The optional type occupies an existing Reply slot. Keep v1 call-site names.
+    stable = code.replace("\n        result->type = pycxx_bridge::exception_name();", "")
+    return "pycxx_call_" + hashlib.sha256(stable.encode()).hexdigest()
 
 
 def build_library(
@@ -110,6 +125,15 @@ def compile_call(
 
 def _compile(compiler: str, source: Path, output: Path, dictionary: Dictionary, code: str) -> None:
     dictionary.verify()
+    include = ["-include", str(dictionary.header)]
+    if dictionary.module:
+        include = [
+            "-Xclang",
+            "-fmodules",
+            "-fno-implicit-modules",
+            f"-fmodule-file={dictionary.header}",
+        ]
+        code = f"#pragma clang module import {dictionary.module}\n" + code
     source.write_text(code, encoding="utf-8")
     command = [
         compiler,
@@ -119,8 +143,7 @@ def _compile(compiler: str, source: Path, output: Path, dictionary: Dictionary, 
         *dictionary.flags,
         "-include",
         str(Path(__file__).with_name("bridge.hpp")),
-        "-include",
-        str(dictionary.header),
+        *include,
         str(source),
         "-o",
         str(output),

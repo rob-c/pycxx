@@ -81,7 +81,7 @@ For native execution on Linux or macOS, install a C++20-capable `clang++` and th
 optional bindings for generating dictionaries.
 
 ```bash
-pip install "pycxx[native] @ git+https://github.com/rob-c/pycxx@v2.6.0"
+pip install "pycxx[native] @ git+https://github.com/rob-c/pycxx@v2.7.0"
 ```
 
 A session holds an independent symbol table. The compiler selects overloads,
@@ -179,14 +179,38 @@ constructor arguments per base, for example `Combined((3,), (4, 5))`. With
 ordinary arguments the first base receives them and the others use their
 default constructors. C++ adjusts the base pointers during virtual dispatch.
 
-A synchronous override can receive scalar values, class references, strings
-and STL containers. Strings and containers cross by value or const reference
-and may be returned by value. A mutable numeric reference arrives as a
-`ctypes` scalar. Assign its `.value` to write back on success. Class arguments
-are borrowed for the duration of the callback. Keep the Python instance
-alive while C++ holds its address. Python exceptions propagate to the caller.
-Use a C++ adapter for mutable container references, pointer returns or callbacks
-on another thread. Final and `noexcept` methods cannot be overridden.
+Synchronous overrides accept numeric references and pointers, class references
+and pointers, strings and STL containers. Null pointers arrive as `None`.
+Mutable numeric arguments and `std::string&` expose `.value`, and a mutable
+vector or map can be edited in place. Changes are copied back on success.
+Treat a numeric pointer as pointing to one element. A class argument is borrowed
+for the callback only. An override may return a class object by value, reference
+or pointer. The native type and const qualification must match. Keep objects alive
+for as long as C++ retains their addresses. Final and `noexcept` methods cannot
+be overridden.
+
+Python callables also bind to synchronous `std::function` parameters. The adapter
+rejects calls on another thread or after the enclosing call returns. Choose the
+overload first if several function signatures are viable. A translated functor
+with `operator()` can bind to a compatible callable parameter. Converting it to
+a raw C function pointer requires an explicit adapter.
+
+```python
+client.declare("""
+#include <functional>
+int twice(std::function<int(int)> f, int n) { return f(f(n)); }
+""")
+assert client.gbl.twice(lambda i: i + 3, 7) == 13
+```
+
+Python exceptions raised in callbacks propagate to the Python caller. Native
+C++ exceptions derive from `pycxx.native.NativeError` and carry `cpp_type` and
+`what()`. Use `except client.exception_type("analysis::Failure")` to catch that
+type or a registered subclass. Translated overloads keep the original exception
+when it is unambiguous. Mixed conversion and execution failures retain the
+exception as the `TypeError` cause. Dispatch does not retry a failing body.
+An explicit `std::string` parameter preserves embedded nulls. Empty
+`std::optional` values map to `None`, including inside containers.
 
 Successive `client.declare()` calls extend one C++ header, so later declarations
 can reuse earlier types, templates and overloads. Compiler flags stay fixed.
@@ -203,6 +227,16 @@ Choose the overload explicitly when the element type of an empty container
 would otherwise be ambiguous. Read a polymorphic reference's dynamic type with
 `client.dynamic_type(obj)`. A failed `client.dynamic_cast(samples.Weight, obj)`
 returns a typed null pointer.
+
+### Clang header modules
+
+Use `api = client.import_module("Lab.pcm")` for a trusted named Clang header
+module. The compiler identifies the module, libclang reads its saved declarations
+and generated call sites import the module. Pass the implementation library as
+the second argument when the module declares out-of-line functions. The module,
+its imported dependencies, target, language options, compiler and libclang must
+be compatible. Rebuild incompatible modules from their headers. This interface
+does not start Cling or load ROOT streamers.
 
 ### Distributing compiled calls
 
@@ -225,7 +259,7 @@ Only open trusted binaries. Use a matching platform, C++ ABI and PyCXX bridge
 version. An existing adapter can run without the header or a compiler. New
 signatures still need the original header and toolchain. Distribute linked
 libraries alongside the binary. The PyCXX entry point is `pycxx_dictionary_v1`.
-It does not consume Cling PCM modules.
+Clang header modules use the separate import interface above.
 
 ## Licence
 

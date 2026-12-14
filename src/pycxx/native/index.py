@@ -81,9 +81,13 @@ def _entry(cursor: Any, name: str, kind: str) -> Declaration:
     )
 
 
-def _walk(parent: Any, prefix: str, header: Path) -> Iterator[Declaration]:
+def _walk(parent: Any, prefix: str, header: Path | None) -> Iterator[Declaration]:
     for node in parent.get_children():
-        if node.location.file is None or node.location.file.name != str(header):
+        if node.location.file is None:
+            continue
+        if header is None and node.location.is_in_system_header:
+            continue
+        if header is not None and node.location.file.name != str(header):
             continue
         if node.kind.name in ("LINKAGE_SPEC", "UNEXPOSED_DECL"):
             yield from _walk(node, prefix, header)
@@ -101,3 +105,36 @@ def declarations(header: Path, compiler: str, flags: tuple[str, ...]) -> tuple[D
     if errors:
         raise SyntaxError("\n".join(errors))
     return tuple(dict.fromkeys(_walk(unit.cursor, "", header)))
+
+
+def module_declarations(path: Path, compiler: str) -> tuple[str, tuple[Declaration, ...]]:
+    """Use the matching compiler to identify a module and libclang to read its saved AST."""
+    import re
+
+    from .bridge import CompilationError
+
+    info = subprocess.run(
+        [compiler, "-module-file-info", str(path)], text=True, capture_output=True
+    )
+    if info.returncode:
+        raise CompilationError(
+            f"Use a Clang build compatible with {path} or regenerate the module. {info.stderr}"
+        )
+    match = re.search(r"^\s*Module name:\s*([A-Za-z_]\w*(?:\.\w+)*)\s*$", info.stdout, re.M)
+    if match is None:
+        raise CompilationError(f"{path} is not a named Clang header module.")
+    index = _index(compiler)
+    from importlib import import_module
+
+    load_error = import_module("clang.cindex").TranslationUnitLoadError
+
+    try:
+        unit = index.read(str(path))
+    except load_error as error:
+        raise CompilationError(
+            f"Cannot read {path}. Use libclang from the compiler that produced the module."
+        ) from error
+    errors = [str(d) for d in unit.diagnostics if d.severity >= d.Error]
+    if errors:
+        raise CompilationError("\n".join(errors))
+    return match[1], tuple(dict.fromkeys(_walk(unit.cursor, "", None)))
