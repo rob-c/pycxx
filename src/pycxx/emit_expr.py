@@ -398,6 +398,8 @@ class ExprEmitter(NameEmitter):
         if "operator" + node.op not in self.free_ops:
             return None
         operands = [node.left, node.right] if isinstance(node, Binary) else [node.operand]
+        if isinstance(node, Unary) and node.postfix and node.op in ("++", "--"):
+            operands.append(Literal(node.where, "int", 0, "int"))
         chosen = self.free_operator(node.op, [self.typeof(operand) for operand in operands])
         if chosen is None:
             return None
@@ -1260,7 +1262,15 @@ class ExprEmitter(NameEmitter):
         inner = self.reader_element(found, "value")
         return found is None or found.is_object_pointer or (inner is not None and inner.scalar)
 
+    def _free_compound_call(self, node: Assign) -> Out | None:
+        if "operator" + node.op not in self.free_ops:
+            return None
+        return self._free_call(Binary(node.where, node.op, node.target, node.value))
+
     def _assign(self, node: Assign) -> Out:
+        called = self._free_compound_call(node)
+        if called is not None:
+            return called
         stored = self.stored_through(node)
         if stored is not None:
             return stored, P.POSTFIX

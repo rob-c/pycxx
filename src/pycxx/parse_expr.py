@@ -623,7 +623,7 @@ class ExprParser(TypeParser):
                 return f"operator {word}[]"
             return f"operator {word}"
         token = self.peek()
-        if token.kind == "op":
+        if token.kind == "op" and token.text != "::":
             self.take()
             return "operator" + token.text
         target = self.pointers(self.specifiers().ctype)

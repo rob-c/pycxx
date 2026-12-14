@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ctypes as ct
 import hashlib
+import re
 import weakref
 from typing import Any
 
 from .arguments import Argument, argument
-from .bridge import boundary
+from .bridge import Reply, boundary
+from .containers import _CONTAINER, _pack, _Value
 from .dictionary import Declaration
 from .session import Object, Symbol, _params
 
@@ -41,35 +43,89 @@ def _virtuals(symbol: Symbol) -> list[Declaration]:
     return list(methods.values())
 
 
+#: Standard library inline namespaces vary between libc++ and libstdc++.
+_STRING = re.compile(r"std::(?:__\w+::)?(?:string$|basic_string<char[>,])")
+
+
+def _collection(name: str) -> bool:
+    return bool(_CONTAINER.match(name) or _STRING.match(name))
+
+
+def _parameter(spelling: str, symbol: Symbol) -> Any:
+    base = spelling.removeprefix("const ").removesuffix("&").strip()
+    if base in _SCALARS:
+        return ct.POINTER(_SCALARS[base]) if spelling.endswith("&") else _SCALARS[base]
+    if _collection(base):
+        if spelling.endswith("&") and not spelling.startswith("const "):
+            raise TypeError(f"Mutable STL reference {spelling} requires a native override.")
+        return ct.POINTER(Reply)
+    entry = symbol._session._names.get(base.partition("<")[0])
+    if entry and entry[1].kind in ("struct_decl", "class_decl", "class_template"):
+        return ct.POINTER(Reply)
+    raise TypeError(f"Unsupported virtual callback type {spelling}.")
+
+
 def _callback(instance: Object, method: Declaration, symbol: Symbol) -> Argument:
     name = method.name.rpartition("::")[2]
     if method.final or "noexcept" in method.spelling:
         raise TypeError(f"Cannot override final or noexcept C++ method {method.name} in Python.")
-    returns = method.result != "void"
-    try:
-        params = [_SCALARS[t] for t in method.parameters]
-        if returns:
-            params.append(ct.POINTER(_SCALARS[method.result]))
-    except KeyError as exc:
-        raise TypeError(
-            f"Unsupported virtual callback type {exc.args[0]} in {method.name}."
-        ) from exc
+    params = [_parameter(t, symbol) for t in method.parameters]
+    result = method.result
+    if result in _SCALARS:
+        params.append(ct.POINTER(_SCALARS[result]))
+    elif _collection(result) and result.endswith((">", "string")):
+        params.append(ct.POINTER(ct.POINTER(_Value)))
+    elif result != "void":
+        raise TypeError(f"Unsupported virtual callback type {result} in {method.name}.")
 
     target = weakref.ref(instance)
-    pending = symbol._session._pending
+    session = symbol._session
+    pending = session._pending
+    dictionary = session._names[symbol._key][0]
 
     def call(*args: Any) -> int:
+        if getattr(pending, "storage", None) is None:
+            # Foreign native threads have no enclosing call to retain callback results.
+            return 0
+        borrowed: list[Object] = []
+        updates: list[tuple[Any, Any]] = []
         try:
             obj = target()
             if obj is None:
                 raise ReferenceError("The Python override has expired.")
-            value = getattr(obj, name)(*(args[:-1] if returns else args))
-            if returns:
+            inputs: list[Any] = []
+            for t, arg in zip(method.parameters, args, strict=False):
+                if isinstance(arg, ct.POINTER(Reply)):
+                    data = Reply.from_buffer_copy(arg.contents)
+                    arg.contents.release = type(data.release)()
+                    val = session._result(dictionary, data, None, ())
+                    if data.kind == b"r":
+                        borrowed.append(val)
+                    inputs.append(val)
+                elif t.startswith("const ") and t.endswith("&"):
+                    inputs.append(arg.contents.value)
+                elif t.endswith("&"):
+                    copy = type(arg.contents)(arg.contents.value)
+                    inputs.append(copy)
+                    updates.append((arg, copy))
+                else:
+                    inputs.append(arg)
+            value = getattr(obj, name)(*inputs)
+            if result in _SCALARS:
                 args[-1][0] = value
+            elif result != "void":
+                # convert<T> consumes this tree immediately on return to C++.
+                pending.storage = _pack(value)
+                args[-1][0] = ct.pointer(pending.storage)
+            for dest, copy in updates:
+                dest[0] = copy
             return 1
         except BaseException as error:
             pending.error = error
             return 0
+        finally:
+            for ref in borrowed:
+                ref._address = 0
 
     callback = ct.CFUNCTYPE(ct.c_int, *params)(call)
     return Argument("", ct.cast(callback, ct.c_void_p).value, callback)
@@ -77,20 +133,39 @@ def _callback(instance: Object, method: Declaration, symbol: Symbol) -> Argument
 
 def _override(index: int, method: Declaration) -> str:
     name = method.name.rpartition("::")[2]
-    types = list(method.parameters)
-    args = [f"a{i}" for i in range(len(types))]
-    params = ", ".join(f"{t} {a}" for t, a in zip(types, args, strict=True))
+    types: list[str] = []
+    args: list[str] = []
+    locals_: list[str] = []
+    for i, t in enumerate(method.parameters):
+        if t in _SCALARS:
+            types.append(t)
+            args.append(f"a{i}")
+        elif t.removeprefix("const ").removesuffix("&").strip() in _SCALARS:
+            types.append(t.removesuffix("&") + "*")
+            args.append(f"std::addressof(a{i})")
+        else:
+            locals_.append(f"pycxx_bridge::CallbackInput in{i}(a{i});")
+            types.append("pycxx_bridge::Reply*")
+            args.append(f"&in{i}.data")
+    params = ", ".join(f"{t} a{i}" for i, t in enumerate(method.parameters))
     cv = " const" if method.constant else ""
-    local, done = "", ""
+    done = ""
     if method.result != "void":
-        types.append(method.result + "*")
+        collection = _collection(method.result)
+        target = "const pycxx_bridge::Value*" if collection else method.result
+        types.append(target + "*")
         args.append("&value")
-        local, done = method.result + " value{};", "return value;"
+        locals_.append(target + " value{};")
+        done = (
+            f"return pycxx_bridge::convert<{method.result}>(*value);"
+            if collection
+            else "return value;"
+        )
     return f"""
         using Callback{index} = int (*)({", ".join(types)});
         Callback{index} cb{index} = nullptr;
         {method.result} {name}({params}){cv} override {{
-            {local}
+            {" ".join(locals_)}
             if (!cb{index} || !cb{index}({", ".join(args)}))
                 throw std::runtime_error("Python virtual method {name} failed.");
             {done}
@@ -98,24 +173,52 @@ def _override(index: int, method: Declaration) -> str:
     """
 
 
+def _constructor(name: str, bases: list[Symbol], groups: tuple[int, ...]) -> str:
+    """A tuple per base gives independent initialisers with C++ perfect forwarding."""
+    if not groups:
+        return f"using Base = {bases[0].cpp_name};\n        using Base::Base;"
+    count = sum(groups)
+    types = ", ".join(f"class T{i}" for i in range(count))
+    params = ", ".join(f"T{i}&& v{i}" for i in range(count))
+    start = 0
+    init = []
+    for symbol, size in zip(bases, groups, strict=True):
+        values = ", ".join(f"std::forward<T{i}>(v{i})" for i in range(start, start + size))
+        init.append(f"{symbol.cpp_name}({values})")
+        start += size
+    template = f"template<{types}> " if count else ""
+    return template + name + "(" + params + ") : " + ", ".join(init) + " {}"
+
+
 def _construct(
-    symbol: Symbol, obj: Object, args: tuple[Any, ...], methods: list[Declaration]
+    bases: list[Symbol], obj: Object, args: tuple[Any, ...], methods: list[Declaration]
 ) -> None:
+    symbol = bases[0]
     session = symbol._session
     dictionary, _ = session._names[symbol._key]
+    if any(b._session is not session or session._names[b._key][0] != dictionary for b in bases):
+        raise TypeError("Declare all native bases in the same session and dictionary.")
+    groups = (
+        tuple(len(a) for a in args)
+        if (len(bases) > 1 and len(args) == len(bases) and all(isinstance(a, tuple) for a in args))
+        else ()
+    )
+    if groups:
+        args = tuple(v for group in args for v in group)
     values = tuple(argument(v, i) for i, v in enumerate(args))
     if any(getattr(v, "_session", session) is not session for v in args):
         raise TypeError("Constructor arguments cannot cross native sessions.")
     callbacks = tuple(_callback(obj, d, symbol) for d in methods)
     body = "".join(_override(i, d) for i, d in enumerate(methods))
-    ident = hashlib.sha256((symbol.cpp_name + body).encode()).hexdigest()[:20]
+    parents = ", ".join(b.cpp_name for b in bases)
+    digest = repr((parents, body, groups)) if len(bases) > 1 else symbol.cpp_name + body
+    ident = hashlib.sha256(digest.encode()).hexdigest()[:20]
     name = "PyCXXDerived_" + ident
     prefix = f"""
     #ifndef {name}_defined
     #define {name}_defined
-    struct {name} final : {symbol.cpp_name} {{
-        using Base = {symbol.cpp_name};
-        using Base::Base;
+    struct {name} final : {parents} {{
+        {_constructor(name, bases, groups)}
         {body}
     }};
     #endif
@@ -125,7 +228,11 @@ def _construct(
     for i in range(len(methods)):
         start = f"value->cb{i} = reinterpret_cast<{name}::Callback{i}>"
         init += f"{start}(args[{i + len(values)}]);\n"
-    init += f"""
+    if len(bases) > 1:
+        session._derived[name] = (prefix, tuple(b._key for b in bases), dictionary)
+        init += "pycxx_bridge::owned(*result, value.release());"
+    else:
+        init += f"""
         auto *base = static_cast<{symbol.cpp_name} *>(value.get());
         result->type = pycxx_bridge::name<{symbol.cpp_name}>();
         result->kind = 'o';
@@ -165,13 +272,21 @@ def python_base(symbol: Symbol) -> type:
             if cls is base:
                 break
             names.update(vars(cls))
-        overrides = [d for d in virtuals if d.name.rpartition("::")[2] in names]
-        missing = [d.name for d in virtuals if d.pure and d not in overrides]
+        bases = [
+            vars(cls)["_native_base"] for cls in type(obj).__mro__ if "_native_base" in vars(cls)
+        ]
+        methods = {}
+        for parent in bases:
+            for d in _virtuals(parent):
+                key = (d.name.rpartition("::")[2], d.parameters, d.constant)
+                methods[key] = d
+        overrides = [d for key, d in methods.items() if key[0] in names]
+        missing = [d.name for d in methods.values() if d.pure and d not in overrides]
         if missing:
             raise TypeError("Missing pure virtual overrides for " + ", ".join(missing) + ".")
-        _construct(symbol, obj, args, overrides)
+        _construct(bases, obj, args, overrides)
 
-    members = {"__init__": initialise}
+    members: dict[str, Any] = {"__init__": initialise, "_native_base": symbol}
     for d in virtuals:
         if not d.pure and d.access == "public":
             name = d.name.rpartition("::")[2]

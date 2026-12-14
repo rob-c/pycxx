@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import itertools
 import operator
+from array import array as NumericArray
 from collections.abc import Callable as Callable
 from collections.abc import Iterable as Iterable
 from collections.abc import Iterator as Iterator
@@ -23,6 +24,7 @@ from typing import ClassVar as ClassVar
 import numpy as np
 
 from .buffers import CharBuffer as CharBuffer
+from .cells import Cell as Cell
 from .cells import ItemRef as ItemRef
 from .ranges import filled_at_once
 from .ranges import moved_at_once as moved_at_once
@@ -239,6 +241,13 @@ def _normal_signature(text: str) -> str:
     return "".join(text.replace("std::", "").split())
 
 
+#: Python queries the opposite comparison on the right operand.
+_REVERSED = {
+    "__lt__": "__gt__", "__le__": "__ge__", "__eq__": "__eq__",
+    "__gt__": "__lt__", "__ge__": "__le__", "__ne__": "__ne__",
+}
+
+
 class Overloaded:
     """A C++ overload set: calls go to the candidate the arguments fit, an exact type first.
 
@@ -258,10 +267,15 @@ class Overloaded:
     a ``TH2D *`` goes to the overload for a ``TH2 *`` before the one for a ``TH1 *``.
     """
 
-    def __init__(self, name: str, *candidates: Candidate) -> None:
+    def __init__(
+        self, name: str, *candidates: Candidate, signatures: tuple[tuple[str, bool], ...] = ()
+    ) -> None:
         self.name = name
         self.candidates = candidates
-        self.signatures: tuple[tuple[str, bool], ...] = ()
+        if candidates:
+            # Namespace exporters recognise functions defined in the executing translation.
+            self.__module__ = getattr(candidates[0][0], "__module__", __name__)
+        self.signatures = signatures
 
     def __overload__(self, signature: str, const: bool | None = None) -> Overloaded:
         """Keep an overload set when the selection only restricts receiver qualification."""
@@ -296,6 +310,41 @@ class Overloaded:
     )
 
     @staticmethod
+    def destruct(obj: Any) -> None:
+        """Explicit destruction consumes ownership even when a class has no user destructor."""
+        if not obj._cxx_destroyed:
+            method = getattr(obj, "_destruct", None)
+            if method is not None:
+                method()
+            obj._cxx_destroyed = True
+            obj._cxx_released = True
+
+    @staticmethod
+    def operator(cls: type, name: str, candidate: Candidate, reverse: bool) -> None:
+        """Collect non-member overloads without replacing methods defined by the class."""
+        if reverse:
+            name = _REVERSED.get(name, "__r" + name[2:])
+        current = vars(cls).get(name)
+        choices: list[tuple[Candidate, bool]] = []
+        if current is not None:
+            if hasattr(current, "_free_ops"):
+                current._free_ops.append((candidate, reverse))
+            return
+        choices.append((candidate, reverse))
+
+        def invoke(obj: Any, *others: Any) -> Any:
+            for swapped in (False, True):
+                args = (*others, obj) if swapped else (obj, *others)
+                fitting = [c for c, rev in choices if rev == swapped and _accepts(c, args)]
+                chosen = _ranked(fitting, args)
+                if chosen is not None:
+                    return chosen[0](*args)
+            return NotImplemented
+
+        invoke._free_ops = choices
+        setattr(cls, name, invoke)
+
+    @staticmethod
     def dispatch(obj: Any, name: str, signature: str) -> Any:
         return getattr(obj, name).__overload__(signature)
 
@@ -318,7 +367,66 @@ class Overloaded:
         """The candidate a call goes to, or ``None`` where none takes this many arguments."""
         taking = [one for one in self.candidates if one[1] <= len(args) <= one[2]]
         fitting = [one for one in taking if _accepts(one, args)]
+        if self.signatures and any(_argument_type(v) for v in args):
+            fitting = self._typed_candidates(args, fitting or taking)
         return _ranked(fitting, args) or _first(fitting) or _first(taking)
+
+
+    def _typed_candidates(self, args: tuple[Any, ...], taking: list[Candidate]) -> list[Candidate]:
+        """Prefer exact scalar and buffer element types within the viable candidates."""
+        selected = taking
+        for i, value in enumerate(args):
+            spelling = _argument_type(value)
+            if not spelling:
+                continue
+            options = []
+            for one, (signature, _) in zip(self.candidates, self.signatures, strict=True):
+                if one not in selected:
+                    continue
+                params = _arguments(signature)
+                index = i - (len(one[4]) - len(params))
+                if 0 <= index < len(params):
+                    target = _normal_signature(params[index]).removeprefix("const")
+                    if target == spelling or (target.endswith("*") and spelling.endswith("*")
+                                               and _same_name(spelling[:-1], target[:-1])):
+                        options.append(one)
+            if options:
+                selected = options
+            elif getattr(type(value), "_cxx_null_", False):
+                selected = [
+                    one for one in selected
+                    if i < len(one[3]) and one[3][i] is None
+                ]
+                if not selected:
+                    raise TypeError("A null pointer cannot bind to a C++ reference.")
+        return selected
+
+
+#: PEP 3118 formats retain distinctions such as long and long long on LP64 targets.
+_BUFFER_TYPES = dict(zip("?bBhHiIlLqQfd", (
+    "bool", "signedchar", "unsignedchar", "short", "unsignedshort", "int", "unsignedint",
+    "long", "unsignedlong", "longlong", "unsignedlonglong", "float", "double",
+), strict=True))
+
+
+def _argument_type(value: Any) -> str:
+    if type(value) is bool:
+        return "bool"
+    if type(value) is int:
+        return "int"
+    if isinstance(value, (str, bytes)):
+        return "char*"
+    if isinstance(value, (NumericArray, memoryview, np.ndarray)):
+        try:
+            fmt = memoryview(value).format.lstrip("@=")
+        except (ValueError, TypeError):
+            return ""
+        return _BUFFER_TYPES[fmt] + "*" if fmt in _BUFFER_TYPES else ""
+    if isinstance(value, Cell) and value.ctype:
+        return _normal_signature(value.ctype) + "*"
+    if getattr(type(value), "_cxx_null_", False):
+        return _class_name(type(value)) + "*"
+    return ""
 
 
 def _accepts(one: Candidate, args: tuple[Any, ...]) -> bool:
@@ -357,10 +465,16 @@ def _steps(args: tuple[Any, ...], declared: tuple[str | None, ...]) -> int | Non
         if wanted is None or value is None:  # a null pointer is one to any class
             continue
         bases = _converts_to(value)
-        if wanted not in bases:
+        distance = next((i for i, base in enumerate(bases) if _same_name(base, wanted)), None)
+        if distance is None:
             return None
-        far = (far or 0) + bases.index(wanted)
+        far = (far or 0) + distance
     return far
+
+
+def _same_name(actual: str, declared: str) -> bool:
+    """An unqualified type in a namespace can have a qualified name once exported."""
+    return actual == declared or (declared.isidentifier() and actual.endswith("::" + declared))
 
 
 def _converts_to(value: Any) -> list[str]:
@@ -415,7 +529,7 @@ def _agrees(args: tuple[Any, ...], declared: tuple[str | None, ...], *, exact: b
             continue
         named = True
         mine = cpp_name_of(value)
-        if mine == wanted or (not exact and _same_shape(mine, wanted)):
+        if _same_name(mine, wanted) or (not exact and _same_shape(mine, wanted)):
             continue
         return False
     return named

@@ -27,11 +27,15 @@ __all__ = ["FreeOperator", "free_operators", "choose", "written_type"]
 BINARY = {
     "+": "add", "-": "sub", "*": "mul", "/": "div", "%": "mod", "^": "xor", "&": "and",
     "|": "or", "<": "lt", ">": "gt", "<=": "le", ">=": "ge", "==": "eq", "!=": "ne",
-    "<<": "lshift", ">>": "rshift",
+    "<<": "lshift", ">>": "rshift", "++": "postinc", "--": "postdec",
+    "+=": "iadd", "-=": "isub", "*=": "imul", "/=": "idiv", "%=": "imod",
+    "^=": "ixor", "&=": "iand", "|=": "ior", "<<=": "ilshift", ">>=": "irshift",
 }  # fmt: skip
 
 #: The unary operators a free function of one parameter can be, and their words.
-UNARY = {"+": "pos", "-": "neg", "!": "not", "~": "invert"}
+UNARY = {
+    "+": "pos", "-": "neg", "!": "not", "~": "invert", "++": "preinc", "--": "predec",
+}
 
 #: How well an argument fits a parameter, best first; ``None`` is no fit at all. A base
 #: class fits at ``BASE`` and one more for each step of derivation between.
@@ -75,6 +79,9 @@ def _callable(func: Function) -> bool:
     """Is ``func`` a defined operator an expression calls - not a stream's writer?"""
     if func.kind != "operator" or func.body is None or written_type(func) is not None:
         return False
+    if func.name in ("operator++", "operator--") and len(func.params) == 2:
+        dummy = func.params[1].ctype
+        return dummy.name == "int" and not dummy.reference and not dummy.pointer
     table = {1: UNARY, 2: BINARY}.get(len(func.params), {})
     return func.name[8:] in table
 

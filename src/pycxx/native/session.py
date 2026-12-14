@@ -7,6 +7,7 @@ import re
 import tempfile
 import threading
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -94,6 +95,8 @@ class Object:
 
     @property
     def address(self) -> int:
+        if not self._address:
+            raise ReferenceError("A borrowed virtual method argument has expired.")
         return self._address
 
     @property
@@ -187,8 +190,9 @@ class Symbol:
     def __mro_entries__(self, bases: tuple[Any, ...]) -> tuple[type, ...]:
         from .inheritance import python_base
 
-        if sum(isinstance(base, Symbol) for base in bases) > 1:
-            raise TypeError("Derive a single C++ base in the header before subclassing in Python.")
+        for base in bases:
+            if isinstance(base, Symbol) and base._session is not self._session:
+                raise TypeError("Native bases cannot cross sessions.")
         return (python_base(self),)
 
     def __overload__(self, signature: str, const: bool | None = None) -> Symbol:
@@ -266,8 +270,10 @@ class Session:
         self._lock = threading.RLock()
         self._pending = threading.local()
         self._bases: dict[str, type] = {}
+        self._derived: dict[str, tuple[str, tuple[str, ...], Dictionary]] = {}
         self._names: dict[str, tuple[Dictionary, Declaration]] = {}
         self._entries: list[Dictionary] = []
+        self._units: list[Dictionary] = []
         self._calls: dict[tuple[Path, str], Any] = {}
 
     @property
@@ -280,15 +286,26 @@ class Session:
         with self._lock:
             if item in self._entries:
                 return item
-            pending: dict[str, tuple[Dictionary, Declaration]] = {}
-            for entry in item.declarations:
-                previous = self._names.get(entry.name)
-                if previous and not (entry.kind == previous[1].kind == "namespace"):
-                    raise ValueError(f"Another dictionary already declares {entry.name}.")
-                pending.setdefault(entry.name, (item, entry))
-            self._entries.append(item)
-            self._names.update(pending)
+            self._install(item, None)
         return item
+
+    def _install(self, item: Dictionary, replaces: Dictionary | None) -> None:
+        """Only publish an extended header after checking every name against other libraries."""
+        pending: dict[str, tuple[Dictionary, Declaration]] = {}
+        for entry in item.declarations:
+            previous = self._names.get(entry.name)
+            if (
+                previous
+                and previous[0] is not replaces
+                and not (entry.kind == previous[1].kind == "namespace")
+            ):
+                raise ValueError(f"Another dictionary already declares {entry.name}.")
+            pending.setdefault(entry.name, (item, entry))
+        if replaces is not None:
+            self._entries.remove(replaces)
+            self._names = {k: v for k, v in self._names.items() if v[0] is not replaces}
+        self._entries.append(item)
+        self._names.update(pending)
 
     def include(
         self,
@@ -301,19 +318,40 @@ class Session:
         item = Dictionary.generate(header, library, compiler=self.compiler, flags=flags)
         return self.register(item)
 
-    def declare(self, source: str, *, flags: tuple[str, ...] = ()) -> Dictionary:
-        """Make an in-memory header available for the lifetime of the session."""
+    def declare(
+        self,
+        source: str,
+        *,
+        flags: tuple[str, ...] = (),
+        validate: Callable[[Dictionary], object] | None = None,
+    ) -> Dictionary:
+        """Extend this session's declarations. A failed parse leaves existing bindings valid."""
         with self._lock:
-            path = self._path / f"unit{len(self._entries)}.hpp"
+            previous = self._units[-1] if self._units else None
+            if previous is not None:
+                previous.verify()
+                if flags and flags != previous.flags:
+                    raise ValueError("Use the same compiler flags for declarations in a session.")
+                flags = previous.flags
+                source = previous.header.read_text(encoding="utf-8") + "\n" + source
+            path = self._path / f"unit{len(self._units)}.hpp"
             path.write_text(source, encoding="utf-8")
-            return self.include(path, flags=flags)
+            item = Dictionary.generate(path, compiler=self.compiler, flags=flags)
+            if validate is not None:
+                validate(item)
+            self._install(item, previous)
+            self._units.append(item)
+            return item
 
     def compile_dictionary(self, item: Dictionary, path: str | Path) -> Path:
         """Bundle reflection and the call signatures exercised so far into a shared library."""
         with self._lock:
             if item not in self._entries:
                 raise ValueError("Register the dictionary before compiling its calls.")
-            codes = [code for header, code in self._calls if header == item.header]
+            headers = {item.header}
+            if self._units and item == self._units[-1]:
+                headers.update(unit.header for unit in self._units)
+            codes = list(dict.fromkeys(code for header, code in self._calls if header in headers))
             output = Path(path).resolve()
             build_library(self.compiler, self._path, item, codes, output)
             return output
@@ -339,6 +377,10 @@ class Session:
 
     def sizeof(self, name: str) -> int:
         key = name.removeprefix("const ").partition("<")[0]
+        if key in self._derived:
+            prefix, _, item = self._derived[key]
+            code = prefix + wrapper(f"sizeof({name})", False)
+            return int(self._execute(item, code, ()))
         dictionary, entry = self._names[key]
         if entry.size is not None:
             return entry.size
@@ -351,6 +393,8 @@ class Session:
             if cls in seen:
                 continue
             seen.append(cls)
+            if cls in self._derived:
+                search.extend(reversed(self._derived[cls][1]))
             for entry in self.describe(cls):
                 if entry.kind == "cxx_base_specifier" and entry.name.rpartition("::")[0] == cls:
                     search.append(entry.spelling.partition("<")[0])
@@ -401,7 +445,15 @@ class Session:
             else argument(v, i)
             for i, v in enumerate(values)
         )
-        code = wrapper(expression.format(*(a.expression for a in args)), construct)
+        # Multiple inheritance needs the generated complete type at every call site.
+        definitions = dict.fromkeys(
+            self._derived[v.cpp_type][0]
+            for v in values
+            if isinstance(v, (Object, Pointer)) and v.cpp_type in self._derived
+        )
+        code = "".join(definitions) + wrapper(
+            expression.format(*(a.expression for a in args)), construct
+        )
         return self._execute(dictionary, code, args)
 
     def _execute(self, dictionary: Dictionary, code: str, args: tuple[Argument, ...]) -> Any:
@@ -418,7 +470,12 @@ class Session:
             function = self._calls[key]
         result = Reply()
         slots = (ct.c_void_p * len(args))(*(a.address for a in args))
-        function(ct.byref(result), slots)
+        previous = getattr(self._pending, "storage", None)
+        self._pending.storage = True
+        try:
+            function(ct.byref(result), slots)
+        finally:
+            self._pending.storage = previous
         raised = getattr(self._pending, "error", None)
         if raised is not None:
             del self._pending.error
