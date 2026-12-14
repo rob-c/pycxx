@@ -362,7 +362,8 @@ class Preprocessor:
             close += 1
         inside = words[at + 1 : close]
         if inside and inside[0].kind == "str":
-            return self.find(inside[0].text[1:-1], where) is not None, close + 1
+            name = inside[0].text[1:-1]
+            return self.find(name, where) is not None or active().has_header(name), close + 1
         # A system header, <cmath> or <vector>: the runtime has it.
         return True, close + 1
 

@@ -78,6 +78,11 @@ def _no_spelling(returns: Any) -> str | None:
     return None
 
 
+def _no_header(header: str) -> bool:
+    """Plain C++ has the standard's headers, which are named in angle brackets."""
+    return False
+
+
 def _status(value: Any, spelled: str | None) -> int:
     """A program's entry function's value as its exit status: an integer's, else nothing."""
     return int(value) % 256 if isinstance(value, int) else 0
@@ -130,6 +135,8 @@ class Dialect:
     templates: frozenset[str] = frozenset()
     #: The library's user-defined literal suffixes, which the runtime's ``user_literal`` makes.
     literal_suffixes: frozenset[str] = frozenset()
+    #: Whether the library has the header ``__has_include("header")`` asks for.
+    has_header: Callable[[str], bool] = _no_header
     #: How the library's classes are laid out, for ``sizeof`` and for a class derived from
     #: one: each class's size, alignment, data size (where a derived class's members may
     #: start; ``None`` if none may derive from it) and whether it has a virtual table.

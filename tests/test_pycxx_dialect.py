@@ -209,6 +209,22 @@ def test_a_macro_the_dialect_refuses_is_defined_and_refused_where_it_is_used() -
         translate(source, "t.cxx", dialect=LAB)
 
 
+def test_has_include_finds_the_files_beside_a_program_and_the_headers_its_library_has(tmp_path):
+    """``__has_include("header")``: a library's headers are not files here, so it is asked."""
+    (tmp_path / "beside.h").write_text("")
+    source = tmp_path / "t.cxx"
+    asked = [f'#if __has_include("{name}")\n{name.partition(".")[0]}_found = 1;\n#endif'
+             for name in ("beside.h", "LabBench.h", "LabChair.h")]  # fmt: skip
+    text = "\n".join(["int f() {", "int beside_found = 0, LabBench_found = 0, LabChair_found = 0;",
+                      *asked, "return beside_found + 10*LabBench_found + 100*LabChair_found;", "}"])
+    source.write_text(text)
+    furnished = replace(LAB, has_header=lambda header: header == "LabBench.h")
+    for dialect, found in ((furnished, 11), (LAB, 1)):
+        module: dict[str, Any] = {}
+        exec(translate(text, str(source), dialect=dialect), module)
+        assert module["f"]() == found
+
+
 # -- what a library template's member aliases stand for ------------------------------------
 
 
