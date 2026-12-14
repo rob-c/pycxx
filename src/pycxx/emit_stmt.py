@@ -544,7 +544,7 @@ class StmtEmitter(CallEmitter):
             return True
         value = self.value(expr.operand)
         if value.split("(")[0] not in ("RuntimeError", "ValueError", "IndexError", "Exception"):
-            value = f"CppException({value})"
+            value = f"CppException.from_value({value})"
         self.out.line(f"raise {value}", expr.where)
         return True
 

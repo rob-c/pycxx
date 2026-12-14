@@ -270,6 +270,14 @@ class Translator(TemplateEmitter):
             self.overloaded(decl.name, py, funcs, self.function)
             if decl.name != "main" and not any(func.scope or func.namespace for func in funcs):
                 self.functions[py] = noted(py, funcs)
+            elif decl.namespace and len(funcs) == 1:
+                prototype = noted(py, funcs)[0][-1]
+                entry = self._candidate(funcs[0], py, False)
+                self.out.line(
+                    f"{py}.__overload__ = Overloaded({decl.name!r}, {entry}, "
+                    f"signatures=(({prototype!r}, False),)).__overload__",
+                    decl.where,
+                )
 
     def _uninstantiated_function(self, decl: Function, py: str, why: str) -> None:
         self.out.line(f"def {py}(*args, **kwargs):", decl.where)

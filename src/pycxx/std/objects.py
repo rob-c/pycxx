@@ -18,6 +18,7 @@ from collections.abc import Callable as Callable
 from collections.abc import Iterable as Iterable
 from collections.abc import Iterator as Iterator
 from enum import Enum
+from types import FunctionType
 from typing import Any as Any
 from typing import ClassVar as ClassVar
 
@@ -292,6 +293,18 @@ class Overloaded:
         result.signatures = tuple(self.signatures[i] for i in keys)
         return result
 
+    @staticmethod
+    def extend(previous: Any, value: Any) -> Any:
+        """Opening a namespace again replaces just the prototypes declared again."""
+        if previous is None or previous is value:
+            return value
+        left, right = _as_set(previous), _as_set(value)
+        if left is None or right is None:
+            return value
+        merged = dict(zip(left.signatures, left.candidates, strict=True))
+        merged.update(zip(right.signatures, right.candidates, strict=True))
+        return Overloaded(right.name, *merged.values(), signatures=tuple(merged))
+
     def __get__(self, obj: Any, owner: Any = None) -> Any:
         if obj is None:
             return self
@@ -301,7 +314,51 @@ class Overloaded:
         chosen = self._chosen(args)
         if chosen is None:
             raise TypeError(f"no overload of {self.name} takes {len(args)} arguments")
-        return chosen[0](*args)
+        try:
+            return chosen[0](*args)
+        except Exception as error:
+            if self._mixed_failure(args, error):
+                message = f"Overloads of {self.name} failed with different errors."
+                raise TypeError(message) from error
+            raise
+
+    def _mixed_failure(self, args: tuple[Any, ...], error: Exception) -> bool:
+        """Keep one C++ failure intact. Mixed conversion errors retain the cause.
+
+        Inspect rejected signatures without replaying a call that may have side effects.
+        A copy constructor is an implicit candidate unless a copy or move was declared.
+        """
+        if not hasattr(type(error), "_cxx_layout_"):
+            return False
+        taking = [one for one in self.candidates if one[1] <= len(args) <= one[2]]
+        viable = sum(_accepts(one, args) for one in taking)
+        if viable < 2:
+            return False
+        if viable != len(taking):
+            return True
+        if self.name != "__init__":
+            return False
+        cls = type(args[0])
+        return not any(
+            kind == "constructor" and len(params) == 1
+            and _normal_signature(params[0]).removeprefix("const").rstrip("&") == name
+            for name, _, params, *_, kind in getattr(cls, "_cxx_methods_", ())
+        )
+
+    @staticmethod
+    def boolean(value: Any) -> Any:
+        """An integer supplied by a Python binding must represent a Boolean."""
+        if isinstance(value, (int, np.integer)):
+            if value not in (0, 1):
+                raise ValueError("An integer for a C++ bool must be either 0 or 1.")
+            return bool(value)
+        return value
+
+    @staticmethod
+    def function_pointer(value: Any) -> None:
+        """A class call operator alone cannot initialise a C function pointer."""
+        if _functor(value):
+            raise TypeError("Pass a function pointer or bind the functor to std::function.")
 
     #: Keep Python ownership and the translated destructor's release flag in sync.
     ownership = property(
@@ -366,7 +423,15 @@ class Overloaded:
     def _chosen(self, args: tuple[Any, ...]) -> Candidate | None:
         """The candidate a call goes to, or ``None`` where none takes this many arguments."""
         taking = [one for one in self.candidates if one[1] <= len(args) <= one[2]]
+        if any(_functor(value) for value in args):
+            taking = [
+                one for one in taking
+                if not any(t == "function" and _functor(v)
+                           for t, v in zip(one[4], args, strict=False))
+            ]
         fitting = [one for one in taking if _accepts(one, args)]
+        if taking and not fitting and self.signatures and any(isinstance(v, str) for v in args):
+            raise TypeError(f"No overload of {self.name} accepts these arguments.")
         if self.signatures and any(_argument_type(v) for v in args):
             fitting = self._typed_candidates(args, fitting or taking)
         return _ranked(fitting, args) or _first(fitting) or _first(taking)
@@ -407,6 +472,16 @@ _BUFFER_TYPES = dict(zip("?bBhHiIlLqQfd", (
     "bool", "signedchar", "unsignedchar", "short", "unsignedshort", "int", "unsignedint",
     "long", "unsignedlong", "longlong", "unsignedlonglong", "float", "double",
 ), strict=True))
+
+
+def _as_set(value: Any) -> Overloaded | None:
+    if isinstance(value, FunctionType):
+        value = getattr(getattr(value, "__overload__", None), "__self__", None)
+    return value if isinstance(value, Overloaded) and value.signatures else None
+
+
+def _functor(value: Any) -> bool:
+    return callable(value) and hasattr(type(value), "_cxx_layout_")
 
 
 def _argument_type(value: Any) -> str:
@@ -847,6 +922,11 @@ def next_permutation_range(container: Any, start: int, stop: Any) -> bool:
 
 class CppException(Exception):
     """A C++ ``throw`` of anything: the value thrown, and ``what()`` as ``std::exception`` has."""
+
+    @classmethod
+    def from_value(cls, value: Any) -> BaseException:
+        """An exception derived from a translated standard exception keeps its own identity."""
+        return value if isinstance(value, BaseException) else cls(value)
 
     def __init__(self, value: Any = None) -> None:
         super().__init__(value)

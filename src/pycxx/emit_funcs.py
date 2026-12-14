@@ -239,6 +239,9 @@ class FunctionEmitter(VariableEmitter):
         with self.out.indented():
             head = self.out.mark()
             self.given_defaults()
+            # Concrete template instances already convert their arguments at the call site.
+            if not self.splicing:
+                self._convert_scalars(func.params)
             self._wrap_parameters(func.params)
             if not template:
                 self._vector_parameters(func.params)
@@ -275,6 +278,24 @@ class FunctionEmitter(VariableEmitter):
             self.out.line(f"if {own.py} is None:", value.where)
             with self.out.indented():
                 self.out.line(f"{own.py} = len({array.py})", value.where)
+
+    def _convert_scalars(self, params: list[Param]) -> None:
+        """Python bool is a subclass of int. A C++ value parameter has its declared type."""
+        for index, param in enumerate(params):
+            t = param.ctype
+            if t.dims or t.pointer or t.reference or param.pack:
+                continue
+            symbol = self.lookup(param.name or f"arg{index}")
+            if symbol is None:
+                continue
+            name = symbol.py
+            if t.callable and t.name == "function":
+                self.out.line(f"Overloaded.function_pointer({name})", param.where)
+            elif t.name == "bool":
+                self.out.line(f"{name} = Overloaded.boolean({name})", param.where)
+            elif t.name == "int":
+                line = f"if {name} is True or {name} is False: {name} = int({name})"
+                self.out.line(line, param.where)
 
     def _wrap_parameters(self, params: list[Param]) -> None:
         """A parameter passed by value whose address is taken goes into a cell on entry; one

@@ -210,6 +210,11 @@ class CallEmitter(ExprEmitter):
             wanted = self.builds_own(kind) or (is_container(kind) and not kind.pointer)
             if isinstance(arg, InitList) and arg.ctype is None and wanted:
                 found[index] = self.braced(kind, arg)
+            elif kind.name == "bool" and not (kind.pointer or kind.reference or kind.dims):
+                # Standard conversion from a C++ expression permits every non-zero number.
+                given = self.typeof(arg)
+                if given is not None and given.scalar and given.name != "bool":
+                    found[index] = f"bool({self.value(arg)})"
         return found or None
 
     def own_class(self, ctype: CType) -> str | None:
