@@ -663,8 +663,8 @@ class ExprEmitter(NameEmitter):
             return True
         if isinstance(right, Literal) and right.kind == "null":
             return True
-        return (_is_null(right) and self.is_pointer(left)) or (
-            _is_null(left) and self.is_pointer(right)
+        return (_is_null(right) and self._null_tested(left)) or (
+            _is_null(left) and self._null_tested(right)
         )
 
     def _divide(self, node: Binary) -> Out:

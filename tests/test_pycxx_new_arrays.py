@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from pycxx import run_source
+from pycxx.runtime.namespace import DECLARED
 
 PROGRAM = r"""
 #include <cstdio>
@@ -35,3 +36,20 @@ def test_an_array_made_with_values_begins_with_them(capsys: pytest.CaptureFixtur
     assert capsys.readouterr().out == (
         "3 4 0 0\n1.5 4.25 0\n1 2 3 0\none two 7 1\n5 6 0\n"
     )
+
+
+def test_an_array_a_pointer_is_to_is_compared_with_zero_as_the_pointer() -> None:
+    """``if (p == 0) return;`` asks whether ``p`` points anywhere: the array it is to is many
+    numbers, each of them compared with 0 were it taken for what it holds."""
+    run_source(
+        """
+class Hit { public: int n; int *p;
+  Hit() { p = 0; n = 0; }
+  Hit(const Hit &from) { n = from.n; p = 0; if (from.p == 0) return;
+    p = new int[n]; for (int j = 0; j < n; j++) p[j] = from.p[j]; } };
+int copied() { Hit a; a.n = 3; a.p = new int[3]; a.p[1] = 4; Hit b(a); Hit c; Hit d(c);
+  int *q = a.p; return q == 0 || !(d.p == 0) || 0 == b.p ? -1 : b.p[1]; }
+""",
+        "hits.cxx",
+    )
+    assert DECLARED["copied"]() == 4
