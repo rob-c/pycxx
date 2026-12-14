@@ -720,7 +720,8 @@ def _template_argument(
     """One template argument as C++ writes it: a type, a number, or ``?`` when the argument is
     an expression the layout cannot say (``std::array<int, n>`` of a run-time length)."""
     if isinstance(arg, CType):
-        return _spelled(arg, spellings, program, where)
+        held = "const " if arg.const and program is not None else ""  # which a layout counts
+        return held + _spelled(arg, spellings, program, where)
     number = _constant(arg)
     return "?" if number is None else str(number)
 

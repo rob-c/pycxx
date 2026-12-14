@@ -196,3 +196,13 @@ def test_a_namespace_a_program_uses_comes_before_those_the_host_has_by_itself():
     assert host.join() == "usual"  # and remembered
     host.use("Asked")
     assert host.join() == "asked" and host.only() == "only"
+
+
+def test_a_member_s_const_template_argument_stays_in_the_layout() -> None:
+    """A description of the class spells ``list<const T*>`` as it is declared, and what is
+    computed over it tells that from ``list<T*>``."""
+    python = translate(
+        "class T {};\nclass Holder { public: std::list<const T*> held; std::list<T*> other; };\n",
+        "holder.C",
+    )
+    assert "('held', 'std::list<const T*>', '', ()), ('other', 'std::list<T*>', '', ())" in python
