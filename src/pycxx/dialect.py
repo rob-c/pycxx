@@ -260,6 +260,7 @@ class Dialect:
     # -- statements --------------------------------------------------------------------
 
     #: ``(emitter, for statement, counter, turns' Python)``: write a counted loop all at once.
+    #: One that only writes something about the loop has ``emitter.turn_by_turn`` write it.
     counted_loop: Callable[[Emitter, Any, Any, str], bool] | None = None
     #: ``(emitter, range for statement)``: write a range ``for`` the library's way.
     range_loop: Callable[[Emitter, Any], bool] | None = None

@@ -754,13 +754,13 @@ class StmtEmitter(CallEmitter):
         """The loop as it is written, behind a test that has done it all at once if it can be."""
         found = moved(node.body, decl.name, self.typeof) if step == 1 else None
         if found is None:
-            self._turns(node, decl, turns)
+            self.turn_by_turn(node, decl, turns)
             return
         self.out.line(f"if not moved_at_once({turns}, {self._moved(found)}):", node.where)
         with self.out.indented():
-            self._turns(node, decl, turns)
+            self.turn_by_turn(node, decl, turns)
 
-    def _turns(self, node: For, decl: VarDecl, turns: str) -> None:
+    def turn_by_turn(self, node: For, decl: VarDecl, turns: str) -> None:
         """A counted loop as it is written: a turn of Python's for each of C++'s."""
         own = isinstance(node.init, DeclStmt)
         symbol = self.declare(decl.name, "local", decl.ctype) if own else self.lookup(decl.name)
