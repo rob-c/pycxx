@@ -257,6 +257,10 @@ class Dialect:
     #: The spellings of the vector a returned local is elided for, as it is a ``std::vector``.
     vector_spellings: frozenset[str] = frozenset()
 
+    #: ``(emitter, name)``: ``&x`` of a name the program does not declare, where the library may
+    #: have a variable by it - one an earlier program left - or ``None`` for its object itself.
+    undeclared_address: Callable[[Emitter, Any], str | None] | None = None
+
     # -- statements --------------------------------------------------------------------
 
     #: ``(emitter, for statement, counter, turns' Python)``: write a counted loop all at once.

@@ -176,6 +176,17 @@ def test_a_run_may_look_names_up_in_another_namespace_than_the_hosts() -> None:
     assert run_source(source, "named.cxx", dialect=LAB, namespace=other) == "abab"
 
 
+def test_the_address_of_an_undeclared_name_is_as_the_library_writes_it() -> None:
+    """A name the program does not declare may be a variable an earlier program left, and only
+    the library knows it; where it says nothing, and in plain C++, the name is an object."""
+    asked = replace(LAB, undeclared_address=lambda emitter, name:
+                    f"where_is({name.last!r})" if name.last == "n" else None)  # fmt: skip
+    source = "void f() { int got = take(&n) + take(&other); }\n"
+    assert "take(where_is('n'))" in translate(source, "f.cxx", asked)
+    assert "take(LAB.other)" in translate(source, "f.cxx", asked)
+    assert "take(LAB.n)" in translate(source, "f.cxx", LAB)
+
+
 def test_plain_cpp_neither_knows_the_librarys_names_nor_prints_an_entrys_value(
     tmp_path, capsys
 ) -> None:

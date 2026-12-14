@@ -917,7 +917,7 @@ class ExprEmitter(NameEmitter):
     def _name_address(self, operand: Name) -> Out:
         symbol = self.symbol(operand)
         if symbol is None:
-            return self.expr(operand)
+            return self._undeclared_address(operand)
         found = self.typeof(operand)
         if symbol.cell and symbol.alias is None and not _object_value(found):
             prefix = "self." if symbol.kind == "field" else ""
@@ -926,6 +926,13 @@ class ExprEmitter(NameEmitter):
             # A pointer's own address too, ``&fBranch``: whoever is given it sets the member.
             return f"AttrRef(self, {symbol.py!r})", P.POSTFIX
         return self.expr(operand)
+
+    def _undeclared_address(self, operand: Name) -> Out:
+        """``&x`` of a name that is none of the program's: the library's object - unless the
+        library says it may be a variable, and writes what its address is."""
+        written = active().undeclared_address
+        text = written(self, operand) if written is not None else None
+        return self.expr(operand) if text is None else (text, P.POSTFIX)
 
     def _member_address(self, operand: Member) -> Out:
         found = self.typeof(operand) or self._half(operand)
