@@ -512,16 +512,38 @@ def _stream_text(source: Any) -> str:
     return str(rest()) if rest is not None else str(source)
 
 
+#: ``std::ios_base::fmtflags``, the numbers libc++ gives the flags on the reference
+#: machine (its ``<ios>``), with the three masks the members' bits make.
+FMTFLAGS = {
+    "boolalpha": 0x0001, "dec": 0x0002, "fixed": 0x0004, "hex": 0x0008,
+    "internal": 0x0010, "left": 0x0020, "oct": 0x0040, "right": 0x0080,
+    "scientific": 0x0100, "showbase": 0x0200, "showpoint": 0x0400,
+    "showpos": 0x0800, "skipws": 0x1000, "unitbuf": 0x2000, "uppercase": 0x4000,
+    "adjustfield": 0x0020 | 0x0080 | 0x0010,
+    "basefield": 0x0002 | 0x0040 | 0x0008,
+    "floatfield": 0x0100 | 0x0004,
+}
+
+#: ``std::ios_base::iostate``: libc++'s four bits, of which a stream here keeps the fail one.
+IOSTATE = {"badbit": 0x1, "eofbit": 0x2, "failbit": 0x4, "goodbit": 0x0}
+
+
 class _OpenMode2:
     """``std::ios_base``: the open modes ``std::ios`` has, and the three seek directions.
 
     ``std::ios_base::out`` is ``std::ios::out`` - the same word - and ``beg``/``cur``/``end``
-    are what a ``seekg`` moves from, which is what ``std::ios`` also answers here.
+    are what a ``seekg`` moves from, which is what ``std::ios`` also answers here.  The
+    format flags and the state bits are what ``setf`` is handed and what ``setstate`` is:
+    libc++'s own numbers, so a value written by one reads back the same.
     """
 
     def __getattr__(self, name: str) -> Any:
         if name in ("beg", "cur", "end"):
             return name
+        if name in FMTFLAGS:
+            return FMTFLAGS[name]
+        if name in IOSTATE:
+            return IOSTATE[name]
         return getattr(ios, name)
 
 

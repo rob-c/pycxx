@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pycxx.std import istreams
+from pycxx.std import istreams, streams
 
 
 def _read_standard_targets(stream: istreams.istream) -> None:
@@ -64,3 +64,22 @@ def test_find_if_stops_before_the_end_sentinel_without_testing_it() -> None:
     assert istreams.find_if(values, values[2], predicate) is None
     assert visited == values[:2]
     assert istreams.find_if(values, None, lambda value: value is values[1]) is values[1]
+
+
+def test_setstate_and_rdstate_speak_ios_base_s_bits() -> None:
+    stream = istreams.istringstream("1")
+    assert stream.rdstate() == streams.IOSTATE["goodbit"] and stream.good()
+    stream.setstate(streams.IOSTATE["failbit"])
+    assert stream.fail() and stream.rdstate() == streams.IOSTATE["failbit"]
+    stream.setstate(streams.IOSTATE["goodbit"])
+    assert stream.fail(), "the good bit asks nothing of a failed stream"
+    stream.clear()
+    assert stream.rdstate() == streams.IOSTATE["goodbit"]
+
+
+def test_ios_base_answers_the_format_flags_and_the_state_bits() -> None:
+    assert streams.ios_base.hex == 0x8 and streams.ios_base.dec == 0x2
+    assert streams.ios_base.failbit == 0x4 and streams.ios_base.goodbit == 0
+    assert streams.ios_base.basefield == (
+        streams.ios_base.dec | streams.ios_base.oct | streams.ios_base.hex
+    )

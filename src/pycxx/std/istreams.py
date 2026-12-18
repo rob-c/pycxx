@@ -14,6 +14,8 @@ import re
 from pathlib import Path as Path
 from typing import Any as Any
 
+from .streams import IOSTATE
+
 __all__ = ["istream", "ifstream", "istringstream", "stream_after", "extracted", "find_if",
            "stream_rest"]  # fmt: skip
 
@@ -139,6 +141,17 @@ class istream:
     def clear(self) -> None:
         """``clear()``: the stream can be read again, from where it was."""
         self._failed = False
+
+    def setstate(self, state: int) -> None:
+        """``setstate(state)``: the fail or the bad bit fails the stream, as C++'s does; the
+        good bit asks nothing, and the end-of-file one this stream derives, as ``eof()`` does."""
+        if state & (IOSTATE["failbit"] | IOSTATE["badbit"]):
+            self._failed = True
+
+    def rdstate(self) -> int:
+        """``rdstate()``: the fail bit of C++'s four when the stream has failed, the good one
+        when it has not - the one bit this stream keeps."""
+        return IOSTATE["failbit"] if self._failed else IOSTATE["goodbit"]
 
     def good(self) -> bool:
         return not self._failed
