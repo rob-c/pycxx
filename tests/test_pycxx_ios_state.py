@@ -37,3 +37,28 @@ def test_the_format_flag_names_resolve_to_one_value_each(capsys) -> None:
     """
     run_source(source, "flags.C")
     assert capsys.readouterr().out == "1 1\n"
+
+
+def test_setf_and_unsetf_change_the_base_the_stream_writes(capsys) -> None:
+    """``ostr.unsetf(dec); ostr.setf(hex)`` writes hexadecimal, exactly as
+    ``cmspb_orig.C`` changes a number's base - and what a stream's own
+    ``setf`` answers is the flags it replaced, which C++ gives back."""
+    source = r"""
+    #include <sstream>
+    void base() {
+       std::ostringstream o;
+       o << 255 << " ";
+       o.unsetf(std::ios_base::dec);
+       o.setf(std::ios_base::hex);
+       o << 255 << " ";
+       o.unsetf(std::ios_base::hex);
+       o.setf(std::ios_base::oct);
+       o << 255;
+       printf("%s\n", o.str().c_str());
+       std::ostringstream p;
+       std::ios_base::fmtflags was = p.setf(std::ios_base::hex);
+       printf("%d\n", (int)((was & std::ios_base::basefield) == std::ios_base::dec));
+    }
+    """
+    run_source(source, "base.C")
+    assert capsys.readouterr().out == "255 ff 377\n1\n"

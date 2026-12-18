@@ -264,13 +264,66 @@ class ostream:
             self._width = int(columns)
         return old
 
-    def setf(self, *flags: Any) -> None:
-        for flag in flags:
-            if isinstance(flag, Manipulator):
-                flag.apply(self)
+    def setf(self, *flags: Any) -> int:
+        """``setf(f)``: the flag on and the flags before, which C++ gives back.  ``setf(f,
+        mask)`` clears the masked bits first and sets only ``f``'s own among them, which
+        is how a field is changed as one - ``setf(hex, basefield)``.  A manipulator
+        (``std::hex``) is applied as ``<<`` applies it.  A field keeps one value here:
+        the flag a later call asked for is the one in force."""
+        before = self.flags()
+        if flags and isinstance(flags[0], Manipulator):
+            for flag in flags:
+                if isinstance(flag, Manipulator):
+                    flag.apply(self)
+            return before
+        flag = int(flags[0]) if flags else 0
+        mask = int(flags[1]) if len(flags) > 1 else 0
+        bits = (before & ~mask) | (flag & mask) if mask else before | flag
+        self._adopt(bits)
+        return before
 
     def unsetf(self, *flags: Any) -> None:
-        self.floatfield = None
+        """``unsetf(mask)``: the masked bits off; a field with none of its bits left in the
+        mask's wake stays as it was, as C++'s unsetf leaves no base behind."""
+        self._adopt(self.flags() & ~int(flags[0] if flags else 0))
+
+    def flags(self) -> int:
+        """``flags()``: the format flags in force, as the bits ``ios_base`` spells them -
+        the ones this stream reads: the base, the adjustment, ``boolalpha``, ``showpos``
+        and the two float fields.  ``hexfloat``, which no bit stands for, is not among
+        them, and neither are the flags the stream never reads."""
+        bits = _BASE_BITS.get(self.base, 0) | _ADJUST_BITS.get(self.adjust, 0)
+        if self.alpha:
+            bits |= FMTFLAGS["boolalpha"]
+        if self.plus:
+            bits |= FMTFLAGS["showpos"]
+        if self.floatfield == "fixed":
+            bits |= FMTFLAGS["fixed"]
+        if self.floatfield == "scientific":
+            bits |= FMTFLAGS["scientific"]
+        return bits
+
+    def _adopt(self, bits: int) -> None:
+        """The format state from flag bits: a field none of whose bits are held stays as it
+        was, and one whose several are held takes the last asked for, as one field keeps
+        one value here."""
+        if bits & FMTFLAGS["hex"]:
+            self.base = 16
+        elif bits & FMTFLAGS["oct"]:
+            self.base = 8
+        else:
+            self.base = 10
+        if bits & FMTFLAGS["left"]:
+            self.adjust = "left"
+        elif bits & FMTFLAGS["internal"]:
+            self.adjust = "internal"
+        else:
+            self.adjust = "right"
+        self.alpha = bool(bits & FMTFLAGS["boolalpha"])
+        self.plus = bool(bits & FMTFLAGS["showpos"])
+        held = bits & (FMTFLAGS["fixed"] | FMTFLAGS["scientific"])
+        self.floatfield = {FMTFLAGS["fixed"]: "fixed",
+                           FMTFLAGS["scientific"]: "scientific"}.get(held)
 
     def flush(self) -> ostream:
         """``flush``: what was written handed on, so that it is out before anything that writes
@@ -526,6 +579,11 @@ FMTFLAGS = {
 
 #: ``std::ios_base::iostate``: libc++'s four bits, of which a stream here keeps the fail one.
 IOSTATE = {"badbit": 0x1, "eofbit": 0x2, "failbit": 0x4, "goodbit": 0x0}
+
+#: A stream's base and adjustment, as the flag bits ``setf`` is handed spell them.
+_BASE_BITS = {10: FMTFLAGS["dec"], 16: FMTFLAGS["hex"], 8: FMTFLAGS["oct"]}
+_ADJUST_BITS = {"left": FMTFLAGS["left"], "right": FMTFLAGS["right"],
+                "internal": FMTFLAGS["internal"]}
 
 
 class _OpenMode2:
