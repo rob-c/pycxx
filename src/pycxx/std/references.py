@@ -18,7 +18,7 @@ from .vectorassign import assigned as _assigned_vector
 
 __all__ = ["assign_call", "assign_into", "store_through", "assign_vector", "Tie", "tie",
            "IGNORE",
-           "store_reference", "increment_reference"]
+           "store_reference", "increment_reference", "forward_as_tuple"]
 
 
 def store_reference(
@@ -84,8 +84,11 @@ class Tie:
                 f"{len(parts)} values; C++ needs one for each"
             )
         for target, part in zip(targets, parts, strict=True):
-            if target is not IGNORE:  # std::ignore takes its part and keeps nothing
-                assign_into(target, part)
+            # std::ignore takes its part and keeps nothing; a cell takes it in place, which
+            # is the place the emitter gave a name the callee is to write; anything else
+            # is assigned into as before.
+            if target is not IGNORE:
+                store_through(target, part)
         return value
 
     def __repr__(self) -> str:
@@ -145,3 +148,9 @@ def assign_vector(
         return target
     copied = value_copy(value) if copy_on_decline else value
     return store_through(target, copied) if through_pointer else assign_into(target, copied)
+
+
+def forward_as_tuple(*items: Any) -> tuple:
+    """``std::forward_as_tuple(a, b)``: the arguments as one tuple, as the call it is
+    handed to takes them - ``m.emplace(std::forward_as_tuple(1, "x"), 2)``."""
+    return tuple(items)

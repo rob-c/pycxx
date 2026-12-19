@@ -790,6 +790,12 @@ class CallEmitter(ExprEmitter):
         container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
         return f"unique_range({container}, {start}, {stop})", P.POSTFIX
 
+    def _forward_as_tuple(self, func: Name, node: Call) -> Out | None:
+        """``std::forward_as_tuple(a, b)``: the arguments as one tuple, for the call it is
+        handed to - a tuple kept to write through is the reference-tuple design item."""
+        gathered = ", ".join(self.value(arg) for arg in node.args)
+        return f"forward_as_tuple({gathered})", P.POSTFIX
+
     def _step(self, func: Name, node: Call) -> Out | None:
         """``std::next(it, n)``/``std::prev(it, n)``: a container's iterator stepped along -
         the array-pointer form is the iterator-results design item, and refuses here."""
@@ -974,6 +980,7 @@ class CallEmitter(ExprEmitter):
         "clamp": _clamp,
         "next": _step,
         "prev": _step,
+        "forward_as_tuple": _forward_as_tuple,
         "getline": _getline_value,
     }
 
@@ -1131,7 +1138,26 @@ class CallEmitter(ExprEmitter):
         if into:
             # ``Column(a, 0) = 1.0``: a temporary built, and assigned into.
             return f"assign_into({self.value(target)}, {value})"
+        if isinstance(func, Name) and func.parts == ["std", "tie"] and not self.symbol(func):
+            return self._tie_assignment(func, target, value)
         return f"assign_call({self.at(func, P.POSTFIX)}, {args}, {value})"
+
+    def _tie_assignment(self, func: Name, target: Call, value: str) -> str:
+        """``std::tie(a, b) = pair``: the names take their parts. The callee is handed a
+        cell in each declared name's place and the name takes the cell's value back once
+        the call has run - the one way Python can hand a callee a place to write, and the
+        same idiom the text writers and the atomic exchanges use. A name the program did
+        not declare (``std::ignore``) goes as it is."""
+        cells, given_back = [], []
+        for index, arg in enumerate(target.args):
+            held = f"tie_{index}"
+            if isinstance(arg, Name) and self.symbol(arg) is not None:
+                cells.append(f"{held} := Cell({self.value(arg)})")
+                given_back.append(f"{self.value(arg)} := {held}.value")
+            else:
+                cells.append(self.value(arg))
+        call = f"assign_call({self.at(func, P.POSTFIX)}, ({', '.join(cells)}), {value})"
+        return f"written_after({call}, {', '.join(given_back)})" if given_back else call
 
     def _called_value(self, node: Assign, into: bool) -> str:
         """What ``f(i) = v`` stores. ``Column(a, 0) = x`` - ``into`` a temporary - goes to the
