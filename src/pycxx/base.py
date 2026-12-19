@@ -84,6 +84,10 @@ class EmitterBase:
         self.vector_count: str | None = None
         #: The arrays standing for variables a loop written all at once drew into, meanwhile.
         self.vector_names: dict[str, str] = {}
+        #: Each local made by ``auto t = std::forward_as_tuple(a, b)``, by its Python
+        #: name: the Python of the declared names its cells stand for, by index, so a
+        #: later ``std::get<0>(t) = v`` can give the name the value the cell took.
+        self.reference_tuples: dict[str, dict[int, str]] = {}
 
     # -- refusing ---------------------------------------------------------------
 

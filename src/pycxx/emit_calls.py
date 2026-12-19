@@ -1158,7 +1158,30 @@ class CallEmitter(ExprEmitter):
             return f"assign_into({self.value(target)}, {value})"
         if isinstance(func, Name) and func.parts == ["std", "tie"] and not self.symbol(func):
             return self._tie_assignment(func, target, value)
+        if isinstance(func, Name) and func.parts == ["std", "get"] and not self.symbol(func):
+            written = self._through_reference_tuple(func, target)
+            if written is not None:
+                call = f"assign_call({self.at(func, P.POSTFIX)}, {args}, {value})"
+                return f"written_after({call}, {written})"
         return f"assign_call({self.at(func, P.POSTFIX)}, {args}, {value})"
+
+    def _through_reference_tuple(self, func: Name, target: Call) -> str | None:
+        """``std::get<0>(t) = v`` where ``t`` was made by ``std::forward_as_tuple``: the
+        declared name the tuple's cell stands for takes the value once the call has
+        written it, which is the reference C++'s tuple keeps."""
+        if len(target.args) != 1 or not isinstance(target.args[0], Name):
+            return None
+        held = self.reference_tuples.get(self.value(target.args[0]))
+        if held is None or not func.targs:
+            return None
+        index = func.targs[0]
+        if isinstance(index, CType) or index is None:
+            return None
+        at = int(getattr(index, "value", index))
+        name = held.get(at)
+        if name is None:
+            return None
+        return f"{name} := {self.value(target.args[0])}[{at}].value"
 
     def _tie_assignment(self, func: Name, target: Call, value: str) -> str:
         """``std::tie(a, b) = pair``: the names take their parts. The callee is handed a

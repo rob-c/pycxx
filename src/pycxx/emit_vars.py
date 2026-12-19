@@ -307,6 +307,9 @@ class VariableEmitter(StmtEmitter):
             source = decl.init if decl.init is not None else (decl.args[0] if decl.args else None)
             if source is None:
                 raise self.refuse(f"auto {decl.name} with nothing to take its type from", decl)
+            kept = self._reference_tuple(source, decl)
+            if kept is not None:
+                return kept
             return self.value(source)
         if ctype.dims:
             return self.array_initial(decl, ctype)
@@ -352,6 +355,26 @@ class VariableEmitter(StmtEmitter):
         # ``std::vector<T> v(n)`` is ``n`` objects of ``T``, which the container builds of
         # the classes it knows; of any other the runtime builds each, when it finds none
         return f"default_filled({built}, lambda: {self.class_expr(element)}())"
+
+    def _reference_tuple(self, source: Expr, decl: VarDecl) -> str | None:
+        """``auto t = std::forward_as_tuple(x, d)``: the reference tuple, which keeps a
+        cell in each declared name's place the way ``std::tie`` does, so a later
+        ``std::get<0>(t) = 9`` writes into the name.  Anything else is no reference tuple."""
+        if not (isinstance(source, Call) and isinstance(source.func, Name)
+                and source.func.parts == ["std", "forward_as_tuple"]
+                and not self.symbol(source.func)):
+            return None
+        cells, kept = [], {}
+        for index, arg in enumerate(source.args):
+            held = f"ft_{index}"
+            if isinstance(arg, Name) and self.symbol(arg) is not None:
+                cells.append(f"{held} := Cell({self.value(arg)})")
+                kept[index] = self.value(arg)
+            else:
+                cells.append(self.value(arg))
+        if kept:
+            self.reference_tuples[decl.name] = kept
+        return f"forward_as_tuple({', '.join(cells)})"
 
     def _ranged_constructor(self, ctype: CType, args: list[Expr], decl: VarDecl) -> str | None:
         """``std::regex_iterator<std::string::iterator> it(text.begin(), text.end(), re)``:

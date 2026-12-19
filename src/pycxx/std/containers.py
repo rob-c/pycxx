@@ -2228,8 +2228,182 @@ def _multimap_class(key: Any, value: Any) -> type:
     return type(name, (_MultiMap,), {"__slots__": (), **members})
 
 
+class _Valarray:
+    """``std::valarray<T>``: the numeric array whose arithmetic is element-wise.
+
+    The values are a plain list, so the arithmetic is Python's own and never a
+    vectorised library's rounding.  The slice machinery - ``std::slice``,
+    ``gslice``, and the ``slice_array`` family - is refused in a full sentence,
+    which the suite's own use never reaches.
+    """
+
+    __slots__ = ("_values",)
+    #: The element type, as C++ spells it; the factory sets the real one per class.
+    element = "double"
+
+    def __init__(self, *arguments: Any) -> None:
+        self._values: list[Any] = []
+        if len(arguments) == 1 and isinstance(arguments[0], int) \
+                and not isinstance(arguments[0], bool):
+            self._values = [0] * arguments[0]
+        elif len(arguments) == 1 and isinstance(arguments[0], (list, tuple)):
+            self._values = list(arguments[0])
+        elif arguments:
+            self._values = list(arguments)
+
+    def _new(self, values: list[Any]) -> Any:
+        """A valarray of this class from ``values``, which the arithmetic answers in."""
+        return type(self)(*values)
+
+    def _with(self, other: Any, op: Any) -> Any:
+        """The element-wise answer of this array with another array or one value -
+        which is what every ``std::valarray`` arithmetic is."""
+        if isinstance(other, _Valarray):
+            if len(other._values) != len(self._values):
+                raise ValueError(f"std::valarray arithmetic of {len(self._values)} and "
+                                 f"{len(other._values)} values, which C++ leaves undefined")
+            return self._new([op(a, b) for a, b in
+                                zip(self._values, other._values, strict=True)])
+        return self._new([op(a, other) for a in self._values])
+
+    def _by(self, other: Any, op: Any) -> None:
+        """The compound assignment: each value takes the answer of ``op`` with the other
+        array's or the one value's, in place."""
+        if isinstance(other, _Valarray):
+            if len(other._values) != len(self._values):
+                raise ValueError(f"std::valarray arithmetic of {len(self._values)} and "
+                                 f"{len(other._values)} values, which C++ leaves undefined")
+            self._values = [op(a, b) for a, b in
+                            zip(self._values, other._values, strict=True)]
+        else:
+            self._values = [op(a, other) for a in self._values]
+
+    def __add__(self, other: Any) -> Any:
+        return self._with(other, operator.add)
+
+    __radd__ = __add__
+
+    def __sub__(self, other: Any) -> Any:
+        return self._with(other, operator.sub)
+
+    def __rsub__(self, other: Any) -> Any:
+        return self._new([operator.sub(other, a) for a in self._values]) \
+            if not isinstance(other, _Valarray) else self._with(other, operator.sub)
+
+    def __mul__(self, other: Any) -> Any:
+        return self._with(other, operator.mul)
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other: Any) -> Any:
+        return self._with(other, operator.truediv)
+
+    def __rtruediv__(self, other: Any) -> Any:
+        return self._new([operator.truediv(other, a) for a in self._values]) \
+            if not isinstance(other, _Valarray) else self._with(other, operator.truediv)
+
+    def __mod__(self, other: Any) -> Any:
+        return self._with(other, operator.mod)
+
+    def __rmod__(self, other: Any) -> Any:
+        return self._new([operator.mod(other, a) for a in self._values]) \
+            if not isinstance(other, _Valarray) else self._with(other, operator.mod)
+
+    def __neg__(self) -> Any:
+        return self._new([-a for a in self._values])
+
+    def __iadd__(self, other: Any) -> Any:
+        self._by(other, operator.add)
+        return self
+
+    def __isub__(self, other: Any) -> Any:
+        self._by(other, operator.sub)
+        return self
+
+    def __imul__(self, other: Any) -> Any:
+        self._by(other, operator.mul)
+        return self
+
+    def __itruediv__(self, other: Any) -> Any:
+        self._by(other, operator.truediv)
+        return self
+
+    def __imod__(self, other: Any) -> Any:
+        self._by(other, operator.mod)
+        return self
+
+    def __getitem__(self, index: int) -> Any:
+        return self._values[index]
+
+    def __setitem__(self, index: int, value: Any) -> None:
+        self._values[index] = value
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __iter__(self) -> Any:
+        return iter(self._values)
+
+    def __repr__(self) -> str:
+        return f"<std::valarray<{self.element}> {self._values!r}>"
+
+    def size(self) -> int:
+        """``size()``: how many values the array holds."""
+        return len(self._values)
+
+    def sum(self) -> Any:
+        """``sum()``: the total of the values, or the kind's zero where there are none."""
+        return sum(self._values) if self._values else 0
+
+    def min(self) -> Any:
+        """``min()``: the least of the values."""
+        return min(self._values)
+
+    def max(self) -> Any:
+        """``max()``: the greatest of the values."""
+        return max(self._values)
+
+    def apply(self, function: Any) -> Any:
+        """``apply(f)``: a new valarray, each value the function of the one it stands at."""
+        return self._new([function(a) for a in self._values])
+
+    def resize(self, count: int, value: Any = 0) -> None:
+        """``resize(n[, v])``: ``n`` values, the new ones ``v`` and the kept ones kept."""
+        if count < len(self._values):
+            del self._values[count:]
+        self._values.extend([value] * (count - len(self._values)))
+
+    def shift(self, places: int) -> Any:
+        """``shift(n)``: a new array with ``n`` zeroes before the values - or after,
+        for a negative ``n`` - which C++'s shift is."""
+        width = len(self._values)
+        if places >= 0:
+            return self._new([0] * min(places, width)
+                              + self._values[:max(width - places, 0)])
+        return self._new(self._values[-places:] + [0] * min(-places, width))
+
+    def cshift(self, places: int) -> Any:
+        """``cshift(n)``: a new array with the values rotated by ``n``, which wraps."""
+        if not self._values:
+            return self._new([])
+        at = places % len(self._values)
+        return self._new(self._values[at:] + self._values[:at])
+
+    def swap(self, other: _Valarray) -> None:
+        """``swap(other)``: the two arrays' values exchanged."""
+        self._values, other._values = other._values, self._values
+
+
+def _valarray_class(kind: Any) -> type:
+    """The class ``std::valarray<kind>`` is, made once per element type."""
+    name = f"valarray<{cpp_name(kind)}>"
+    members = {"element": cpp_name(kind), "__cpp_name__": name}
+    return type(name, (_Valarray,), {"__slots__": (), **members})
+
+
 TEMPLATES: dict[str, _Template] = {
     "vector": _Template("vector", 1, _vector_class),
+    "valarray": _Template("valarray", 1, _valarray_class),
     "map": _Template("map", 2, _map_class),
     "pair": _Template("pair", 2, _pair_class),
     "set": _Template("set", 1, _set_class),
@@ -2310,35 +2484,62 @@ def _make_tuple(*values: Any) -> tuple[Any, ...]:
     return tuple(values)
 
 
-class _GetTemplate:
-    """``std::get<i>(t)``: the ``i``-th of a tuple, pair or array.
+class _Got:
+    """One ``std::get<i>``, bound to its index: the ``i``-th of a tuple, pair, array or
+    variant - and, where that ``i``-th is the cell a stored ``std::forward_as_tuple``
+    gave in a name's place, the write into the name it was made of.
 
     A value that is none of those is a tuple of one, as C++ makes a lone
     value given where a ``std::tuple<T>`` is wanted, so ``get<0>`` is it.
     """
 
+    __slots__ = ("_index",)
+
+    def __init__(self, index: Any) -> None:
+        self._index = index
+
+    def _of(self, held: Any) -> Any:
+        index = self._index
+        if hasattr(held, "first") and hasattr(held, "second"):  # a pair, either kind
+            return (held.first, held.second)[int(index)]
+        if hasattr(held, "alternatives"):  # a std::variant, by alternative's name or count
+            if isinstance(index, str) and held.holds(index):
+                return held.held
+            if not isinstance(index, str) and held.index() == int(index):
+                return held.held
+            raise _stdlib.bad_variant_access(
+                f"std::get<{index}> of a variant holding {held.kind}"
+            )
+        if isinstance(held, (tuple, list)) or is_vector(held):
+            return held[int(index)]
+        if int(index) == 0:
+            return held
+        raise IndexError(f"std::get<{index}> of a lone {type(held).__name__}, which has one")
+
+    def __call__(self, held: Any) -> Any:
+        found = self._of(held)
+        return found.value if isinstance(found, _cells.Cell) else found
+
+    def __setcall__(self, held: Any, value: Any) -> Any:
+        """``std::get<0>(t) = v`` of a reference tuple: into the name its cell stands
+        for.  A value tuple refuses, as C++'s does not compile it."""
+        found = self._of(held)
+        if isinstance(found, _cells.Cell):
+            found.value = value
+            return value
+        raise TypeError(f"std::get<{self._index}> of a {type(held).__name__} holds its "
+                        "values, not references, so nothing can be written through it")
+
+
+class _GetTemplate:
+    """``std::get<i>(t)``: the ``i``-th of a tuple, pair, array or variant - and the
+    reference a stored ``std::forward_as_tuple`` keeps, written through."""
+
     def __repr__(self) -> str:
         return "<std.get template>"
 
     def __getitem__(self, index: Any) -> Any:
-        def got(held: Any) -> Any:
-            if hasattr(held, "first") and hasattr(held, "second"):  # a pair, either kind
-                return (held.first, held.second)[int(index)]
-            if hasattr(held, "alternatives"):  # a std::variant, by alternative's name or count
-                if isinstance(index, str) and held.holds(index):
-                    return held.held
-                if not isinstance(index, str) and held.index() == int(index):
-                    return held.held
-                raise _stdlib.bad_variant_access(
-                    f"std::get<{index}> of a variant holding {held.kind}"
-                )
-            if isinstance(held, (tuple, list)) or is_vector(held):
-                return held[int(index)]
-            if int(index) == 0:
-                return held
-            raise IndexError(f"std::get<{index}> of a lone {type(held).__name__}, which has one")
-
-        return got
+        return _Got(index)
 
 
 def _unbraced(values: Iterable[Any]) -> list[Any]:
@@ -2683,6 +2884,7 @@ class _Namespace:
     cerr = _streams.cerr
     endl = _streams.endl
     vector = TEMPLATES["vector"]
+    valarray = TEMPLATES["valarray"]
     map = TEMPLATES["map"]
     pair = TEMPLATES["pair"]
     set = TEMPLATES["set"]
