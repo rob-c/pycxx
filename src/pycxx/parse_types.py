@@ -24,7 +24,7 @@ from .dialect import active as active
 from .nodes import Literal as Literal
 from .substitute import aliased as aliased
 
-__all__ = ["TypeParser", "Specifiers"]
+__all__ = ["TypeParser", "Specifiers", "defaulted"]
 
 #: Words that qualify a declaration without being its type.
 QUALIFIERS = frozenset(
@@ -36,6 +36,32 @@ QUALIFIERS = frozenset(
 #: The words among those that say something the translation keeps.
 KEPT = frozenset({"const", "constexpr", "consteval", "static", "thread_local",
                   "virtual", "friend", "explicit", "extern", "inline"})
+
+#: The standard's containers, and how many of each one's template arguments say what it
+#: holds: the rest are arguments C++ supplies defaults for itself - an allocator, the
+#: comparator and allocator of a map or a set - which the runtime's stand-ins take no
+#: account of, as no program this translator runs changes them from the defaults.
+DEFAULTED = {
+    **dict.fromkeys(
+        """vector list deque forward_list set multiset unordered_set unordered_multiset""".split(),
+        1,
+    ),
+    **dict.fromkeys("""map multimap unordered_map unordered_multimap""".split(), 2),
+}
+
+#: The namespaces a defaulted container may be spelled in: the standard's own, and the
+#: implementation's inline ones, which every class the library has also lives in.
+DEFAULTED_NAMESPACES = frozenset({"std", "std::__1", "std::__cxx11"})
+
+
+def defaulted(name: str, args: list[Any]) -> list[Any]:
+    """``args`` without the trailing ones C++ would have given ``name`` by default, so that
+    ``std::vector<int, std::allocator<int>>`` is read as the ``std::vector<int>`` it is - a
+    program copied from a compiler error's spelling of the type names the defaults itself,
+    and the translation ignores them as C++ ignores its own."""
+    head, _, last = name.rpartition("::")
+    kept = DEFAULTED.get(last) if head in DEFAULTED_NAMESPACES else None
+    return args[:kept] if kept is not None and len(args) > kept else args
 
 
 @dataclass
@@ -148,7 +174,12 @@ class TypeParser(Cursor):
         name = canonical(spelled)
         if name in active().pointer_typedefs:
             return CType("void", pointer=1)
-        found = CType(name, args, callable=name == "std::function", written=_typedef(spelled, name))
+        found = CType(
+            name,
+            defaulted(name, args),
+            callable=name == "std::function",
+            written=_typedef(spelled, name),
+        )
         found.scope_args = self.scope_args if len(parts) > 1 else []
         return found
 
@@ -222,6 +253,12 @@ class TypeParser(Cursor):
         if not self.at_(",", ">", "..."):
             raise NoParse
         self.accept("...")
+        if ctype.name == "std::function":
+            # A ``std::function<S>`` a template holds its elements as is the callable the
+            # engine already writes for a function pointer: what the elements are is that
+            # they can be called, and the signature is no part of the class the stand-ins
+            # build - a ``std::function`` declared outright keeps its own name and size.
+            ctype = replace(ctype, name="function", args=[])
         return ctype
 
     def constant(self) -> Any:
