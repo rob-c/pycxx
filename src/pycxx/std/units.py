@@ -1,27 +1,33 @@
-"""Standard chrono literals keep the existing timedelta units and rounding."""
+"""Standard chrono literals, as the durations the runtime counts and computes in.
+
+``5ms`` was a :class:`datetime.timedelta`, which has no ``count()`` and rounds to
+microseconds; it is ``milliseconds(5)``, an integer count in the tick the suffix
+names, exact to the nanosecond - and arithmetically a duration besides.
+"""
 
 from __future__ import annotations
 
-import datetime
 from typing import Any as Any
+
+from .chrono import Duration
 
 __all__ = ["duration_literal", "DURATIONS"]
 
-#: ``std::chrono``'s suffixes, as the :class:`datetime.timedelta` keyword each counts in.
+#: ``std::chrono``'s suffixes, as the tick each counts in - C++'s own ``operator""``s
+#: take an integer, and keep the nanosecond a ``timedelta`` cannot.
 DURATIONS = {
-    "ns": ("microseconds", 1e-3),
-    "us": ("microseconds", 1.0),
-    "ms": ("milliseconds", 1.0),
-    "s": ("seconds", 1.0),
-    "min": ("minutes", 1.0),
-    "h": ("hours", 1.0),
+    "ns": 1e-9,
+    "us": 1e-6,
+    "ms": 1e-3,
+    "s": 1.0,
+    "min": 60.0,
+    "h": 3600.0,
 }
 
 
-def duration_literal(suffix: str, value: Any) -> datetime.timedelta | None:
-    """Return a standard duration, leaving unknown literal suffixes to the caller."""
-    duration = DURATIONS.get(suffix)
-    if duration is not None:
-        unit, scale = duration
-        return datetime.timedelta(**{unit: value * scale})
+def duration_literal(suffix: str, value: Any) -> Duration | None:
+    """A standard duration - ``5ms`` is ``milliseconds(5)`` - or ``None`` for another's."""
+    period = DURATIONS.get(suffix)
+    if period is not None:
+        return Duration(value, period, real=False)
     return None

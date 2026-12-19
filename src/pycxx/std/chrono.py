@@ -50,10 +50,26 @@ class Duration:
         return self.seconds
 
     def __add__(self, other: Any) -> Duration:
-        return Duration((self.seconds + _seconds(other)) / self.period, self.period, self.real)
+        return self._combined(self.seconds + _seconds(other), other)
 
     def __sub__(self, other: Any) -> Duration:
-        return Duration((self.seconds - _seconds(other)) / self.period, self.period, self.real)
+        return self._combined(self.seconds - _seconds(other), other)
+
+    def _combined(self, seconds: float, other: Any) -> Duration:
+        """A sum or a difference, counted in the finer of the two ticks - the tick the
+        common type of two durations keeps, so ``milliseconds(5) + microseconds(500)``
+        is 5500 microseconds and no tick is lost to a coarser count."""
+        period = self.period
+        if isinstance(other, Duration):
+            period = min(period, other.period)
+        elif isinstance(other, datetime.timedelta):
+            period = min(period, 1e-6)
+        real = self.real or (isinstance(other, Duration) and other.real)
+        return Duration(seconds / period, period, real)
+
+    def zero(self) -> Duration:
+        """``d.zero()``: the duration of no time at all, in this one's own tick."""
+        return Duration(0, self.period, self.real)
 
     def __eq__(self, other: object) -> bool:
         return self.seconds == _seconds(other)
@@ -79,19 +95,54 @@ class TimePoint:
     def __init__(self, seconds: float) -> None:
         self.seconds = seconds
 
-    def __sub__(self, other: TimePoint) -> Duration:
-        return Duration((self.seconds - other.seconds) / 1e-9, 1e-9, real=False)
+    def __add__(self, other: Any) -> TimePoint:
+        """``tp + d``: the point that much later, which ``time_point + duration`` is."""
+        return TimePoint(self.seconds + _seconds(other))
+
+    def __sub__(self, other: Any) -> Duration | TimePoint:
+        if isinstance(other, TimePoint):
+            return Duration((self.seconds - other.seconds) / 1e-9, 1e-9, real=False)
+        return TimePoint(self.seconds - _seconds(other))
 
     def time_since_epoch(self) -> Duration:
         return Duration(self.seconds / 1e-9, 1e-9, real=False)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, TimePoint) and self.seconds == other.seconds
+
+    def __lt__(self, other: TimePoint) -> bool:
+        return self.seconds < other.seconds
+
+    def __le__(self, other: TimePoint) -> bool:
+        return self.seconds <= other.seconds
+
+    def __gt__(self, other: TimePoint) -> bool:
+        return self.seconds > other.seconds
+
+    def __ge__(self, other: TimePoint) -> bool:
+        return self.seconds >= other.seconds
+
+    __hash__ = None  # type: ignore[assignment]
 
 
 class _Clock:
     def __init__(self, source: Any) -> None:
         self._source = source
+        #: ``clock::duration`` and ``clock::time_point``: the clock's own two types - the tick
+        #: it keeps and the point it names.  libc++'s clocks keep nanoseconds, and a duration
+        #: or a point handed to either is made the one it already is.
+        self.duration = _Kind(1e-9, real=False)
+        self.time_point = _TimePointKind()
 
     def now(self) -> TimePoint:
         return TimePoint(self._source())
+
+
+class _TimePointKind:
+    """``clock::time_point`` named as a type: it makes the point a value already is."""
+
+    def __call__(self, value: Any = 0) -> TimePoint:
+        return value if isinstance(value, TimePoint) else TimePoint(_seconds(value))
 
 
 class _Kind:

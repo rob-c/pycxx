@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime
 import math
 import struct
 
@@ -63,20 +62,22 @@ def test_explicit_math_constructor_receives_a_standard_vectors_promoted_values()
 
 
 @pytest.mark.parametrize(
-    ("suffix", "value", "expected"),
+    ("suffix", "value", "count", "period"),
     [
-        ("ns", 1500, datetime.timedelta(microseconds=2)),
-        ("us", 25, datetime.timedelta(microseconds=25)),
-        ("ms", -2.5, datetime.timedelta(milliseconds=-2.5)),
-        ("s", 1.25, datetime.timedelta(seconds=1.25)),
-        ("min", 2, datetime.timedelta(minutes=2)),
-        ("h", 0.5, datetime.timedelta(minutes=30)),
+        ("ns", 1500, 1500, 1e-9),
+        ("us", 25, 25, 1e-6),
+        ("ms", 5, 5, 1e-3),
+        ("s", 2, 2, 1.0),
+        ("min", 2, 2, 60.0),
+        ("h", 1, 1, 3600.0),
     ],
 )
-def test_standard_duration_suffixes_keep_their_units_and_timedelta_rounding(
-    suffix, value, expected
-):
-    assert units.duration_literal(suffix, value) == expected
+def test_standard_duration_suffixes_are_durations_in_their_own_tick(suffix, value, count, period):
+    # C++'s own operator""s take an integer and keep the nanosecond: 1500ns stays 1500,
+    # where the timedelta this used to build rounded it to two microseconds, and the
+    # result is a Duration, which a translated program then calls count() on.
+    made = units.duration_literal(suffix, value)
+    assert made.count() == count and made.period == period
 
 
 def test_unknown_duration_suffixes_remain_available_to_the_callers_adapter() -> None:
