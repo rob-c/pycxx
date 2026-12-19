@@ -297,6 +297,28 @@ class condition_variable:
     notify_one = notify_all
 
 
+class thread_id:
+    """``std::thread::id``: a thread's identity - the default one no thread's, which
+    compares equal only to another default - compared and hashed by the token it is."""
+
+    __slots__ = ("_token",)
+
+    def __init__(self, token: Any = None) -> None:
+        self._token = token
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, thread_id) and other._token == self._token
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __hash__(self) -> int:
+        return hash(self._token)
+
+    def __repr__(self) -> str:
+        return "std::thread::id" if self._token is None else f"<std::thread::id {self._token}>"
+
+
 class _ThisThread:
     """``std::this_thread``: ``sleep_for(duration)``, ``get_id()``, ``yield``."""
 
@@ -306,8 +328,8 @@ class _ThisThread:
         time.sleep(max(float(seconds), 0.0))
 
     @staticmethod
-    def get_id() -> int:
-        return threading.get_ident()
+    def get_id() -> thread_id:
+        return thread_id(threading.get_ident())
 
     @staticmethod
     def _yield() -> None:
@@ -317,3 +339,6 @@ class _ThisThread:
 # ``std::this_thread::yield()`` is written ``getattr(this_thread, 'yield')()``: a keyword.
 setattr(_ThisThread, "yield", staticmethod(_ThisThread._yield))
 this_thread = _ThisThread()
+
+#: ``std::thread::id``: the nested name a declaration of one spells.
+thread.id = thread_id

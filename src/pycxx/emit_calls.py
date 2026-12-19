@@ -452,6 +452,11 @@ class CallEmitter(ExprEmitter):
         given_back: list[str] = []
         for index in positions:
             arg = node.args[index] if index < len(node.args) else None
+            if (isinstance(arg, Call) and isinstance(arg.func, Name)
+                    and arg.func.parts == ["std", "ref"] and not self.symbol(arg.func)
+                    and len(arg.args) == 1 and isinstance(arg.args[0], Name)):
+                # ``std::ref(a)``: the reference named, which a bare ``a`` already is
+                arg = arg.args[0]
             variable = self.local_name(arg) if arg is not None else None
             if variable is None:
                 continue
@@ -806,6 +811,16 @@ class CallEmitter(ExprEmitter):
         container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
         return f"unique_range({container}, {start}, {stop})", P.POSTFIX
 
+    def _reference(self, func: Name, node: Call) -> Out | None:
+        """``std::ref(a)``: ``a`` itself, the reference C++ names - which for a variable
+        held in a cell is the cell the callee writes, not the value it holds."""
+        if len(node.args) != 1 or not isinstance(node.args[0], Name):
+            return None
+        symbol = self.symbol(node.args[0])
+        if symbol is not None and symbol.cell:
+            return symbol.py, P.ATOM
+        return None
+
     def _forward_as_tuple(self, func: Name, node: Call) -> Out | None:
         """``std::forward_as_tuple(a, b)``: the arguments as one tuple, for the call it is
         handed to - a tuple kept to write through is the reference-tuple design item."""
@@ -999,6 +1014,8 @@ class CallEmitter(ExprEmitter):
         "next": _step,
         "prev": _step,
         "forward_as_tuple": _forward_as_tuple,
+        "ref": _reference,
+        "cref": _reference,
         "getline": _getline_value,
     }
 
@@ -1512,7 +1529,8 @@ STRING_METHODS: dict[str, Callable[[str, list[str]], str]] = {
         name: _runtime_method(name)
         for name in ("find_first_of", "find_last_of", "find_first_not_of", "find_last_not_of")
     },
-    "compare": lambda obj, args: f"strcmp({obj}, {args[0]})",
+    "compare": lambda obj, args: (f"strcmp(substr({obj}, {args[0]}, {args[1]}), {args[2]})"
+                                 if len(args) == 3 else f"strcmp({obj}, {args[0]})"),
     "at": lambda obj, args: f"char_at({obj}, {args[0]})",
     "front": lambda obj, args: f"char_at({obj}, 0)",
     "back": lambda obj, args: f"char_at({obj}, len({obj}) - 1)",

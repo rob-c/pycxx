@@ -35,6 +35,7 @@ from .valuecopy import value_copy as value_copy
 __all__ = [
     "AN_OBJECT",
     "array",
+    "moved_in",
     "convertible",
     "function_template",
     "UNGIVEN",
@@ -1235,3 +1236,14 @@ def advance(iterator: Any, count: Any) -> None:
     iterator._position = iterator._position + int(count)
 
 
+
+
+def moved_in(*arguments: Any) -> Any:
+    """A value moved into a container or a holder: the value itself - the last argument -
+    which handing it on in Python already gives away, as ``std::move`` does.
+
+    One or two arguments reach the same value: the moved thing alone, or the place it
+    was moved into and the thing.  The name is wired for the xrdroot runtime's import;
+    its semantics there reconcile with the caller's at the pin bump.
+    """
+    return arguments[-1] if arguments else None

@@ -1163,7 +1163,8 @@ class StmtEmitter(CallEmitter):
             def refuse(why: str) -> Refusal:
                 return self.refuse(why, expr)
 
-            line = _changing_statement(owner, target, func.name, args, refuse)
+            line = _changing_statement(owner, target, func.name, args, refuse,
+                                       expr.args, self.typeof)
         if line is None:
             return False
         if isinstance(func.obj, Name):
@@ -1217,40 +1218,52 @@ Refuser = Callable[[str], Refusal]
 
 
 def _changing_statement(
-    owner: CType, target: str, name: str, args: list[str], refuse: Refuser
+    owner: CType, target: str, name: str, args: list[str], refuse: Refuser,
+    exprs: list[Expr] | None = None, typed: Any = None,
 ) -> str | None:
-    """A member call that changes a smart pointer or a string, as an assignment."""
+    """A member call that changes a smart pointer or a string, as an assignment.  The
+    raw ``exprs`` ride along for the overloads the emitted strings cannot tell apart."""
     if owner.is_smart and name == "reset":
         return f"{target} = {args[0] if args else 'None'}"
     if owner.is_smart and name == "release":
         return f"{target} = None"
     if owner.is_string and not owner.dims:
-        return _string_statement(target, name, args, refuse)
+        return _string_statement(target, name, args, refuse, exprs, typed)
     return None
 
 
-def _string_statement(target: str, name: str, args: list[str], refuse: Refuser) -> str | None:
+def _string_statement(
+    target: str, name: str, args: list[str], refuse: Refuser,
+    exprs: list[Expr] | None = None, typed: Any = None,
+) -> str | None:
     """A ``std::string`` member that changes the string, as the assignment it is in Python."""
     writer = _STRING_STATEMENTS.get(name)
-    return None if writer is None else writer(target, args, refuse)
+    return None if writer is None else writer(target, args, exprs, refuse, typed)
 
 
-def _appended(target: str, args: list[str], refuse: Refuser) -> str:
-    """``s.append(t)``, ``s.push_back(c)`` and ``s += t``: the text kept and ``t`` after it."""
+def _appended(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
+    """``s.append(t)``, ``s.push_back(c)`` and ``s += t``: the text kept and ``t`` after
+    it - and ``s.append(n, c)`` the character ``c`` ``n`` times, as C++'s other overload."""
+    if len(args) == 2:
+        return f"{target} += chr({args[1]}) * {args[0]}"
     return f"{target} += cstr({args[0]})"
 
 
-def _cleared(target: str, args: list[str], refuse: Refuser) -> str:
+def _cleared(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
     """``s.clear()``: no characters left."""
     return f"{target} = ''"
 
 
-def _popped(target: str, args: list[str], refuse: Refuser) -> str:
+def _popped(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
     """``s.pop_back()``: the last character dropped."""
     return f"{target} = {target}[:-1]"
 
 
-def _assigned(target: str, args: list[str], refuse: Refuser) -> str:
+def _assigned(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
     """``s.assign(t)``, or ``s.assign(n, c)``: the whole string made that text."""
     if len(args) == 2:
         return f"{target} = cstr({args[1]}) * {args[0]}"
@@ -1264,27 +1277,62 @@ def _resized(target: str, args: list[str], refuse: Refuser) -> str:
     return f"{target} = resize({', '.join([target, *args])})"
 
 
-def _erased(target: str, args: list[str], refuse: Refuser) -> str:
-    """``s.erase()``, ``s.erase(at)`` and ``s.erase(at, count)`` as the text left."""
+def _erased(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
+    """``s.erase()``, ``s.erase(at)``, ``s.erase(at, count)`` - and ``s.erase(it)``, the
+    one character at the iterator - as the text left."""
     if not args:
-        return _cleared(target, args, refuse)
+        return _cleared(target, args, exprs, refuse, typed)
     at, rest = _twice(args[0])
     if len(args) == 1:
+        if _is_iterator(exprs[0] if exprs else None, typed):
+            return f"{target} = {target}[:{at}] + {target}[{at}+1:]"
         return f"{target} = {target}[:{at}]"
     if len(args) == 2:
         return f"{target} = {target}[:{at}] + {target}[{rest}+{args[1]}:]"
     raise refuse("std::string::erase() over a range of iterators")
 
 
-def _inserted(target: str, args: list[str], refuse: Refuser) -> str:
-    """``s.insert(at, t)``: the text ``t`` spliced in at ``at``."""
+def _is_character(expr: Expr | None) -> bool:
+    """Is this the expression of a ``char`` - a character literal, or a name declared
+    one?  A string literal is not, and neither is a number."""
+    if isinstance(expr, Literal):
+        return expr.ctype == "char"
+    if isinstance(expr, Name):
+        return "::".join(expr.parts).split(" ")[0].endswith("char")
+    return False
+
+
+def _is_iterator(expr: Expr | None, typed: Any = None) -> bool:
+    """Is this the expression of an iterator - a ``begin()``/``end()`` call, one moved
+    along from one, or a name declared of a type C++ spells an iterator?  An index the
+    same position reaches is not one: ``s.erase(0)`` erases to the end, ``s.erase(it)``
+    erases one character."""
+    if isinstance(expr, Binary) and expr.op in ("+", "-"):
+        return _is_iterator(expr.left, typed) or _is_iterator(expr.right, typed)
+    if isinstance(expr, Call):
+        return isinstance(expr.func, Member) and expr.func.name in ("begin", "end")
+    if isinstance(expr, Name) and typed is not None:
+        found = typed(expr)
+        return found is not None and found.name.split("::")[-1] == "iterator"
+    return False
+
+
+def _inserted(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
+    """``s.insert(at, t)``: the text ``t`` spliced in at ``at`` - and
+    ``s.insert(at, n, c)`` the character ``c`` ``n`` times, as C++'s other overload."""
+    if len(args) == 3 and _is_character(exprs[2] if exprs else None):
+        at, rest = _twice(args[0])
+        return f"{target} = {target}[:{at}] + chr({args[2]}) * {args[1]} + {target}[{rest}:]"
     if len(args) != 2:
         raise refuse("std::string::insert() over a range of iterators")
     at, rest = _twice(args[0])
     return f"{target} = {target}[:{at}] + cstr({args[1]}) + {target}[{rest}:]"
 
 
-def _replaced(target: str, args: list[str], refuse: Refuser) -> str:
+def _replaced(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
     """``s.replace(at, count, t)``: ``count`` characters from ``at`` given up for ``t``."""
     if len(args) != 3:
         raise refuse("std::string::replace() over a range of iterators")

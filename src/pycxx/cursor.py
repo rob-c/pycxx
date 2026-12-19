@@ -68,7 +68,11 @@ KNOWN_TEMPLATES = frozenset(
     is_pointer_v is_reference is_reference_v is_array is_array_v is_const is_const_v is_void
     is_void_v is_enum is_enum_v is_class is_class_v is_fundamental is_fundamental_v is_scalar
     is_scalar_v is_base_of is_base_of_v any_cast get_if holds_alternative make_optional
-    static_pointer_cast dynamic_pointer_cast const_pointer_cast declval bit_cast""".split()
+    static_pointer_cast dynamic_pointer_cast const_pointer_cast declval bit_cast
+    integral_constant conditional conditional_t enable_if enable_if_t
+    remove_const_t remove_cv_t remove_reference_t decay_t common_type_t add_const_t
+    add_pointer_t make_signed_t make_unsigned_t underlying_type_t result_of_t
+    invoke_result_t tuple_element_t aligned_storage_t""".split()
 )
 
 #: The standard names of types, as opposed to the functions std also declares.
@@ -78,6 +82,7 @@ STD_TYPES = frozenset(
     tuple unique_ptr shared_ptr function numeric_limits complex ostringstream stringstream
     istringstream ifstream ofstream fstream ostream istream string_view size_t iterator
     runtime_error exception optional variant atomic bitset valarray initializer_list
+    type_info type_index
     int32_t uint32_t int64_t uint64_t uint8_t ptrdiff_t mutex thread chrono mt19937
     default_random_engine uniform_real_distribution normal_distribution nano micro milli ratio
     duration time_point""".split()

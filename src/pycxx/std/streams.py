@@ -797,11 +797,27 @@ class _OpenMode2:
     def __getattr__(self, name: str) -> Any:
         if name in ("beg", "cur", "end"):
             return name
+        if name in ("fmtflags", "iostate", "openmode", "seekdir"):
+            return _Nested(name)
         if name in FMTFLAGS:
             return FMTFLAGS[name]
         if name in IOSTATE:
             return IOSTATE[name]
         return getattr(ios, name)
+
+
+class _Nested:
+    """One of ``std::ios_base``'s nested types - ``fmtflags``, ``iostate``, ``openmode``,
+    ``seekdir`` - a name a declaration spells; the translation holds a value of one as
+    the integer bits it is."""
+
+    __slots__ = ("_name",)
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __repr__(self) -> str:
+        return f"<std::ios_base::{self._name}>"
 
 
 #: ``std::ios_base`` itself, read off for its modes and its seek directions.

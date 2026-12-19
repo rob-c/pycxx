@@ -53,6 +53,7 @@ from pycxx.std.objects import iota_range as iota_range
 from pycxx.std.objects import iterate as iterate
 from pycxx.std.objects import lower_bound_range as lower_bound_range
 from pycxx.std.objects import moved_at_once as moved_at_once
+from pycxx.std.objects import moved_in as moved_in
 from pycxx.std.objects import none_of_range as none_of_range
 from pycxx.std.objects import pointee as pointee
 from pycxx.std.objects import postinc as postinc
@@ -74,6 +75,7 @@ from pycxx.std.objects import value_copy as value_copy
 from ..errors import Refusal as Refusal
 
 __all__ = [
+    "moved_in",
     "array",
     "char_array",
     "convertible",

@@ -57,6 +57,7 @@ from . import span as _span
 from . import stdlib as _stdlib
 from . import streams as _streams
 from . import threads as _threads
+from . import typeinfo as _typeinfo
 from .objects import advance as advance
 from .vectorassign import register as _register_vector_assignment
 from .vectorvalue import assigned as _assign_vector_value
@@ -2246,6 +2247,9 @@ class _Valarray:
         if len(arguments) == 1 and isinstance(arguments[0], int) \
                 and not isinstance(arguments[0], bool):
             self._values = [0] * arguments[0]
+        elif len(arguments) == 2 and isinstance(arguments[1], int) \
+                and hasattr(arguments[0], "__iter__") and not isinstance(arguments[0], str):
+            self._values = list(arguments[0])[: arguments[1]]
         elif len(arguments) == 1 and isinstance(arguments[0], (list, tuple)):
             self._values = list(arguments[0])
         elif arguments:
@@ -2332,11 +2336,38 @@ class _Valarray:
         self._by(other, operator.mod)
         return self
 
-    def __getitem__(self, index: int) -> Any:
+    def _positions(self, selector: Any) -> list[int] | None:
+        """The positions a selection names - a ``std::slice``'s, a ``std::gslice``'s, the
+        ones a mask of booleans keeps true, or the indices an array of them gives - or
+        ``None`` when the selector is a plain index."""
+        if isinstance(selector, _StdSlice):
+            return [selector.start + step * selector.stride for step in range(selector.size)]
+        if isinstance(selector, gslice):
+            return selector.positions()
+        if isinstance(selector, _Valarray):
+            kept = list(selector._values)
+            if kept and all(type(each) is bool for each in kept):
+                return [at for at, each in enumerate(kept) if each and at < len(self._values)]
+            return [int(each) for each in kept]
+        return None
+
+    def __getitem__(self, index: Any) -> Any:
+        positions = self._positions(index)
+        if positions is not None:
+            return self._new([self._values[at] for at in positions])
         return self._values[index]
 
-    def __setitem__(self, index: int, value: Any) -> None:
-        self._values[index] = value
+    def __setitem__(self, index: Any, value: Any) -> None:
+        positions = self._positions(index)
+        if positions is None:
+            self._values[index] = value
+            return
+        if isinstance(value, _Valarray):
+            for at, each in zip(positions, value._values, strict=True):
+                self._values[at] = each
+            return
+        for at in positions:
+            self._values[at] = value
 
     def __len__(self) -> int:
         return len(self._values)
@@ -2392,6 +2423,55 @@ class _Valarray:
     def swap(self, other: _Valarray) -> None:
         """``swap(other)``: the two arrays' values exchanged."""
         self._values, other._values = other._values, self._values
+
+
+class _StdSlice:
+    """``std::slice``: a valarray's stride selection - where it starts, how many it
+    takes, and how far apart they are.
+
+    Named ``_StdSlice`` here: the module keeps Python's own ``slice`` for the
+    NumPy arrays its containers are, and ``std.slice`` is the namespace's name.
+    """
+
+    __slots__ = ("start", "size", "stride")
+
+    def __init__(self, start: int, size: int, stride: int) -> None:
+        self.start = int(start)
+        self.size = int(size)
+        self.stride = int(stride)
+
+    def __repr__(self) -> str:
+        return f"<std::slice({self.start}, {self.size}, {self.stride})>"
+
+
+class gslice:
+    """``std::gslice``: the general selection - a start and, per dimension, how many and
+    how far apart, whose every combination is one position."""
+
+    __slots__ = ("start", "lengths", "strides")
+
+    def __init__(self, start: int, lengths: Any, strides: Any) -> None:
+        self.start = int(start)
+        self.lengths = [int(each) for each in _valarray_values(lengths)]
+        self.strides = [int(each) for each in _valarray_values(strides)]
+
+    def positions(self) -> list[int]:
+        """Every position the selection names, in the order C++'s gslice_array keeps."""
+        at = [self.start]
+        for length, stride in zip(self.lengths, self.strides, strict=True):
+            at = [base + step * stride for base in at for step in range(length)]
+        return at
+
+    def __repr__(self) -> str:
+        return f"<std::gslice({self.start}, {self.lengths}, {self.strides})>"
+
+
+def _valarray_values(given: Any) -> list[Any]:
+    """The values a gslice's lengths or strides were given in - a valarray's, or any
+    sequence's."""
+    if isinstance(given, _Valarray):
+        return list(given._values)
+    return list(given)
 
 
 def _valarray_class(kind: Any) -> type:
@@ -2885,6 +2965,8 @@ class _Namespace:
     endl = _streams.endl
     vector = TEMPLATES["vector"]
     valarray = TEMPLATES["valarray"]
+    slice = _StdSlice
+    gslice = gslice
     map = TEMPLATES["map"]
     pair = TEMPLATES["pair"]
     set = TEMPLATES["set"]
@@ -3020,6 +3102,11 @@ class _Namespace:
     experimental = _stdlib.experimental
     chrono_literals = _stdlib.chrono_literals
     ios_base = _streams.ios_base
+    #: ``std::type_info``, ``std::type_index`` and ``std::bad_typeid``: a type's identity,
+    #: the map key over one, and what ``typeid(*p)`` of a null pointer raises.
+    type_info = _typeinfo.type_info
+    type_index = _typeinfo.type_index
+    bad_typeid = _typeinfo.bad_typeid
     iostream = _streams.iostream
     fstream = _streams.fstream
     ends = _streams.ends

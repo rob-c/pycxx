@@ -594,12 +594,23 @@ class Program:
             if isinstance(node, Lambda):
                 yield from _referring(node)
             elif isinstance(node, Call):
-                yield from _written(node.args, self.reference_positions(node))
+                yield from _written([self._unwrapped(arg) for arg in node.args],
+                                    self.reference_positions(node))
             elif isinstance(node, Binary):
-                yield from _written([node.left, node.right], self._operator_positions(node.op))
+                yield from _written([self._unwrapped(node.left), self._unwrapped(node.right)],
+                                    self._operator_positions(node.op))
             elif isinstance(node, (New, VarDecl)) and node.args:
                 positions = self.constructor_positions(node.ctype.name, len(node.args))
                 yield from _written(node.args, positions)
+
+    @staticmethod
+    def _unwrapped(arg: Expr) -> Expr:
+        """``std::ref(a)``: the reference named, which a bare ``a`` already is, so what
+        reaches the callee by reference is the name C++'s reference wraps."""
+        if (isinstance(arg, Call) and isinstance(arg.func, Name)
+                and arg.func.parts == ["std", "ref"] and len(arg.args) == 1):
+            return arg.args[0]
+        return arg
 
     def _operator_positions(self, op: str) -> tuple[int, ...]:
         """The operands an operator the macro defines outside a class - any of them, as the

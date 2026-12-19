@@ -108,6 +108,7 @@ from .program import walk as walk
 from .sizes import layout as layout
 from .symbols import Scope as Scope
 from .symbols import member_name as member_name
+from .traits import resolved as resolved
 from .typeids import polymorphic as polymorphic
 from .typeids import qualified_names as qualified_names
 from .typeids import spelled as spelled
@@ -1450,7 +1451,8 @@ class ExprEmitter(NameEmitter):
         if self._qualified is None:
             self._qualified = qualified_names(self.program.unit.decls)
             self._qualified.update(self.program.templates.spellings)
-        text = spelled(ctype, self._qualified)
+        made = resolved(ctype) or ctype
+        text = spelled(made, self._qualified)
         if text is None:
             raise self.refuse("typeid of an array whose size is not a number written out", node)
         return text

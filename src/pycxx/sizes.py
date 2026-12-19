@@ -45,6 +45,10 @@ STANDARD: dict[str, Layout] = {
         (24, 8),
     ),
     **dict.fromkeys(["std::string_view", "std::shared_ptr", "std::weak_ptr"], (16, 8)),
+    # ``std::type_info``: a pointer to the type's name and its flags, as libc++ lays it
+    # out on this reference machine, measured of the machine's own library.
+    **dict.fromkeys(["std::type_info", "std::type_index",
+                     "type_info", "type_index"], (16, 8)),
     **dict.fromkeys(["std::unique_ptr", "std::nullptr_t", "nullptr_t"], POINTER),
     **dict.fromkeys(
         """std::unordered_map std::unordered_set std::unordered_multimap

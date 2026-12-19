@@ -72,6 +72,8 @@ from .nrvo import Candidate as Candidate
 from .program import sized as sized_type
 from .program import walk as walk
 from .symbols import Symbol as Symbol
+from .traits import aliased as aliased
+from .traits import resolved as resolved
 
 __all__ = ["VariableEmitter", "Context"]
 
@@ -270,10 +272,18 @@ class VariableEmitter(StmtEmitter):
         self.out.line(f"{', '.join(names)} = {value}", decl.where)
 
     def declared_type(self, decl: VarDecl) -> CType | None:
-        """The type a declaration gives its name: as written, or, for ``auto``, as initialised."""
+        """The type a declaration gives its name: as written - with a type alias of the
+        standard's resolved to the type it stands for - or, for ``auto``, as initialised."""
         ctype = decl.ctype
         if not ctype.is_auto:
-            return deduced_type(decl, self.typeof)
+            written = deduced_type(decl, self.typeof)
+            if aliased(written):
+                made = resolved(written)
+                if made is None:
+                    why = f"{written.name} whose answer is not a constant this translator reads"
+                    raise self.refuse(why, decl)
+                return made
+            return written
         init = _initialiser(decl)
         found = self.typeof(init) if init is not None else None
         if found is None:

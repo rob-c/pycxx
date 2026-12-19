@@ -107,6 +107,12 @@ BINARY: dict[str, Callable[[CType, CType, Any], bool]] = {
 # -- the types the aliases stand for ------------------------------------------
 
 
+def aliased(ctype: Any) -> bool:
+    """Is this type one the standard's aliases spell - ``std::conditional_t<C, A, B>``,
+    ``std::remove_const_t<T>`` - whose declaration declares the type it stands for?"""
+    return isinstance(ctype, CType) and _alias_name(ctype) in ALIASES
+
+
 def resolved(ctype: Any) -> Any:
     """The type a type alias of the standard's stands for, at any depth of ``ctype`` -
     or ``ctype`` itself when no alias names it.
