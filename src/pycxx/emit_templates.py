@@ -167,14 +167,16 @@ class TemplateEmitter(ClassEmitter):
     #: Whether instances are being written: what they ask for is written with them.
     splicing = False
 
-    def _template_of(self, func: Name, symbol: Symbol | None, node: Call) -> Function | None:
-        """The function template a call of ``symbol`` calls: the one template of its name that
-        takes the call as it is - ``generate(p)`` of ``generate<T>(T *&)`` beside
-        ``generate(void *, TClass *)`` is the template, ``T`` deduced from ``p`` - a template
-        with a body, since only the run chooses between a set's ordinary functions."""
+    def _template_of(
+        self, func: Name, symbol: Symbol | None, given: list[CType | None]
+    ) -> Function | None:
+        """The function template a call of ``symbol`` and the arguments ``given`` calls: the
+        one template of its name that takes the call as it is - ``generate(p)`` of
+        ``generate<T>(T *&)`` beside ``generate(void *, TClass *)`` is the template, ``T``
+        deduced from ``p`` - a template with a body, since only the run chooses between a
+        set's ordinary functions."""
         if symbol is None or symbol.kind not in ("function", "static", "method", "member"):
             return None
-        given = [self.typeof(arg) for arg in node.args]
         return self._template_taking(func, self.function_named(symbol), given)
 
     def _template_taking(
@@ -279,7 +281,8 @@ class TemplateEmitter(ClassEmitter):
             chosen = self.arithmetic_overload(symbol, node, funcs)
             if chosen is not None:
                 return dict(_ordered(symbol.py, funcs))[chosen], chosen
-        template = self._template_of(func, symbol, node)
+        given = [self.typeof(arg) for arg in node.args]
+        template = self._template_of(func, symbol, given)
         bindings = self._bindings(func, node, template) if template is not None else None
         if template is None or bindings is None:
             return None
@@ -324,7 +327,7 @@ class TemplateEmitter(ClassEmitter):
 
     def instance_returns(self, func: Name, node: Call, symbol: Symbol | None) -> CType | None:
         """What a call of a function template returns: its return type, the arguments in."""
-        template = self._template_of(func, symbol, node)
+        template = self._template_of(func, symbol, [self.typeof(arg) for arg in node.args])
         bindings = self._bindings(func, node, template) if template is not None else None
         if template is None or bindings is None or template.returns.is_auto:
             return None
@@ -373,6 +376,38 @@ class TemplateEmitter(ClassEmitter):
         while scope.parent is not None:
             scope = scope.parent
         return scope
+
+    # -- a template's own name ---------------------------------------------------
+
+    def name(self, node: Name) -> Out:
+        """A function template's name written with its arguments where a *value* stands -
+        ``df.Define("x", KahanHelper<double>, {"rdfentry_"})`` hands the frame a function -
+        is the instance those arguments make, as C++ reads the template-id as a function of
+        its own. Any other name is the one it was."""
+        instance = self._named_instance(node)
+        if instance is None:
+            return super().name(node)
+        return instance, P.ATOM
+
+    def _named_instance(self, node: Name) -> str | None:
+        """The Python function the template-id ``node`` is, where the name it writes is a
+        function template of the program's and every argument of the template is written -
+        so ``f<int>`` is the instance and a bare ``f`` stays the name of the set."""
+        symbol = self.symbol(node) if node.targs else None
+        template = self._template_of(node, symbol, []) if symbol is not None else None
+        if template is None:
+            return None
+        known = self.program.templates.arguments
+        bindings = deduce_call(template, list(node.targs or []), [], known)
+        if bindings is None or not all(self._concrete(value) for value in bindings.values()):
+            return None
+        found = self.program.templates.function(template, bindings, symbol.owner)
+        if found is None:
+            return None
+        key, made = found
+        if made is not None:
+            self._made(key, made, symbol.owner)
+        return key
 
     # -- folding a pack ----------------------------------------------------------
 

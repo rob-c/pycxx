@@ -683,3 +683,25 @@ def test_an_alias_of_an_instance_is_looked_through_to_the_type_it_names(capsys) 
     assert "printf('%lu %g\\n', 4, 1.1754943508222875e-38)" in python
     assert "printf('%lu %g\\n', 2, float(-32768))" in python
     run_source(ALIASES_OF_A_FIXTURE, "packing.cxx")
+
+
+#: A function template handed on as a value: ``KahanHelper<double>`` is a function of its
+#: own, which C++ passes where a function pointer is wanted - not the template's name.
+A_TEMPLATE_ID_GIVEN_AS_A_VALUE = r"""
+#include <cstdio>
+template <typename T> T Helper(unsigned long long i) { return T(i + 1); }
+void show(double (*f)(unsigned long long)) { printf("%.1f\n", f(3)); }
+void p() { show(Helper<double>); }
+"""
+
+
+def test_a_template_id_written_where_a_value_stands_is_the_instance_it_names(capsys) -> None:
+    """``show(Helper<double>)`` hands the callee ``Helper``'s instance for ``double``, not
+    the template's own name: a call of the name alone is the run's to dispatch, and there is
+    no ``T`` at the run to build the answer from - which is what
+    ``df.Define("x", KahanHelper<double>, …)`` of dataframe_simple needs."""
+    python = translate(A_TEMPLATE_ID_GIVEN_AS_A_VALUE, "p.C")
+    assert "show(Helper__double)" in python
+    assert "show(Helper)" not in python
+    run_source(A_TEMPLATE_ID_GIVEN_AS_A_VALUE, "p.C")
+    assert capsys.readouterr().out == "4.0\n"
