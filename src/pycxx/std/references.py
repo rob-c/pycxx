@@ -119,6 +119,8 @@ def assign_into(target: Any, value: Any) -> Any:
         own(value)
     elif _vector_assigned(target, value):
         return target
+    elif _refilled(target, value):
+        pass
     elif isinstance(target, np.ndarray):
         target[...] = value
     elif isinstance(target, list):
@@ -133,6 +135,27 @@ def assign_into(target: Any, value: Any) -> Any:
             f"a {type(target).__name__} returned by value cannot be assigned to in place"
         )
     return value
+
+
+def _refilled(target: Any, value: Any) -> bool:
+    """A container set from a list of its elements, in place: ``v = {1, 2}`` of a ``std::vector``
+    is its ``operator=(initializer_list)``, which fills the container the variable already is -
+    unlike a new one, which nothing else holds a pointer to."""
+    if not isinstance(value, (list, tuple)):
+        return False
+    if isinstance(target, (list, set, dict, np.ndarray)):
+        return False  # Python's own containers are filled in place by the branches below
+    filled = getattr(target, "assign", None)
+    if callable(filled):
+        filled(list(value))
+        return True
+    clear, insert = getattr(target, "clear", None), getattr(target, "insert", None)
+    if not (callable(clear) and callable(insert)):
+        return False
+    clear()
+    for one in value:
+        insert(one)
+    return True
 
 
 def _vector_assigned(target: Any, value: Any) -> bool:
