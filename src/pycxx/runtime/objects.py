@@ -80,6 +80,7 @@ from pycxx.std.objects import throw as throw
 from pycxx.std.objects import unique_range as unique_range
 from pycxx.std.objects import upper_bound_range as upper_bound_range
 from pycxx.std.objects import value_copy as value_copy
+from pycxx.std.references import store_through as _store_through
 
 from ..errors import Refusal as Refusal
 
@@ -102,6 +103,7 @@ __all__ = [
     "Overloaded",
     "delete",
     "construct_at",
+    "construct_into",
     "sizeof_value",
     "value_copy",
     "copy_sharing",
@@ -271,6 +273,17 @@ def construct_at(container: Any, index: Any, obj: Any) -> Any:
     """
     container[index] = obj
     return obj
+
+
+def construct_into(pointer: Any, obj: Any) -> Any:
+    """``new (where) T(args)`` where ``where`` is no element of an array: ``obj`` stored in
+    the memory the pointer designates, and given back as the new-expression's value.
+
+    That memory is the cell a translation keeps a value in - ``void *where`` handed to a
+    field's ``ConstructValue`` is one - so the object takes the cell's value, which is
+    what a reader through the same pointer then finds there.
+    """
+    return _store_through(pointer, obj)
 
 
 def deref(pointer: Any) -> Any:

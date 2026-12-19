@@ -1285,20 +1285,26 @@ class ExprEmitter(NameEmitter):
 
     def _destructor(self, node: Member, obj: str) -> str:
         """``p->~A()`` of a class of the program's: its destructor's body run, or nothing
-        where it has none. A library's class's destructor is the library's, and refused."""
-        info = self._program_class(node)
-        if info is None or node.name[1:] != info.name.split("::")[-1]:
-            raise self.refuse(f"calling the destructor {node.name} by hand", node)
-        found = info.methods.get(node.name, [])
-        if any(func.body is not None for func in found):
-            return f"{obj}._destruct"
-        declared = any(func.special is None for func in found)  # and defined by another source
-        return f"(lambda: delete({obj}))" if declared else "(lambda: None)"
+        where it has none.
 
-    def _program_class(self, node: Member) -> Any:
-        """The program's class whose object ``node`` names a member of, if it is one."""
-        found = None if isinstance(node.obj, This) else self.typeof(node.obj)
-        return self.program.classes.get(found.name) if found is not None else None
+        A class the program does not declare has the library's destructor, which the
+        runtime's ``delete`` runs - the one written-down way of destroying an object here,
+        as the barer ``delete p`` already asks for it. ``this->~A()`` is refused, since the
+        object a method runs in is the caller's to end.
+        """
+        if isinstance(node.obj, This):
+            raise self.refuse(f"calling the destructor {node.name} by hand", node)
+        owner = self.typeof(node.obj)
+        info = self.program.classes.get(owner.name) if owner is not None else None
+        if info is None:
+            return f"(lambda: delete({obj}))"
+        if node.name[1:] != info.name.split("::")[-1]:
+            raise self.refuse(f"calling the destructor {node.name} by hand", node)
+        bodies = info.methods.get(node.name, [])
+        if any(func.body is not None for func in bodies):
+            return f"{obj}._destruct"
+        declared = any(func.special is None for func in bodies)  # defined by another source
+        return f"(lambda: delete({obj}))" if declared else "(lambda: None)"
 
     @staticmethod
     def attribute(obj: str, name: str) -> str:
@@ -1486,14 +1492,33 @@ class ExprEmitter(NameEmitter):
         return f"{self.class_expr(ctype)}({args})", P.POSTFIX
 
     def _placed(self, node: New) -> str:
-        """``new (clones[i]) T(args)``: a ``T`` built and put in slot ``i`` of the array."""
+        """``new (where) T(args)``: a ``T`` built and put where the pointer designates.
+
+        Written into slot ``i`` of an array - ``new (clones[i]) T(...)`` - the slot takes
+        the object; written through any other pointer, the memory it designates does: the
+        cell a translation keeps that value in, which is what a ``void *where`` handed to
+        a framework's ``ConstructValue`` is here. What is built is what ``new T(args)``
+        itself builds, less the cell a newly allocated scalar needs to be a pointer to.
+        """
         place = node.place
-        if not isinstance(place, Index) or not node.ctype.is_class or node.ctype.pointer:
-            why = "placement new of anything but an object into an element of an array"
-            raise self.refuse(why, node)
-        args = self.constructor_arguments(node.ctype, node.args or [])
-        built = f"{self.class_expr(node.ctype)}({args})"
-        return f"construct_at({self.value(place.obj)}, {self.value(place.index)}, {built})"
+        built = self._placed_object(node)
+        if isinstance(place, Index):
+            return f"construct_at({self.value(place.obj)}, {self.value(place.index)}, {built})"
+        return f"construct_into({self.value(place)}, {built})"
+
+    def _placed_object(self, node: New) -> str:
+        """The value a placement new puts in memory: the object constructed, a container of
+        a braced list's items, or a scalar's - no cell, since the memory is already there."""
+        ctype = node.ctype
+        args = node.args or []
+        if ctype.pointer or ctype.dims:
+            raise self.refuse("placement new of a pointer or an array into memory", node)
+        if ctype.scalar:
+            first = args[0] if args else None
+            return self.store(ctype, first) if first is not None else zero(ctype)
+        if node.braces and is_container(ctype):
+            return self.filled_container(ctype, args)
+        return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, args)})"
 
     def new_array(self, ctype: CType, count: Expr, items: list[Expr]) -> str:
         """``new T[n]``: an array of ``n`` zeros, or of ``None`` for pointers and objects;
