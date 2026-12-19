@@ -161,6 +161,7 @@ void p() {
    using B = std::underlying_type_t<Wide>;
    using C = std::underlying_type_t<Plain>;
    printf("%d %d\n", std::is_signed_v<A>, std::is_signed_v<B>);
+   printf("%lu %lu %lu\n", sizeof(A), sizeof(B), sizeof(C));
    printf("%d %u %d\n", (int)std::numeric_limits<A>::max(), (unsigned)std::numeric_limits<B>::max(),
           (int)std::numeric_limits<C>::min());
 }
@@ -172,6 +173,7 @@ def test_the_underlying_type_of_an_enum_is_the_type_its_declaration_gives(capsys
     ``signed char`` for ``enum class Narrow : signed char``, ``unsigned int`` for a ``Wide``
     declaring one, and ``int`` for an enum that writes none - which is the range a root test
     fills an enum field to and from (``gtest/tree/ntuple/ntuple_types.cxx``). The signedness
-    a trait answers of the alias is the underlying type's too."""
+    a trait answers of the alias is the underlying type's too, and so is the size
+    ``sizeof`` gives it."""
     run_source(UNDERLYING, "p.C")
-    assert capsys.readouterr().out == "1 0\n127 4294967295 -2147483648\n"
+    assert capsys.readouterr().out == "1 0\n1 4 4\n127 4294967295 -2147483648\n"

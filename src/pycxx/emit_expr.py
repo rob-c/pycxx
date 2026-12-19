@@ -1467,7 +1467,8 @@ class ExprEmitter(NameEmitter):
                 # non-template name does not build: the integer it counts ticks in,
                 # a 64-bit one, measured of the machine's own library.
                 return "8", P.ATOM
-        found = layout(ctype.value(), self.program) if ctype is not None else None
+        kind = resolved(ctype.value(), self.program) if ctype is not None else None
+        found = layout(kind, self.program) if kind is not None else None
         if found is None:
             untyped = ctype is None or ctype.name == "auto"
             if untyped and not node.alignment and self._sized_at_run(node.operand):
