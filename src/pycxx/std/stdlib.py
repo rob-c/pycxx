@@ -27,7 +27,8 @@ _builtin_hash = hash
 
 __all__ = ["numeric_limits", "remove", "rename", "getenv", "smart_pointer", "rand", "srand",
            "RAND_MAX", "complex_type", "atomic_type", "integral_constant", "true_type",
-           "false_type", "norm", "conj", "polar"]
+           "false_type", "norm", "conj", "polar", "regex", "regex_constants", "regex_error",
+           "regex_match", "regex_search", "regex_replace", "bad_any_cast"]
 
 #: ``RAND_MAX``: the largest number ``rand`` gives.
 RAND_MAX = 0x7FFFFFFF
@@ -780,12 +781,37 @@ _TYPE_CONVERTERS = {"int": int, "long": int, "double": float, "float": float, "b
                     "string": str, "std::string": str}
 
 
+def _held_kind(value: Any) -> str:
+    """The C++ kind a value held in a ``std::any`` is, as its own ``type()`` names it."""
+    return kind_of(value).replace("std::", "")
+
+
+class bad_any_cast(TypeError):
+    """``std::bad_any_cast``: what ``std::any_cast`` throws when the any does not hold
+    the type asked for - an empty any answers it too - which a translated
+    ``catch (const std::bad_any_cast&)`` is waiting to catch."""
+
+    def what(self) -> str:
+        return "std::bad_any_cast"
+
+
 class _AnyCast:
-    """``std::any_cast<T>(a)``: ``std.any_cast['T'](a)``, giving T's value back."""
+    """``std::any_cast<T>(a)``: ``std.any_cast['T'](a)``, giving T's value back.
+
+    The cast is a cast, not a conversion: an any holding one type does not silently
+    give another, so asking for one raises ``std::bad_any_cast``, as C++'s does.
+    """
 
     def __getitem__(self, kind: str) -> Callable[..., Any]:
         def cast(held: Any) -> Any:
-            value = held.value() if isinstance(held, AnyValue) else held
+            if isinstance(held, AnyValue):
+                if not held.has_value():
+                    raise bad_any_cast(f"std::any_cast<{kind}> of an empty std::any")
+                value, kept = held.held, held.kind.replace("std::", "")
+            else:
+                value, kept = held, _held_kind(held)
+            if kept != kind.replace("std::", ""):
+                raise bad_any_cast(f"std::any_cast<{kind}> of an any holding {kept}")
             converter = _TYPE_CONVERTERS.get(kind)
             return converter(value) if converter is not None else value
 
@@ -1205,6 +1231,9 @@ class regex:
 
     ``std::regex_replace(text, re, fmt)`` and ``regex_search`` are the two a ROOT macro
     actually calls; the replacement's ``$1`` groups are C++'s spelling of ``\\1`` here.
+    The pattern is translated from the ECMAScript grammar C++ reads to what Python's
+    ``re`` means - :func:`_ecmascript` - and one that is not an ECMAScript expression
+    raises C++'s own exception, :class:`regex_error`, rather than Python's.
     """
 
     def __init__(self, pattern: Any = "", *rest: Any) -> None:
@@ -1215,11 +1244,161 @@ class regex:
         return f"std::regex({self.pattern!r})"
 
 
+class regex_constants:
+    """``std::regex_constants``: the flags a ``std::regex`` is made with, and the error
+    codes a :class:`regex_error` carries.
+
+    The values are this runtime's own - C++ leaves the numbers to the implementation -
+    but the names are the standard's, and a flag a translated ``std::regex("abc",
+    std::regex_constants::icase)`` hands over is one of them.
+    """
+
+    #: The syntax flags.
+    icase = 0x0001
+    nosubs = 0x0002
+    optimize = 0x0004
+    collate = 0x0008
+    multiline = 0x0010
+    #: The grammar a pattern is written in; ECMAScript, C++'s default, is the one kept.
+    ECMAScript = 0x0100
+    basic = 0x0200
+    extended = 0x0400
+    awk = 0x0800
+    grep = 0x1000
+    egrep = 0x2000
+    #: The ``error_type`` codes, as a ``std::regex_error``'s ``code()`` hands them back.
+    error_collate = 0x1001
+    error_ctype = 0x1002
+    error_escape = 0x1003
+    error_backref = 0x1004
+    error_brack = 0x1005
+    error_paren = 0x1006
+    error_brace = 0x1007
+    error_badrepeat = 0x1008
+    error_complexity = 0x1009
+    error_stack = 0x100A
+
+
+class regex_error(ValueError):
+    """``std::regex_error``: what a pattern that is not an ECMAScript expression throws.
+
+    Python's ``re`` raises its own ``re.error``, whose type no translated program
+    names; the exception a ``std::regex`` construction raises is this one, with the
+    ``error_type`` code C++'s carries and the ``what()`` its catch reads.
+    """
+
+    def __init__(self, code: int, message: str) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(f"std::regex_error: {message}")
+
+    def what(self) -> str:
+        """``e.what()``: the sentence, as the C++ exception's own does."""
+        return self.message
+
+
+#: Python's reason a pattern would not compile, to the ``std::regex_error`` it is: the
+#: ``error_type`` code, and the sentence C++'s exception says.
+_ERROR_CODES: tuple[tuple[str, int, str], ...] = (
+    ("unterminated character set", regex_constants.error_brack,
+     "The expression contained mismatched [ and ]."),
+    ("missing ), unterminated subpattern", regex_constants.error_paren,
+     "The expression contained mismatched ( and )."),
+    ("unbalanced parenthesis", regex_constants.error_paren,
+     "The expression contained mismatched ( and )."),
+    ("nothing to repeat", regex_constants.error_badrepeat,
+     "A repetition was not preceded by a valid regular expression."),
+    ("multiple repeat", regex_constants.error_badrepeat,
+     "A repetition was not preceded by a valid regular expression."),
+    ("bad character range", regex_constants.error_brack,
+     "The expression contained an invalid character range."),
+    ("bad escape", regex_constants.error_escape,
+     "The expression contained an invalid escaped character, or a trailing escape."),
+    ("invalid group reference", regex_constants.error_backref,
+     "The expression contained an invalid back reference."),
+    ("invalid group name", regex_constants.error_backref,
+     "The expression contained an invalid back reference."),
+)  # fmt: skip
+
+#: The rest: a pattern Python refuses for a reason the table does not name is still
+#: not an ECMAScript expression, and the sentence says what Python found wrong with it.
+_ERROR_FALLBACK = (regex_constants.error_escape,
+                   "The expression was not a valid ECMAScript pattern")
+#: The sentence for an escape the grammar does not have, wherever it is found.
+_TRAILING_ESCAPE = "The expression contained an invalid escaped character, or a trailing escape."
+
+
+#: ECMAScript's character classes - ASCII there, where Python's are every Unicode
+#: digit and word character - as Python spells each of them.
+_CLASSES = {"d": "[0-9]", "D": "[^0-9]", "w": "[0-9A-Za-z_]", "W": "[^0-9A-Za-z_]"}
+#: The same two, spelt to sit inside a character class, where the negated ones cannot.
+_IN_CLASSES = {"d": "0-9", "w": "0-9A-Za-z_"}
+
+
+def _ecmascript(pattern: str) -> str:
+    """The Python pattern an ECMAScript pattern means.
+
+    The grammar ``std::regex`` reads is ECMAScript; Python's ``re`` differs in three
+    constructs a pattern can spell: the ``\\cX`` control escapes, which Python has
+    no escape for, the ``\\d`` and ``\\w`` classes, which are ASCII there and the
+    whole Unicode range here, and ``$``, which here also matches before a trailing
+    newline. Each is turned into what the grammar means; everything else passes.
+    """
+    out: list[str] = []
+    index, size = 0, len(pattern)
+    in_class = False
+    while index < size:
+        char = pattern[index]
+        following = pattern[index + 1] if index + 1 < size else ""
+        if char == "\\":
+            if not following:
+                raise regex_error(
+                    *_ERROR_FALLBACK, f" - a trailing escape at the end of {pattern!r}")
+            if following == "c" and not in_class:
+                # ``\cA``: the control character, A - 0x40, which Python cannot spell.
+                after = pattern[index + 2] if index + 2 < size else ""
+                if not after.isalpha():
+                    raise regex_error(regex_constants.error_escape, _TRAILING_ESCAPE)
+                out.append("\\x%02x" % (ord(after.upper()) - 0x40))
+                index += 3
+                continue
+            if following in _CLASSES:
+                inside = _IN_CLASSES.get(following)
+                if in_class and inside is not None:
+                    out.append(inside)
+                elif in_class:
+                    out.append(char + following)  # ``\D``/``\W`` in a class: Python's own
+                else:
+                    out.append(_CLASSES[following])
+                index += 2
+                continue
+            out.append(char + following)
+            index += 2
+            continue
+        if not in_class and char == "$":
+            out.append("\\Z")  # the end itself, not also before a trailing newline
+            index += 1
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def _compiled(pattern: str) -> Any:
     """The Python pattern C++'s ECMAScript spelling means, with C++'s ``$n`` groups."""
     import re as _re
 
-    return _re.compile(pattern)
+    try:
+        return _re.compile(_ecmascript(pattern))
+    except _re.error as why:
+        for text, code, sentence in _ERROR_CODES:
+            if text in str(why):
+                raise regex_error(code, sentence) from why
+        raise regex_error(*_ERROR_FALLBACK, f": {why}") from why
 
 
 def regex_search(text: Any, expression: Any) -> bool:

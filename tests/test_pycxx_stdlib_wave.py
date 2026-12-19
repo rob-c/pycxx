@@ -64,3 +64,86 @@ def test_polar_keeps_single_precision_when_the_magnitude_is_single():
 
     made = stdlib.polar(np.float32(2.0), np.float32(1.0))
     assert type(made) is stdlib.complex_type("float")
+
+
+#: --- <any>: the cast is a cast -------------------------------------------------
+
+
+def test_any_cast_of_a_type_the_any_does_not_hold_raises_bad_any_cast():
+    #: C++ throws ``std::bad_any_cast``; a translated ``catch
+    #: (const std::bad_any_cast&)`` is waiting for exactly that shape.
+    held = stdlib.make_any["int"](3)
+    with pytest.raises(stdlib.bad_any_cast):
+        stdlib.any_cast["double"](held)
+
+
+def test_any_cast_of_an_empty_any_raises_bad_any_cast():
+    with pytest.raises(stdlib.bad_any_cast):
+        stdlib.any_cast["int"](stdlib.AnyValue())
+
+
+def test_any_cast_of_the_held_type_answers_the_value():
+    #: The cast that fits still answers, and an any from a container reads the same.
+    assert stdlib.any_cast["int"](stdlib.make_any["int"](3)) == 3
+    assert stdlib.any_cast["double"](stdlib.make_any["double"](2.5)) == 2.5
+    assert stdlib.any_cast["string"](stdlib.make_any["std::string"]("hi")) == "hi"
+
+
+def test_bad_any_cast_says_its_own_name_as_the_cxx_one_does():
+    assert stdlib.bad_any_cast("mismatch").what() == "std::bad_any_cast"
+
+
+#: --- <regex>: the grammar C++ reads, translated to Python's ------------------
+
+
+def test_a_pattern_that_is_not_ecmascript_raises_the_cxx_shaped_regex_error():
+    #: Python raises its own ``re.error``; the translated program is waiting for
+    #: ``std::regex_error``, with a ``what()`` as C++'s exception has.
+    with pytest.raises(stdlib.regex_error) as raised:
+        stdlib.regex("[")
+    assert raised.value.what() == "The expression contained mismatched [ and ]."
+    assert raised.value.code == stdlib.regex_constants.error_brack
+
+
+def test_a_bad_escape_raises_the_regex_error_the_grammar_means():
+    with pytest.raises(stdlib.regex_error) as raised:
+        stdlib.regex(r"\c")
+    assert raised.value.code == stdlib.regex_constants.error_escape
+
+
+def test_the_control_escape_of_cA_matches_the_control_character():
+    #: Python's ``re`` rejects ``\cX``; the ECMAScript grammar ``std::regex`` reads
+    #: compiles it, so a translated pattern must reach the same match.
+    assert stdlib.regex_match("\x01", stdlib.regex(r"\cA")) is True
+
+
+def test_the_digit_class_is_the_ascii_digits_the_grammar_means():
+    #: ECMAScript's ``\d`` is ``[0-9]``; Python's matches every Unicode digit.
+    assert stdlib.regex_match("12345", stdlib.regex(r"\d+")) is True
+    assert stdlib.regex_match("\u0661\u0662\u0663", stdlib.regex(r"\d+")) is False
+
+
+def test_the_word_class_is_the_ascii_word_the_grammar_means():
+    assert stdlib.regex_match("a_2", stdlib.regex(r"\w+")) is True
+    assert stdlib.regex_match("caf\u00e9", stdlib.regex(r"\w+")) is False
+
+
+def test_dollar_matches_only_the_real_end_not_before_a_trailing_newline():
+    #: Python's ``$`` also matches before a trailing newline; ECMAScript's does not.
+    assert stdlib.regex_search("abc\n", stdlib.regex("abc$")) is False
+    assert stdlib.regex_search("abc", stdlib.regex("abc$")) is True
+
+
+def test_a_dollar_inside_a_character_class_stays_the_literal_character():
+    assert stdlib.regex_match("a$", stdlib.regex("[a$]+$")) is True
+
+
+def test_an_escaped_dollar_stays_the_literal_character():
+    assert stdlib.regex_match("a$", stdlib.regex(r"a\$")) is True
+
+
+def test_replace_still_rewrites_the_dollar_groups_of_the_cxx_format():
+    #: ``regex_replace``'s ``$1`` is the format string's, not the pattern's, so the
+    #: pattern translation must not touch it.
+    made = stdlib.regex_replace("key=value", stdlib.regex("([a-z]+)=([a-z]+)"), "$2=$1")
+    assert made == "value=key"
