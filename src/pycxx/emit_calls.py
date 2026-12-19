@@ -746,6 +746,55 @@ class CallEmitter(ExprEmitter):
         predicate = self.value(node.args[2])
         return f"count_if_range({container}, {start}, {stop}, {predicate})", P.POSTFIX
 
+    def _quantifier(self, func: Name, node: Call) -> Out | None:
+        """``std::all_of``/``any_of``/``none_of(first, last, pred)``: one question of the range."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        predicate = self.value(node.args[2])
+        return f"{func.last}_range({container}, {start}, {stop}, {predicate})", P.POSTFIX
+
+    def _bound(self, func: Name, node: Call) -> Out | None:
+        """``std::lower_bound``/``upper_bound(first, last, value)``: where the sorted range
+        keeps the value - the index ``find_range`` answers, of C++'s iterator."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        value = self.value(node.args[2])
+        return f"{func.last}_range({container}, {start}, {stop}, {value})", P.POSTFIX
+
+    def _binary_search(self, func: Name, node: Call) -> Out | None:
+        """``std::binary_search(first, last, value)``: whether the sorted range holds it."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        value = self.value(node.args[2])
+        return f"binary_search_range({container}, {start}, {stop}, {value})", P.POSTFIX
+
+    def _remove(self, func: Name, node: Call) -> Out | None:
+        """``std::remove(first, last, value)``: the equals compacted away, the new length
+        answered - and ``std::remove(path)`` with its one argument the file removal the
+        host has, untouched."""
+        if len(node.args) == 1:
+            return None
+        if len(node.args) != 3:
+            raise self.refuse(f"std::remove with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return f"remove_range({container}, {start}, {stop}, {self.value(node.args[2])})", P.POSTFIX
+
+    def _unique(self, func: Name, node: Call) -> Out | None:
+        """``std::unique(first, last)``: the equal neighbours compacted, the new length answered."""
+        if len(node.args) != 2:
+            raise self.refuse(f"std::unique with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return f"unique_range({container}, {start}, {stop})", P.POSTFIX
+
+    def _clamp(self, func: Name, node: Call) -> Out | None:
+        """``std::clamp(v, lo, hi)``: the value, or the nearer bound."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::clamp with {len(node.args)} arguments", node)
+        return "clamp(" + ", ".join(self.value(arg) for arg in node.args) + ")", P.POSTFIX
+
     def _find(self, func: Name, node: Call) -> Out | None:
         """``std::find(first, last, value)``: the index it stopped at - ``last`` for no match."""
         if len(node.args) != 3:
@@ -902,6 +951,15 @@ class CallEmitter(ExprEmitter):
         "max_element": _unsupported,
         "min_element": _unsupported,
         "find_if": _find_if,
+        "all_of": _quantifier,
+        "any_of": _quantifier,
+        "none_of": _quantifier,
+        "lower_bound": _bound,
+        "upper_bound": _bound,
+        "binary_search": _binary_search,
+        "remove": _remove,
+        "unique": _unique,
+        "clamp": _clamp,
         "getline": _getline_value,
     }
 

@@ -58,6 +58,15 @@ __all__ = [
     "for_each_range",
     "count_if_range",
     "find_range",
+    "all_of_range",
+    "any_of_range",
+    "none_of_range",
+    "lower_bound_range",
+    "upper_bound_range",
+    "binary_search_range",
+    "remove_range",
+    "unique_range",
+    "clamp",
     "fill_n_at",
     "fill_range",
     "moved_at_once",
@@ -1095,6 +1104,85 @@ def count_if_range(container: Any, start: Any, stop: Any, predicate: Callable[[A
     """``std::count_if(begin, end, pred)``: how many elements ``pred`` answers true for."""
     end = len(container) if stop is None else int(stop)
     return sum(1 for index in range(int(start), end) if predicate(container[index]))
+
+
+def _quantifier(
+    answer: Any, container: Any, start: Any, stop: Any, predicate: Callable[[Any], Any]
+) -> bool:
+    """The shared shape of ``all_of``/``any_of``/``none_of``: one question of a range."""
+    end = len(container) if stop is None else int(stop)
+    return answer(predicate(container[index]) for index in range(int(start), end))
+
+
+def all_of_range(container: Any, start: Any, stop: Any, predicate: Callable[[Any], Any]) -> bool:
+    """``std::all_of(begin, end, pred)``: true when every element answers true."""
+    return _quantifier(all, container, start, stop, predicate)
+
+
+def any_of_range(container: Any, start: Any, stop: Any, predicate: Callable[[Any], Any]) -> bool:
+    """``std::any_of(begin, end, pred)``: true when at least one element answers true."""
+    return _quantifier(any, container, start, stop, predicate)
+
+
+def none_of_range(container: Any, start: Any, stop: Any, predicate: Callable[[Any], Any]) -> bool:
+    """``std::none_of(begin, end, pred)``: true when no element answers true."""
+    return _quantifier(lambda held: not any(held), container, start, stop, predicate)
+
+
+def lower_bound_range(container: Any, start: Any, stop: Any, value: Any) -> int:
+    """``std::lower_bound(begin, end, value)``: where the first element not less than
+    ``value`` is - the index form ``find_range`` answers, of a range C++ requires sorted."""
+    end = len(container) if stop is None else int(stop)
+    for index in range(int(start), end):
+        if not container[index] < value:
+            return index
+    return end
+
+
+def upper_bound_range(container: Any, start: Any, stop: Any, value: Any) -> int:
+    """``std::upper_bound(begin, end, value)``: where the first element greater than
+    ``value`` is - the index form, of the same sorted range."""
+    end = len(container) if stop is None else int(stop)
+    for index in range(int(start), end):
+        if value < container[index]:
+            return index
+    return end
+
+
+def binary_search_range(container: Any, start: Any, stop: Any, value: Any) -> bool:
+    """``std::binary_search(begin, end, value)``: whether the sorted range holds the value."""
+    end = len(container) if stop is None else int(stop)
+    found = lower_bound_range(container, start, end, value)
+    return found != end and not (value < container[found])
+
+
+def remove_range(container: Any, start: Any, stop: Any, value: Any) -> int:
+    """``std::remove(begin, end, value)``: the equals compacted away and the range's new
+    length answered - the index of the end C++'s iterator is, in place as C++ compacts."""
+    end = len(container) if stop is None else int(stop)
+    kept = int(start)
+    for index in range(int(start), end):
+        if container[index] != value:
+            container[kept] = container[index]
+            kept += 1
+    return kept
+
+
+def unique_range(container: Any, start: Any, stop: Any) -> int:
+    """``std::unique(begin, end)``: each equal-to-its- neighbour compacted away, and the
+    range's new length answered - in place, as C++'s compaction is."""
+    end = len(container) if stop is None else int(stop)
+    kept = int(start)
+    for index in range(int(start) + 1, end):
+        if container[index] != container[kept]:
+            kept += 1
+            container[kept] = container[index]
+    return kept + 1 if end > int(start) else int(start)
+
+
+def clamp(value: Any, low: Any, high: Any) -> Any:
+    """``std::clamp(v, lo, hi)``: the value itself, or the nearer of the two bounds."""
+    return min(max(value, low), high)
 
 
 def find_range(container: Any, start: Any, stop: Any, value: Any) -> int:

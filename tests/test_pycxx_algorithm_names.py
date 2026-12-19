@@ -1,0 +1,85 @@
+"""The algorithm names the call emitter writes: the quantifiers, bounds, compactions."""
+
+from __future__ import annotations
+
+from pycxx import run_source
+
+
+def test_the_quantifiers_ask_one_question_of_a_range(capsys) -> None:
+    source = r"""
+    #include <algorithm>
+    #include <vector>
+    #include <cstdio>
+    void p() {
+       std::vector<int> v{2, 4, 6};
+       printf("%d %d %d\n",
+              (int)std::all_of(v.begin(), v.end(), [](int x) { return x % 2 == 0; }),
+              (int)std::any_of(v.begin(), v.end(), [](int x) { return x == 4; }),
+              (int)std::none_of(v.begin(), v.end(), [](int x) { return x > 6; }));
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "1 1 1\n"
+
+
+def test_the_binary_bounds_and_the_search_of_a_sorted_range(capsys) -> None:
+    """``lower_bound``/``upper_bound`` answer the index ``find_range`` answers, of C++'s
+    iterators; ``binary_search`` answers the question C++ does."""
+    source = r"""
+    #include <algorithm>
+    #include <vector>
+    #include <cstdio>
+    void p() {
+       std::vector<int> v{1, 3, 5, 7};
+       printf("%d %d %d\n", v[std::lower_bound(v.begin(), v.end(), 5)],
+              v[std::upper_bound(v.begin(), v.end(), 5)],
+              (int)std::binary_search(v.begin(), v.end(), 5));
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "5 7 1\n"
+
+
+def test_remove_and_unique_compact_in_place_and_answer_the_new_length(capsys) -> None:
+    source = r"""
+    #include <algorithm>
+    #include <vector>
+    #include <cstdio>
+    void p() {
+       std::vector<int> v{1, 2, 1, 3, 1};
+       int kept = std::remove(v.begin(), v.end(), 1);
+       printf("%d %d %d\n", kept, v[0], v[1]);
+       std::vector<int> w{1, 1, 2, 2, 3};
+       int n = std::unique(w.begin(), w.end());
+       printf("%d %d %d\n", n, w[0], w[1]);
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "2 2 3\n3 1 2\n"
+
+
+def test_clamp_answers_the_nearer_bound(capsys) -> None:
+    source = r"""
+    #include <algorithm>
+    #include <cstdio>
+    void p() {
+       printf("%d %d %d\n", std::clamp(5, 1, 10), std::clamp(0, 1, 10), std::clamp(12, 1, 10));
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "5 1 10\n"
+
+
+def test_std_remove_of_one_argument_still_removes_a_file(capsys) -> None:
+    """``std::remove(path)`` is <cstdio>'s, untouched by the algorithm of the same name."""
+    from pathlib import Path
+
+    scratch = Path("/tmp/pycxx-wt/scratch")
+    scratch.mkdir(exist_ok=True)
+    (scratch / "gone.txt").write_text("x")
+    source = r"""
+    #include <cstdio>
+    void p() { printf("%d\n", std::remove("/tmp/pycxx-wt/scratch/gone.txt")); }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "0\n"

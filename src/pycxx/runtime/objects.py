@@ -33,7 +33,11 @@ from pycxx.std.objects import _object_array as _object_array
 from pycxx.std.objects import _walked as _walked
 from pycxx.std.objects import accumulate_op as accumulate_op
 from pycxx.std.objects import advance as advance
+from pycxx.std.objects import all_of_range as all_of_range
+from pycxx.std.objects import any_of_range as any_of_range
 from pycxx.std.objects import array as array
+from pycxx.std.objects import binary_search_range as binary_search_range
+from pycxx.std.objects import clamp as clamp
 from pycxx.std.objects import convertible as convertible
 from pycxx.std.objects import copy_sharing as copy_sharing
 from pycxx.std.objects import count_if_range as count_if_range
@@ -47,10 +51,13 @@ from pycxx.std.objects import function_template as function_template
 from pycxx.std.objects import generate_range as generate_range
 from pycxx.std.objects import iota_range as iota_range
 from pycxx.std.objects import iterate as iterate
+from pycxx.std.objects import lower_bound_range as lower_bound_range
 from pycxx.std.objects import moved_at_once as moved_at_once
+from pycxx.std.objects import none_of_range as none_of_range
 from pycxx.std.objects import pointee as pointee
 from pycxx.std.objects import postinc as postinc
 from pycxx.std.objects import preinc as preinc
+from pycxx.std.objects import remove_range as remove_range
 from pycxx.std.objects import replace_range as replace_range
 from pycxx.std.objects import reverse_range as reverse_range
 from pycxx.std.objects import set_attr as set_attr
@@ -59,6 +66,8 @@ from pycxx.std.objects import size_of as size_of
 from pycxx.std.objects import sort_range as sort_range
 from pycxx.std.objects import sorted_range as sorted_range
 from pycxx.std.objects import throw as throw
+from pycxx.std.objects import unique_range as unique_range
+from pycxx.std.objects import upper_bound_range as upper_bound_range
 from pycxx.std.objects import value_copy as value_copy
 
 from ..errors import Refusal as Refusal
@@ -87,8 +96,17 @@ __all__ = [
     "generate_range",
     "iota_range",
     "for_each_range",
+    "all_of_range",
+    "any_of_range",
+    "binary_search_range",
+    "clamp",
     "count_if_range",
     "find_range",
+    "lower_bound_range",
+    "none_of_range",
+    "remove_range",
+    "unique_range",
+    "upper_bound_range",
     "fill_n_at",
     "fill_range",
     "moved_at_once",
