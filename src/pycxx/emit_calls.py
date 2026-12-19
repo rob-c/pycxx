@@ -28,6 +28,7 @@ from .cursor import looks_like_type as looks_like_type
 from .dialect import active as active
 from .emit_expr import ExprEmitter as ExprEmitter
 from .emit_expr import _copy_store as _copy_store
+from .emit_expr import _is_atomic as _is_atomic
 from .emit_expr import _is_null as _is_null
 from .emit_expr import _lvalue as _lvalue
 from .emit_expr import is_container as is_container
@@ -1029,7 +1030,27 @@ class CallEmitter(ExprEmitter):
             return self._smart_method(func, node)
         if func.name == "what" and not node.args and not func.arrow:
             return f"what_of({self.value(func.obj)})", P.POSTFIX
+        if _is_atomic(owner) and func.name in ("compare_exchange_strong", "compare_exchange_weak"):
+            return self._compare_exchange(func, node)
         return self._nonvirtual(owner, func, node)
+
+    def _compare_exchange(self, func: Member, node: Call) -> Out | None:
+        """``a.compare_exchange_strong(expected, desired)``: C++ takes ``expected`` by
+        reference and, when the exchange fails, writes the value the atomic was seen to
+        hold into it, as libc++ does. Python hands the call a copy of the variable's
+        value, so the variable's place in the call is taken by a cell and the variable
+        takes the cell's value once the call has run - the arrangement
+        :meth:`text_written` makes for the text a ``sscanf`` writes into a ``char[]``.
+        """
+        if not node.args:
+            return None
+        name = self.local_name(node.args[0])
+        if name is None:
+            return None
+        held = self.fresh("ref")
+        cell = f"{held} := Cell({self.value(node.args[0])})"
+        given = self.argument_list(node.args, (), {0: cell})
+        return f"written_after({self.value(func)}({given}), {name} := {held}.value)", P.POSTFIX
 
     def _nonvirtual(self, owner: CType, func: Member, node: Call) -> Out | None:
         """A pointer or reference calls the declared class's non-virtual member.

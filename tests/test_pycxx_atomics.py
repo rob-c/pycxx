@@ -83,3 +83,52 @@ def test_only_an_atomic_itself_is_stored_into() -> None:
 def test_the_atomic_a_host_makes_is_assigned_as_its_own_type() -> None:
     kept = atomic_type("bool")(False)
     assert kept.assigned(3) is True and kept.load() is True
+
+
+EXCHANGED = r"""
+#include <atomic>
+#include <cstdio>
+void exchanged() {
+    std::atomic<int> a(5);
+    int expected = 5;
+    bool ok1 = a.compare_exchange_strong(expected, 6);
+    int expected2 = 5;
+    bool ok2 = a.compare_exchange_strong(expected2, 7);
+    printf("%d %d %d %d\n", (int)ok1, (int)ok2, expected2, a.load());
+}
+"""
+
+
+def test_a_failed_compare_exchange_writes_the_value_the_atomic_holds_into_expected(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """C++ takes ``expected`` by reference, and a failed exchange writes the value the
+    atomic was seen to hold into it - which is how a waiting loop learns what to try next.
+    """
+    run_source(EXCHANGED, "exchanged.cxx")
+    assert capsys.readouterr().out == "1 0 6 6\n"
+
+
+WEAKLY_EXCHANGED = r"""
+#include <atomic>
+#include <cstdio>
+void weakly_exchanged() {
+    std::atomic<int> a(2);
+    int wanted = 4;
+    bool gave = a.compare_exchange_weak(wanted, 9);
+    printf("%d %d %d\n", (int)gave, wanted, a.load());
+    wanted = 2;
+    gave = a.compare_exchange_weak(wanted, 9);
+    printf("%d %d %d\n", (int)gave, wanted, a.load());
+}
+"""
+
+
+def test_a_weak_compare_exchange_also_writes_the_observed_value_back(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A weak exchange answers and reports like the strong one; only a waiting loop that
+    retries cares that the strong one never fails for no reason.
+    """
+    run_source(WEAKLY_EXCHANGED, "weakly_exchanged.cxx")
+    assert capsys.readouterr().out == "0 2 2\n1 2 9\n"
