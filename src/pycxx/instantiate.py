@@ -126,7 +126,8 @@ def type_spelling(ctype: CType, spellings: dict[str, str], program: Any) -> str 
         return None
     listed = f"<{', '.join(map(str, args))}>" if args else ""
     sizes = "".join(f"[{dim}]" for dim in dims)
-    return "const " * ctype.const + name + listed + "*" * ctype.pointer + sizes
+    return ("const " * ctype.const + "volatile " * ctype.volatile
+            + name + listed + "*" * ctype.pointer + sizes)
 
 
 class Templates:

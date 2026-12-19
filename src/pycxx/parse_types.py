@@ -34,9 +34,12 @@ QUALIFIERS = frozenset(
     __inline __restrict restrict _Complex""".split()
 )
 
-#: The words among those that say something the translation keeps.
+#: The words among those that say something the translation keeps. ``volatile`` is kept
+#: though nothing here has another thread: a type spelled with it is the type ``typeid``
+#: names and a field's type name is normalised from, where C++ writes it and the whole
+#: spelling - ``InnerCV<const volatile int>`` - is what ROOT's normaliser is asked about.
 KEPT = frozenset({"const", "constexpr", "consteval", "static", "thread_local",
-                  "virtual", "friend", "explicit", "extern", "inline"})
+                  "virtual", "friend", "explicit", "extern", "inline", "volatile"})
 
 #: The standard's containers, and how many of each one's template arguments say what it
 #: holds: the rest are arguments C++ supplies defaults for itself - an allocator, the
