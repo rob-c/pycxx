@@ -26,8 +26,9 @@ from typing import Any as Any
 
 import numpy as np
 
-__all__ = ["Cell", "Static", "ItemRef", "AttrRef", "address_of", "pointer_at", "integer_cast",
-           "byte_offset", "ObjectAddress", "pointer_now", "load", "store", "Dangling"]
+__all__ = ["Cell", "Static", "ItemRef", "AttrRef", "address_of", "address_at", "same_address",
+           "pointer_at", "integer_cast", "byte_offset", "ObjectAddress", "pointer_now", "load",
+           "store", "Dangling"]
 
 
 def _alone(value: Any, dtype: Any, copy: bool | None) -> np.ndarray[Any, Any]:
@@ -249,6 +250,29 @@ def address_of(obj: Any) -> int:
         return obj._address
     SEEN[id(obj)] = obj
     return id(obj)
+
+
+def address_at(value: Any) -> int:
+    """The address a pointer names: the first element of the array it points into, else the
+    object's own - and ``0`` for the null pointer.
+
+    C++ compares two pointers by their addresses, which two views of one buffer share and two
+    arrays of equal values do not; ``id()`` cannot say that of a view, and comparing the
+    elements instead is an array's ``==``, not a pointer's.
+    """
+    if value is None:
+        return 0
+    interface = getattr(value, "__array_interface__", None)
+    if callable(interface):
+        interface = interface()
+    if isinstance(interface, dict) and interface.get("data") is not None:
+        return int(interface["data"][0])
+    return address_of(value)
+
+
+def same_address(left: Any, right: Any) -> bool:
+    """``p == q`` of two pointers: is the address each names the other's?"""
+    return address_at(left) == address_at(right)
 
 
 class Dangling:

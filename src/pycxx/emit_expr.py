@@ -595,8 +595,26 @@ class ExprEmitter(NameEmitter):
         if node.op in ("==", "!=") and self._null_test(left, right):
             subject = right if _is_null(left) else left
             return self._null_compared(subject, node.op), P.COMPARE
+        if node.op in ("==", "!=") and self._addresses_compared(left, right):
+            same = f"same_address({self.value(left)}, {self.value(right)})"
+            return (same if node.op == "==" else f"not {same}"), P.COMPARE
         level = P.COMPARE + 1
         return f"{self.at(left, level)} {node.op} {self.at(right, level)}", P.COMPARE
+
+    def _addresses_compared(self, left: Expr, right: Expr) -> bool:
+        """Are both sides pointers, which C++ compares by address rather than by the values
+        they point at - ``v[0].data() != v[1].data()`` of a container's elements, where
+        Python's ``!=`` of the two arrays would answer every element's instead?"""
+        return self._address_side(left) and self._address_side(right)
+
+    def _address_side(self, node: Expr) -> bool:
+        """Is ``node`` a pointer: a ``data()`` call, whose answer is an element's address
+        whatever the container's type is, or a value of a pointer type - but not a C string,
+        which is the text it points at here."""
+        if _owner_of_data(node) is not None:
+            return True
+        found = self.typeof(node)
+        return _addressing(found) and not (found is not None and _c_string(found))
 
     def _null_compared(self, subject: Expr, op: str) -> str:
         """``p == nullptr``: is ``p`` the ``None`` a null pointer is here - or, of an object
