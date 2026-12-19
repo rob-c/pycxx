@@ -69,8 +69,37 @@ __all__ = [
     "char_pointer",
 ]
 
-#: ``std::string::npos``: what ``find`` gives back when there is nothing to find.
-npos = 2**64 - 1
+#: How wide a ``size_t`` is: the standard counts a string's positions modulo 2**64.
+_SIZE_T = 2**64
+
+
+class _SizeType(int):
+    """A ``size_t``: a count whose arithmetic wraps at 2**64, as C++'s does.
+
+    ``npos + 1`` is zero - the count a ``size_t`` starts from again - and not 2**64,
+    which no position a ``find`` answers or a loop over a string reaches.
+    """
+
+    def __add__(self, other: Any) -> _SizeType:
+        return _SizeType((int(self) + int(other)) % _SIZE_T)
+
+    __radd__ = __add__
+
+    def __sub__(self, other: Any) -> _SizeType:
+        return _SizeType((int(self) - int(other)) % _SIZE_T)
+
+    def __rsub__(self, other: Any) -> _SizeType:
+        return _SizeType((int(other) - int(self)) % _SIZE_T)
+
+    def __mul__(self, other: Any) -> _SizeType:
+        return _SizeType((int(self) * int(other)) % _SIZE_T)
+
+    __rmul__ = __mul__
+
+
+#: ``std::string::npos``: what ``find`` gives back when there is nothing to find - a
+#: ``size_t``, whose arithmetic wraps as the standard's does.
+npos = _SizeType(2**64 - 1)
 
 
 def cstr(value: Any) -> str:
@@ -188,12 +217,24 @@ def to_string(value: Any) -> str:
 
 def char_at(text: Any, index: Any) -> int:
     """``s[i]`` of a string, as the ``char`` - a number - C++ gives; of a buffer, the byte
-    there, a NUL or past one included."""
+    there, a NUL or past one included.
+
+    At a string's end the answer is the NUL C++ defines ``operator[]`` to read there,
+    which a C loop over a ``char *`` ends on. Past the end - where ``at()`` throws
+    ``std::out_of_range``, which the host maps to ``IndexError`` - the read raises with
+    libstdc++'s sentence rather than inventing the zero no C++ read is defined to give.
+    """
     if isinstance(text, CharBuffer):
         return int(text[int(index)])
     string = cstr(text)
     at = int(index)
-    return ord(string[at]) if at < len(string) else 0
+    if at < len(string):
+        return ord(string[at])
+    if at == len(string):
+        return 0
+    raise IndexError(
+        f"basic_string::at: __n (which is {at}) >= this->size() (which is {len(string)})"
+    )
 
 
 def with_char(text: Any, index: Any, char: Any, terminated: bool) -> str:
