@@ -163,6 +163,7 @@ from .nodes import (
 )
 from .pairs import paired_sines as paired_sines
 from .pointwise import Moved, moved
+from .program import walk as walk
 
 __all__ = ["StmtEmitter", "Loop", "STOPS"]
 
@@ -326,11 +327,54 @@ class StmtEmitter(CallEmitter):
         self.expression_statement(node.expr)
 
     def expression_statement(self, expr: Expr) -> None:
-        """``expr;``, with assignments, ``++`` and ``delete`` written as the statements they are."""
+        """``expr;``, with assignments, ``++`` and ``delete`` written as the statements they are.
+
+        A call handed a holder with ``std::move`` leaves that holder null, as C++ does: the
+        name the object was given away through is emptied after the call, so that what a
+        later statement or the scope's end asks of it finds an empty holder rather than the
+        object the callee now owns.
+        """
         special = self._EXPRESSIONS.get(type(expr))
         if special is not None and special(self, expr):
             return
         self.out.line(self.value(expr), expr.where)
+        self._given_away(expr)
+
+    def _given_away(self, expr: Expr) -> None:
+        """The locals a call gave away with ``std::move``, emptied after it returned."""
+        for name in moved_from(expr):
+            symbol = self.symbol(name)
+            ctype = self.typeof(name)
+            if symbol is None or ctype is None or symbol.kind not in ("local", "param"):
+                continue
+            if ctype.is_smart and not self._given_by_reference(expr, name):
+                self.out.line(f"{symbol.py} = None", expr.where)
+
+    def _given_by_reference(self, expr: Expr, name: Name) -> bool:
+        """Is the moved holder given to a reference parameter, which binds to the holder itself?
+
+        ``f(const std::unique_ptr<T> &p)`` moves nothing: the parameter is the caller's holder
+        under another name, and it holds its object still when the call returns.
+        """
+        for node in walk(expr):
+            if isinstance(node, Call):
+                params = self._parameters_of(node)
+                for at, arg in enumerate(node.args or []):
+                    if at < len(params) and params[at].reference:
+                        if _given_away_name(arg) is name:
+                            return True
+        return False
+
+    def _parameters_of(self, call: Call) -> list[CType]:
+        """What each of ``call``'s arguments is given to, where the callee is the program's."""
+        func = call.func
+        if isinstance(func, Name):
+            return self.program.parameter_types(call)
+        if isinstance(func, Member):
+            owner = self.typeof(func.obj)
+            if owner is not None:
+                return self.program.method_types(owner.name, func.name, len(call.args))
+        return []
 
     def _assign_statement(self, expr: Assign) -> bool:
         called = self._free_compound_call(expr)
@@ -1300,6 +1344,23 @@ def _storable(text: str) -> bool:
 Refuser = Callable[[str], Refusal]
 
 
+def _given_away_name(expr: Expr) -> Name | None:
+    """The local ``expr`` names, where ``expr`` is a ``std::move`` of one - else nothing."""
+    if not (isinstance(expr, Call) and isinstance(expr.func, Name) and len(expr.args) == 1):
+        return None
+    parts = expr.func.parts
+    if parts[-1:] != ["move"] or (len(parts) > 1 and parts[0] != "std"):
+        return None
+    held = expr.args[0]
+    return held if isinstance(held, Name) else None
+
+
+def moved_from(expr: Expr) -> list[Name]:
+    """The locals ``expr`` hands away with ``std::move``, in the order they are written."""
+    return [held for node in walk(expr) if (held := _given_away_name(node)) is not None]
+
+
+
 def _changing_statement(
     owner: CType, target: str, name: str, args: list[str], refuse: Refuser,
     exprs: list[Expr] | None = None, typed: Any = None,
@@ -1307,7 +1368,10 @@ def _changing_statement(
     """A member call that changes a smart pointer or a string, as an assignment.  The
     raw ``exprs`` ride along for the overloads the emitted strings cannot tell apart."""
     if owner.is_smart and name == "reset":
-        return f"{target} = {args[0] if args else 'None'}"
+        # ``p.reset()`` ends what ``p`` held there and then, not as its scope ends: what the
+        # memory is reused for, or the file the object wrote reopened for, depends on it.
+        new = f", {args[0]}" if args else ""
+        return f"{target} = reset_pointer({target}{new})"
     if owner.is_smart and name == "release":
         return f"{target} = None"
     if owner.is_string and not owner.dims:

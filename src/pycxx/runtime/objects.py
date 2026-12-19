@@ -104,6 +104,8 @@ __all__ = [
     "delete",
     "construct_at",
     "construct_into",
+    "construct_array_into",
+    "reset_pointer",
     "sizeof_value",
     "value_copy",
     "copy_sharing",
@@ -284,6 +286,47 @@ def construct_into(pointer: Any, obj: Any) -> Any:
     what a reader through the same pointer then finds there.
     """
     return _store_through(pointer, obj)
+
+
+def construct_array_into(pointer: Any, values: Any) -> Any:
+    """``new (where) T[n]{a, b}``: the whole array put where the pointer designates.
+
+    Placement new of an array writes every element from the memory's first one, which a
+    store of the array as one value would not do: the pointer designates the first element,
+    so the values go in one at a time, as many as were given.
+    """
+    target = _designated(pointer)
+    if isinstance(target, (np.ndarray, list)):
+        flat = values.reshape(-1) if isinstance(values, np.ndarray) else values
+        target[: len(flat)] = flat
+        return values
+    return _store_through(pointer, values)
+
+
+def _designated(pointer: Any) -> Any:
+    """The array a pointer into memory designates: itself, or what a cell of it holds."""
+    target = pointer
+    for _step in range(4):
+        if isinstance(target, (np.ndarray, list)):
+            return target
+        inner = getattr(target, "value", None)
+        if inner is None or inner is target:
+            return target
+        target = inner
+    return target
+
+
+def reset_pointer(held: Any, replacement: Any = None) -> Any:
+    """``p.reset(q)``: what ``p`` held destroyed there and then, and ``q`` held afterwards.
+
+    ``unique_ptr::reset`` ends the pointee's life at once - not as the holder's scope ends -
+    which is what a program reusing its memory, or reopening the file it wrote, depends on.
+    The kit keeps a smart pointer as the object it holds, so what ends is the object itself.
+    """
+    if held is not None:
+        shared_released(held)
+        delete(held)
+    return replacement
 
 
 def deref(pointer: Any) -> Any:

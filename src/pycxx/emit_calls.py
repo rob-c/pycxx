@@ -1436,9 +1436,12 @@ class CallEmitter(ExprEmitter):
         braced = self._from_a_braced_list(ctype, node)
         if braced is not None:
             return braced
-        if ctype.pointer and _is_null(node):
+        if _is_null(node):
             # ``char *p = 0`` is the null pointer as much as ``TObject *o = 0`` is: ROOT's own
             # MainEvent.C leaves an unused argument null and asks ``if (arg)`` before using it.
+            # A local whose deduced type is a class - ``auto writer = RNTupleWriter::Recreate``,
+            # which the kit keeps as the object a pointer holds - is null too, and ``None`` is
+            # what a later ``writer.reset()`` and the scope's end ask it for.
             return "None"
         if self._made_string(ctype, node):
             held = self.constructor_arguments(ctype, [node])

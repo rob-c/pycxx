@@ -1576,15 +1576,21 @@ class ExprEmitter(NameEmitter):
         built = self._placed_object(node)
         if isinstance(place, Index):
             return f"construct_at({self.value(place.obj)}, {self.value(place.index)}, {built})"
-        return f"construct_into({self.value(place)}, {built})"
+        # An array is written element by element from the memory the pointer designates; an
+        # object takes that memory, which is the cell the translation keeps the value in.
+        store = "construct_into" if node.count is None else "construct_array_into"
+        return f"{store}({self.value(place)}, {built})"
 
     def _placed_object(self, node: New) -> str:
         """The value a placement new puts in memory: the object constructed, a container of
-        a braced list's items, or a scalar's - no cell, since the memory is already there."""
+        a braced list's items, an array of the count and values written, or a scalar's - no
+        cell, since the memory is already there."""
         ctype = node.ctype
         args = node.args or []
-        if ctype.pointer or ctype.dims:
+        if ctype.pointer or (ctype.dims and node.count is None):
             raise self.refuse("placement new of a pointer or an array into memory", node)
+        if node.count is not None:
+            return self.new_array(ctype, node.count, args)
         if ctype.scalar:
             first = args[0] if args else None
             return self.store(ctype, first) if first is not None else zero(ctype)

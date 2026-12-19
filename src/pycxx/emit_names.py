@@ -635,6 +635,15 @@ CONSTANT_OPERATIONS: dict[str, Callable[[Any, Any], Any]] = {
 }
 
 
+def _floating(node: Literal) -> str:
+    """A floating literal as the number it is: ``0.1f`` is a ``float``, so the arithmetic it
+    is part of is C++'s single precision - ``f32(0.1)``, the nearest float to a tenth - and
+    not a double's, which a comparison with a float value answers differently."""
+    if node.ctype == "float":
+        return f"f32({node.value!r})"
+    return repr(float(node.value))
+
+
 def _character(node: Literal) -> str:
     value = node.value
     if 32 <= value < 127 and chr(value) not in "'\\":
@@ -644,7 +653,7 @@ def _character(node: Literal) -> str:
 
 _LITERALS: dict[str, Callable[[Literal], str]] = {
     "int": lambda node: str(node.value),
-    "float": lambda node: repr(float(node.value)),
+    "float": _floating,
     "str": lambda node: repr(node.value),
     "char": _character,
     "bool": lambda node: "True" if node.value else "False",
