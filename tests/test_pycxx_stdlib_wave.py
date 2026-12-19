@@ -147,3 +147,91 @@ def test_replace_still_rewrites_the_dollar_groups_of_the_cxx_format():
     #: pattern translation must not touch it.
     made = stdlib.regex_replace("key=value", stdlib.regex("([a-z]+)=([a-z]+)"), "$2=$1")
     assert made == "value=key"
+
+
+def test_a_regex_made_with_icase_matches_the_other_case():
+    #: ``std::regex("abc", std::regex_constants::icase)`` is the report's icase row.
+    made = stdlib.regex("abc", stdlib.regex_constants.icase)
+    assert stdlib.regex_match("ABC", made) is True
+
+
+def test_a_regex_without_icase_still_refuses_the_other_case():
+    assert stdlib.regex_match("ABC", stdlib.regex("abc")) is False
+
+
+def test_the_multiline_flag_takes_the_dollar_to_each_lines_end():
+    made = stdlib.regex("b$", stdlib.regex_constants.multiline)
+    assert stdlib.regex_search("x\nb\n", made) is True
+    assert stdlib.regex_search("x\nb\n", stdlib.regex("b$")) is False
+
+
+def test_regex_match_fills_the_smatch_the_cxx_call_hands_it():
+    #: ``std::regex_match(text, m, re)`` arrives as the three arguments in that order.
+    m = stdlib.smatch()
+    assert stdlib.regex_match("key=value", m, stdlib.regex("([a-z]+)=([a-z]+)")) is True
+    assert m[0] == "key=value"
+    assert m.size() == 3
+    assert m.str(0) == "key=value"
+    assert m.str(1) == "key"
+    assert m.str(2) == "value"
+
+
+def test_regex_search_fills_the_smatch_with_the_first_match_it_found():
+    m = stdlib.smatch()
+    assert stdlib.regex_search("key=value", m, stdlib.regex("=([a-z]+)")) is True
+    assert m[0] == "=value"
+    assert m.str(1) == "value"
+    assert m.position() == 3
+
+
+def test_a_regex_match_that_found_nothing_leaves_the_smatch_without_one():
+    m = stdlib.smatch()
+    assert stdlib.regex_match("no", m, stdlib.regex("yes")) is False
+    assert m.size() == 0
+    assert m.str(0) == ""
+
+
+def test_a_group_that_took_no_part_names_the_empty_text():
+    m = stdlib.smatch()
+    stdlib.regex_search("key=value", m, stdlib.regex("(z)?=([a-z]+)"))
+    assert m.str(1) == ""
+    assert m.str(2) == "value"
+
+
+def test_the_iterator_over_matches_steps_as_the_translated_loop_does():
+    #: The loop the translator writes is ``while it != end: ... ; it += 1``.
+    text = "a1 b2 c3"
+    it = stdlib.sregex_iterator(text, 0, len(text), stdlib.regex("[0-9]"))
+    end = stdlib.sregex_iterator()
+    found = 0
+    while it != end:
+        found += 1
+        it += 1
+    assert found == 3
+
+
+def test_the_iterator_takes_the_text_and_the_pattern_alone():
+    it = stdlib.sregex_iterator("a1 b2", stdlib.regex("[0-9]"))
+    assert it.str() == "1"
+
+
+def test_the_iterator_is_the_match_it_stands_on():
+    #: ``*it`` reads as the iterator itself, so ``(*it).str()`` is ``it.str()``.
+    it = stdlib.sregex_iterator("a1 b2", 0, 5, stdlib.regex("[0-9]"))
+    assert it[0] == "1"
+    it += 1
+    assert it.str() == "2"
+    it += 1
+    assert it == stdlib.sregex_iterator()
+
+
+def test_the_templated_regex_iterator_takes_the_string_iterators_name():
+    it = stdlib.regex_iterator["std::string::iterator"]("a1 b2", stdlib.regex("[0-9]"))
+    assert it.str() == "1"
+
+
+def test_an_iterator_whose_string_did_not_reach_it_names_the_gap():
+    #: The two ends arrive as positions when the translation cannot pass the string;
+    #: that is a gap to name, not a step to guess.
+    with pytest.raises(TypeError, match="string itself did not reach"):
+        stdlib.sregex_iterator(0, 4, stdlib.regex("[0-9]"))

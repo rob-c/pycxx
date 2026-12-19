@@ -28,7 +28,8 @@ _builtin_hash = hash
 __all__ = ["numeric_limits", "remove", "rename", "getenv", "smart_pointer", "rand", "srand",
            "RAND_MAX", "complex_type", "atomic_type", "integral_constant", "true_type",
            "false_type", "norm", "conj", "polar", "regex", "regex_constants", "regex_error",
-           "regex_match", "regex_search", "regex_replace", "bad_any_cast"]
+           "regex_match", "regex_search", "regex_replace", "bad_any_cast", "smatch",
+           "regex_iterator", "sregex_iterator"]
 
 #: ``RAND_MAX``: the largest number ``rand`` gives.
 RAND_MAX = 0x7FFFFFFF
@@ -1238,7 +1239,10 @@ class regex:
 
     def __init__(self, pattern: Any = "", *rest: Any) -> None:
         self.pattern = str(pattern)
-        self._compiled = _compiled(self.pattern)
+        flags = 0
+        for flag in rest:  # ``std::regex("abc", std::regex_constants::icase)``
+            flags |= int(flag)
+        self._compiled = _compiled(self.pattern, flags)
 
     def __repr__(self) -> str:
         return f"std::regex({self.pattern!r})"
@@ -1335,7 +1339,7 @@ _CLASSES = {"d": "[0-9]", "D": "[^0-9]", "w": "[0-9A-Za-z_]", "W": "[^0-9A-Za-z_
 _IN_CLASSES = {"d": "0-9", "w": "0-9A-Za-z_"}
 
 
-def _ecmascript(pattern: str) -> str:
+def _ecmascript(pattern: str, multiline: bool = False) -> str:
     """The Python pattern an ECMAScript pattern means.
 
     The grammar ``std::regex`` reads is ECMAScript; Python's ``re`` differs in three
@@ -1376,7 +1380,7 @@ def _ecmascript(pattern: str) -> str:
             index += 2
             continue
         if not in_class and char == "$":
-            out.append("\\Z")  # the end itself, not also before a trailing newline
+            out.append(char if multiline else "\\Z")  # not also before a trailing newline
             index += 1
             continue
         if char == "[":
@@ -1388,12 +1392,22 @@ def _ecmascript(pattern: str) -> str:
     return "".join(out)
 
 
-def _compiled(pattern: str) -> Any:
-    """The Python pattern C++'s ECMAScript spelling means, with C++'s ``$n`` groups."""
+def _compiled(pattern: str, flags: int = 0) -> Any:
+    """The Python pattern C++'s ECMAScript spelling means, under its syntax flags."""
     import re as _re
 
+    grammar = flags & (regex_constants.ECMAScript | regex_constants.basic
+                       | regex_constants.extended | regex_constants.awk
+                       | regex_constants.grep | regex_constants.egrep)
+    if grammar not in (0, regex_constants.ECMAScript):
+        raise TypeError("std::regex keeps the ECMAScript grammar C++ reads by default; "
+                        "the pattern was written in another")
+    spelling = _re.IGNORECASE if flags & regex_constants.icase else 0
+    multiline = bool(flags & regex_constants.multiline)
+    if multiline:
+        spelling |= _re.MULTILINE
     try:
-        return _re.compile(_ecmascript(pattern))
+        return _re.compile(_ecmascript(pattern, multiline), spelling)
     except _re.error as why:
         for text, code, sentence in _ERROR_CODES:
             if text in str(why):
@@ -1401,16 +1415,172 @@ def _compiled(pattern: str) -> Any:
         raise regex_error(*_ERROR_FALLBACK, f": {why}") from why
 
 
-def regex_search(text: Any, expression: Any) -> bool:
-    """``std::regex_search(text, re)``: does the pattern match anywhere in the text?"""
-    compiled = expression._compiled if isinstance(expression, regex) else _compiled(str(expression))
-    return compiled.search(str(text)) is not None
+class smatch:
+    """``std::smatch``: what a ``std::regex_match`` or ``std::regex_search`` found.
+
+    Each of ``m[0]``, ``m.str(i)`` and ``m.position(i)`` names one sub_match - the
+    whole match for 0 - and one that took no part names the empty text, as C++'s
+    converts to when it is read. The regex iterators are these with a step: an
+    iterator is the match it stands on, and ``++`` moves to the next one.
+    """
+
+    __slots__ = ("_found",)
+
+    def __init__(self) -> None:
+        #: What a filling call found, or ``None`` while nothing has - the state C++'s
+        #: ``ready()`` reads, which a default-constructed match_results is without.
+        self._found: Any = None
+
+    def _store(self, found: Any) -> None:
+        """The match a filling ``regex_match``/``regex_search`` found, or ``None`` if none."""
+        self._found = found
+
+    def ready(self) -> bool:
+        """``ready()``: has a match been filled into this one?"""
+        return self._found is not None
+
+    def size(self) -> int:
+        """``size()``: how many sub_matches there are - one more than the pattern's groups."""
+        found = self._found
+        return 0 if found is None else len(found.groups()) + 1
+
+    def empty(self) -> bool:
+        return self.size() == 0
+
+    def str(self, group: Any = 0) -> str:
+        """``str(i)``: the sub_match's text - the empty one where it took no part."""
+        found = self._found
+        if found is None:
+            return ""
+        return found.group(int(group)) or ""
+
+    def position(self, group: Any = 0) -> int:
+        """``position(i)``: where the sub_match begins, or -1 without a match."""
+        found = self._found
+        return -1 if found is None else found.start(int(group))
+
+    def length(self, group: Any = 0) -> int:
+        """``length(i)``: how many characters the sub_match covers."""
+        found = self._found
+        return 0 if found is None else found.end(int(group)) - found.start(int(group))
+
+    def __getitem__(self, group: Any) -> str:
+        """``m[i]``: the sub_match, read as its text."""
+        return self.str(group)
+
+    def __len__(self) -> int:
+        return self.size()
+
+    def __bool__(self) -> bool:
+        return self._found is not None
+
+    def __eq__(self, other: object) -> bool:
+        """Two are the same match: both without one, or the same span of the same text -
+        which is how an iterator reads as the end the loop stops at."""
+        if not isinstance(other, smatch):
+            return NotImplemented
+        if self._found is None or other._found is None:
+            return self._found is None and other._found is None
+        return (self._found.re, self._found.start(), self._found.end()) == (
+            other._found.re, other._found.start(), other._found.end())
+
+    def __ne__(self, other: object) -> bool:
+        equal = smatch.__eq__(self, other)
+        return True if not isinstance(equal, bool) else not equal
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __str__(self) -> str:
+        return self.str(0)
+
+    def __repr__(self) -> str:
+        return f"<std::smatch {self.str(0)!r}>"
 
 
-def regex_match(text: Any, expression: Any) -> bool:
-    """``std::regex_match(text, re)``: does the pattern match the whole text?"""
-    compiled = expression._compiled if isinstance(expression, regex) else _compiled(str(expression))
-    return compiled.fullmatch(str(text)) is not None
+class regex_iterator(smatch):
+    """``std::regex_iterator`` - and ``std::sregex_iterator``, its string spelling - a
+    match, and a step to the next one.
+
+    The translated loop makes one of the text's two ends and the pattern, steps it
+    with ``it += 1``, and stops at one made of nothing; ``*it`` reads as the iterator
+    itself, which is why this is an :class:`smatch` the step has been taken on.
+    """
+
+    __slots__ = ("_compiled", "_text", "_stop")
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__()
+        if not args:  # ``std::sregex_iterator end;``: the end every step stops at
+            self._compiled, self._text, self._stop = None, "", 0
+            return
+        text, start, stop, compiled = _match_range(args)
+        self._text, self._stop = text, stop
+        self._compiled = compiled
+        self._found = compiled.search(text, start, stop)
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        """``std::regex_iterator<string::iterator>``: the iterator over any character range."""
+        return cls
+
+    def __iadd__(self, steps: Any) -> regex_iterator:
+        """``++it``: on to the next match - past an empty one, as C++'s step does."""
+        for _ in range(int(steps)):
+            if self._found is None:
+                break
+            after = self._found.end()
+            if after == self._found.start():  # an empty match: past it, or C++ would loop
+                after += 1
+            self._found = None if after > self._stop else self._compiled.search(self._text, after,
+                                                                                self._stop)
+        return self
+
+
+#: ``std::sregex_iterator``: C++'s own name for the iterator over a string's matches.
+sregex_iterator = regex_iterator
+
+
+def _match_range(args: tuple[Any, ...]) -> tuple[str, int, int, Any]:
+    """The text, the two ends and the compiled pattern of an iterator's arguments.
+
+    The two ends arrive as the positions they are in a string the runtime still
+    holds - or, when the translation could only pass the positions, they arrive
+    alone, which no iterator can step over: that is named rather than guessed at.
+    """
+    text = next((found for found in args if isinstance(found, str)), None)
+    compiled = next((found._compiled for found in args if isinstance(found, regex)), None)
+    if text is None or compiled is None:
+        raise TypeError("std::regex_iterator was given the two ends of the string as "
+                        "positions; the string itself did not reach the runtime")
+    given = [found for found in args if isinstance(found, int)]
+    start = given[0] if given else 0
+    stop = given[1] if len(given) > 1 else len(text)
+    return text, start, stop, compiled
+
+
+def _of(expression: Any) -> Any:
+    """The compiled pattern a call was given - a ``std::regex``'s, or a pattern string's."""
+    return expression._compiled if isinstance(expression, regex) else _compiled(str(expression))
+
+
+def regex_search(text: Any, expression: Any, *rest: Any) -> bool:
+    """``std::regex_search(text, re)``: does the pattern match anywhere in the text? -
+    or, with a match between, ``(text, m, re)``, the match is filled."""
+    if rest:  # (text, m, re): the match the C++ call fills with what it found
+        found = _of(rest[0]).search(str(text))
+        expression._store(found)
+        return found is not None
+    return _of(expression).search(str(text)) is not None
+
+
+def regex_match(text: Any, expression: Any, *rest: Any) -> bool:
+    """``std::regex_match(text, re)``: does the pattern match the whole text? - or, with
+    a match between, ``(text, m, re)``, the match is filled."""
+    if rest:  # (text, m, re): the match the C++ call fills with what it found
+        found = _of(rest[0]).fullmatch(str(text))
+        expression._store(found)
+        return found is not None
+    return _of(expression).fullmatch(str(text)) is not None
 
 
 def regex_replace(text: Any, expression: Any, replacement: Any, *rest: Any) -> str:
@@ -1421,7 +1591,7 @@ def regex_replace(text: Any, expression: Any, replacement: Any, *rest: Any) -> s
     """
     import re as _re
 
-    compiled = expression._compiled if isinstance(expression, regex) else _compiled(str(expression))
+    compiled = _of(expression)
     spelled = str(replacement)
 
     def replaced(found: Any) -> str:
