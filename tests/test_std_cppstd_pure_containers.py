@@ -292,3 +292,176 @@ def test_a_std_algorithm_refuses_a_range_it_cannot_follow_back_to_one_container(
         std.shuffle(left, right)
     with pytest.raises(TypeError, match=r"cannot follow back to its container"):
         std.generate(3, 4, lambda: 0)
+
+
+def test_a_vector_emplaces_erases_and_gives_up_its_spare_room() -> None:
+    """``v.emplace(v.begin(), 9)``, the erase of one element and of a range, and
+    ``shrink_to_fit``: the additions and removals at a position that a loop filtering a
+    vector in place writes."""
+    std = containers.std
+    emplaced = std.vector["int"]([1, 2])
+    at = emplaced.emplace(emplaced.begin(), 9)
+    assert list(emplaced) == [9, 1, 2] and int(at) == 9
+    numbers = std.vector["int"]([1, 2, 3])
+    numbers.erase(numbers.begin() + 1)
+    assert list(numbers) == [1, 3]
+    numbers = std.vector["int"]([1, 2, 3, 4])
+    followed = numbers.erase(numbers.begin() + 1, numbers.begin() + 3)
+    assert list(numbers) == [1, 4] and int(followed) == 4
+    words = std.vector["std::string"](["b"])
+    words.emplace(words.begin(), "a")
+    assert list(words) == ["a", "b"]
+    roomy = std.vector["int"]()
+    roomy.reserve(100)
+    roomy.push_back(1)
+    roomy.shrink_to_fit()
+    assert (roomy.size(), roomy.capacity()) == (1, 1)
+
+
+def test_an_array_fills_its_fixed_elements() -> None:
+    """``a.fill(7)``: every element of the fixed size set, which a ``std::array`` has as
+    its own member and answers because an array here is the vector of its size."""
+    made = containers.std.array["int", 3]([1, 2, 3])
+    made.fill(7)
+    assert [made[0], made[1], made[2]] == [7, 7, 7]
+    words = containers.std.array["std::string", 2](["a", "b"])
+    words.fill("z")
+    assert list(words) == ["z", "z"]
+
+
+def test_a_list_splices_a_whole_list_and_a_range_of_it() -> None:
+    """``l1.splice(l1.end(), l2)`` and the range form: the elements moved out of one list
+    into the other - the elements themselves, not copies, so the list they left shrinks."""
+    std = containers.std
+    whole = std.list["int"]([1, 3])
+    other = std.list["int"]([2])
+    whole.splice(whole.end(), other)
+    assert list(whole) == [1, 3, 2] and list(other) == [] and other.size() == 0
+    ranged = std.list["int"]([1, 5])
+    source = std.list["int"]([2, 3, 4])
+    ranged.splice(ranged.begin() + 1, source, source.begin(), source.begin() + 2)
+    assert list(ranged) == [1, 2, 3, 5] and list(source) == [4]
+
+
+def test_a_list_removes_the_elements_a_predicate_holds_of() -> None:
+    """``l.remove_if(big)``: the removal a predicate decides, where ``remove`` asks the
+    element itself - the shape the probe measured missing."""
+    held = containers.std.list["int"]([1, 2, 3, 4])
+    held.remove_if(lambda value: value > 2)
+    assert list(held) == [1, 2]
+
+
+def test_a_forward_list_inserts_after_the_position_it_is_given() -> None:
+    """``fl.insert_after(fl.begin(), 2)``: the addition after the element an iterator is
+    at, which is the only insertion a singly-linked list names."""
+    held = containers.std.forward_list["int"]([1, 3])
+    at = held.insert_after(held.begin(), 2)
+    assert list(held) == [1, 2, 3] and int(at) == 2
+
+
+def test_a_maps_value_type_is_the_pair_its_elements_are() -> None:
+    """``m.insert(std::map<int, int>::value_type(2, 20))``: the pair a nested name makes,
+    carrying the template arguments a constructor expression keeps - and read off the
+    values when a declaration's nested name drops them."""
+    std = containers.std
+    made = std.map.value_type["int", "int"](2, 20)
+    assert type(made).__cpp_name__ == "pair<int,int>"
+    mapping = std.map["int", "int"]()
+    mapping.insert(made)
+    assert (mapping[2], mapping.size()) == (20, 1)
+    mapping.insert(std.map.value_type(3, 30))
+    assert (mapping[3], mapping.size()) == (30, 2)
+
+
+def test_a_map_erases_at_an_iterator_and_answers_contains() -> None:
+    """``m.erase(m.find(2))``: the erase a loop makes as it walks, which answers the
+    iterator at what followed - and ``contains``, the question C++20 asked beside
+    ``count``."""
+    mapping = containers.std.map["int", "int"]([(1, 10), (2, 20)])
+    followed = mapping.erase(mapping.find(2))
+    assert mapping.count(2) == 0 and mapping.size() == 1 and followed == mapping.end()
+    assert (mapping.contains(1), mapping.contains(2)) == (True, False)
+    assert mapping.erase(2) == 0 and mapping.erase(1) == 1
+
+
+def test_a_map_bounds_its_keys_below_and_above_and_as_one_range() -> None:
+    """``lower_bound``, ``upper_bound`` and ``equal_range``: the ordered lookups a map
+    answers - a key that is not there finds its neighbours, as the order a map keeps
+    promises."""
+    mapping = containers.std.map["int", "int"]([(1, 10), (3, 30), (5, 50)])
+    assert (mapping.lower_bound(3).first, mapping.lower_bound(4).first) == (3, 5)
+    assert (mapping.upper_bound(3).first, mapping.upper_bound(1).first) == (5, 3)
+    assert mapping.lower_bound(9) == mapping.end()
+    spanned = mapping.equal_range(3)
+    assert (spanned.first.first, spanned.second.first) == (3, 5)
+
+
+def test_a_map_inserts_or_assigns_and_tries_to_emplace() -> None:
+    """``insert_or_assign`` overwrites a key that is held and ``try_emplace`` leaves it
+    alone: the two insertions C++17 gave a map beside ``operator[]``, which a loop that
+    reaches a key twice must be able to make."""
+    mapping = containers.std.map["int", "int"]([(1, 10)])
+    mapping.insert_or_assign(1, 99)
+    mapping.insert_or_assign(2, 20)
+    assert (mapping[1], mapping[2], mapping.size()) == (99, 20, 2)
+    mapping.try_emplace(1, 11)
+    mapping.try_emplace(2, 22)
+    assert (mapping[1], mapping[2], mapping.size()) == (99, 20, 2)
+    mapping.try_emplace(3)
+    assert (mapping[3], mapping.size()) == (0, 3)
+
+
+def test_a_set_a_multiset_and_an_unordered_set_find_their_elements() -> None:
+    """``s.find(x)``: an iterator at the element equal to ``x``, or ``end()`` - a map's
+    find over a set's own elements, which the three spellings of a set answer."""
+    std = containers.std
+    numbers = std.set["int"]([1, 2])
+    assert numbers.find(2) != numbers.end() and numbers.find(9) == numbers.end()
+    repeats = std.multiset["int"]([1, 1, 2])
+    assert repeats.find(1).__deref__() == 1 and repeats.count(1) == 2
+    hashed = std.unordered_set["int"]([5])
+    assert hashed.find(5) != hashed.end() and hashed.find(9) == hashed.end()
+
+
+def test_a_span_reads_its_front_and_takes_a_part_of_itself() -> None:
+    """``sp.front()``, ``*sp.begin()`` and ``sp.subspan(1, 2)``: the reading and the part
+    a program takes of a span over an array - still a view of the same elements, which
+    is the whole of what a span is."""
+    std = containers.std
+    arr = np.array([1, 2, 3, 4], dtype=np.int32)
+    held = std.span["int"](arr)
+    assert held.front() == 1 and held.begin().__deref__() == 1
+    part = held.subspan(1, 2)
+    assert list(part) == [2, 3] and part.size() == 2
+    part[0] = 9
+    assert arr[1] == 9
+    assert list(held.subspan(2)) == [3, 4]
+
+
+def test_a_class_derives_from_enable_shared_from_this_by_its_own_template_name() -> None:
+    """``struct E : std::enable_shared_from_this<E>``: the CRTP base, which a declaration
+    names with its template argument - so the subscript answers the base itself, and
+    ``shared_from_this()`` hands the object back."""
+    base = containers.std.enable_shared_from_this
+    assert base["E"] is base
+
+    class E(base["E"]):
+        def __init__(self) -> None:
+            self.v = 6
+
+    made = E()
+    shared = made.shared_from_this()
+    assert shared is made and shared.v == 6
+
+
+def test_std_addressof_hands_back_what_a_dereference_reads() -> None:
+    """``int* p = std::addressof(x); *p`` - which reads ``p[0]`` once translated - so the
+    address is the cell a translated ``&x`` gives, while an object is its own pointer
+    here, as the kit's other pointers are."""
+    std = containers.std
+    pointer = std.addressof(4)
+    assert pointer[0] == 4
+    pointer[0] = 5
+    assert pointer.value == 5
+    held = std.vector["int"]([1])
+    assert std.addressof(held) is held
