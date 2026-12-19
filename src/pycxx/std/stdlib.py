@@ -29,7 +29,8 @@ __all__ = ["numeric_limits", "remove", "rename", "getenv", "smart_pointer", "ran
            "RAND_MAX", "complex_type", "atomic_type", "integral_constant", "true_type",
            "false_type", "norm", "conj", "polar", "regex", "regex_constants", "regex_error",
            "regex_match", "regex_search", "regex_replace", "bad_any_cast", "smatch",
-           "regex_iterator", "sregex_iterator"]
+           "regex_iterator", "sregex_iterator", "optional", "bad_optional_access",
+           "variant", "bad_variant_access", "holds_alternative", "get_if", "forward"]
 
 #: ``RAND_MAX``: the largest number ``rand`` gives.
 RAND_MAX = 0x7FFFFFFF
@@ -1607,6 +1608,323 @@ def regex_replace(text: Any, expression: Any, replacement: Any, *rest: Any) -> s
         return str(_re.sub(r"\$(&|\d+)", part, spelled))
 
     return str(compiled.sub(replaced, str(text)))
+
+
+#: --- <optional>, <variant> and <utility>'s forward ----------------------------------
+
+
+class bad_optional_access(RuntimeError):
+    """``std::bad_optional_access``: what reading the value of an optional without one
+    throws, which a translated ``catch`` takes as any other exception."""
+
+    def what(self) -> str:
+        return "std::bad_optional_access"
+
+
+class bad_variant_access(RuntimeError):
+    """``std::bad_variant_access``: what asking a variant for an alternative it does
+    not hold throws, which ``std::get`` and a translated ``catch`` share."""
+
+    def what(self) -> str:
+        return "std::bad_variant_access"
+
+
+def _string_member(name: str) -> Callable[..., Any] | None:
+    """The C++ member ``name`` of a string held in an optional, as a callable of it.
+
+    ``o->size()`` arrives as ``o.size()`` - the optional receives the call, not the
+    string - so this answers the members the emitter would have rewritten had the
+    string itself been the receiver, from the runtime's own string functions.
+    """
+    from . import strings as _strings
+
+    if name in ("size", "length"):
+        return lambda held, *rest: len(held)
+    if name == "empty":
+        return lambda held, *rest: len(held) == 0
+    if name in ("c_str", "data"):
+        return lambda held, *rest: held
+    if name == "compare":
+        return _strings.strcmp
+    if name == "at":
+        return _strings.char_at
+    if name == "front":
+        return lambda held, *rest: _strings.char_at(held, 0)
+    if name == "back":
+        return lambda held, *rest: _strings.char_at(held, len(held) - 1)
+    if name == "starts_with":
+        return lambda held, other: held.startswith(other)
+    if name == "ends_with":
+        return lambda held, other: held.endswith(other)
+    if name == "contains":
+        return lambda held, other: other in held
+    found = getattr(_strings, name, None)  # substr, find, rfind, the find_*_of four
+    return found if callable(found) else None
+
+
+class optional:
+    """``std::optional<T>``: a value, or none - read through the name as the value is.
+
+    A translated ``std::optional<int> o;`` constructs one of ``optional['int']``;
+    ``*o`` reads as the optional itself, so it converts and reaches the held
+    value's members as the value does, which is what ``o->size()`` asks. The store
+    ``o = 7`` lands in place - ``assigned`` - as the atomic's does, keeping the one
+    object every read of the name goes on using.
+    """
+
+    __slots__ = ("_value",)
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        """``optional['int']``: the class, whatever the held type is named."""
+        return cls
+
+    def __init__(self, *values: Any) -> None:
+        self._value: Any = values[0] if values else _EMPTY
+
+    def has_value(self) -> bool:
+        """``has_value()``: does this one hold a value?"""
+        return self._value is not _EMPTY
+
+    def value(self) -> Any:
+        """``value()``: the held value - ``bad_optional_access`` where there is none."""
+        if self._value is _EMPTY:
+            raise bad_optional_access("std::optional::value of an optional without a value")
+        return self._value
+
+    def value_or(self, other: Any) -> Any:
+        """``value_or(x)``: the held value, or ``x`` where there is none."""
+        return other if self._value is _EMPTY else self._value
+
+    def assigned(self, value: Any) -> Any:
+        """``o = v``: the value stored in place, which is what C++'s ``operator=`` gives."""
+        self._value = value
+        return self._value
+
+    #: The store ``assign_into`` drives, which the references' in-place rule looks for.
+    _assign = assigned
+
+    def reset(self) -> None:
+        """``reset()``: the value given up, as C++'s does."""
+        self._value = _EMPTY
+
+    def __bool__(self) -> bool:
+        return self.has_value()
+
+    def __eq__(self, other: object) -> bool:
+        """Two optionals are equal when their held values are - or a value and one."""
+        if isinstance(other, optional):
+            if self._value is _EMPTY or other._value is _EMPTY:
+                return self._value is _EMPTY and other._value is _EMPTY
+            return bool(self._value == other._value)
+        if self._value is _EMPTY:
+            return False
+        return bool(self._value == other)
+
+    def __ne__(self, other: object) -> bool:
+        equal = optional.__eq__(self, other)
+        return True if not isinstance(equal, bool) else not equal
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __str__(self) -> str:
+        return "" if self._value is _EMPTY else str(self._value)
+
+    def __getattr__(self, name: str) -> Any:
+        """``o->member``: the held value's member, which the arrow reaches - a held
+        string's C++ members among them, as the emitter would have answered them."""
+        if self._value is _EMPTY:
+            raise AttributeError(f"std::optional without a value has no member {name!r}")
+        held = self._value
+        if isinstance(held, str):
+            member = _string_member(name)
+            if member is not None:
+                return lambda *rest, _member=member, _held=held: _member(_held, *rest)
+        return getattr(held, name)
+
+    def __repr__(self) -> str:
+        held = "empty" if self._value is _EMPTY else repr(self._value)
+        return f"<std::optional {held}>"
+
+
+#: What each C++ arithmetic and string kind is in Python, as a variant matches them.
+_VARIANT_KINDS: dict[str, Any] = {
+    "char": str, "signed char": int, "unsigned char": int, "short": int, "unsigned short": int,
+    "int": int, "unsigned int": int, "long": int, "unsigned long": int,
+    "long long": int, "unsigned long long": int, "bool": bool,
+    "float": float, "double": float, "long double": float,
+    "string": str, "std::string": str, "wstring": str, "std::wstring": str,
+}  # fmt: skip
+
+#: The zero of the kind a variant's first alternative names, for a default-made one.
+_VARIANT_ZEROES: dict[str, Any] = {
+    "bool": False, "int": 0, "unsigned int": 0, "long": 0, "unsigned long": 0,
+    "long long": 0, "unsigned long long": 0, "short": 0, "unsigned short": 0,
+    "char": "", "signed char": 0, "unsigned char": 0,
+    "float": 0.0, "double": 0.0, "long double": 0.0,
+    "string": "", "std::string": "", "wstring": "", "std::wstring": "",
+}  # fmt: skip
+
+#: The one class made for each set of a variant's alternatives, so either spelling is it.
+_VARIANT_CLASSES: dict[tuple[str, ...], type] = {}
+
+
+def _holds_kind(kind: str, value: Any) -> bool:
+    """Is ``value`` of the C++ kind ``kind`` names - as a variant's alternative matches it?"""
+    found = _VARIANT_KINDS.get(kind)
+    if found is not None:
+        if found is int:  # a bool is no integer alternative, as C++ keeps them apart
+            return isinstance(value, int) and not isinstance(value, bool)
+        return isinstance(value, found)
+    return kind_of(value) == kind.replace("std::", "")
+
+
+class variant:
+    """``std::variant<Ts...>``: one of its alternatives, with the one it holds named.
+
+    A translated ``std::variant<int, double> v = 3;`` constructs one of
+    ``variant['int', 'double']``; the questions C++ asks - ``index()``,
+    ``holds_alternative``, ``get``, ``get_if`` - read the alternative the held
+    value is, and the store lands in place, as the optional's does.
+    """
+
+    __slots__ = ("_value", "_kind")
+
+    #: The alternatives as the brackets spelled them, which the one class made sets.
+    alternatives: tuple[str, ...] = ()
+
+    @classmethod
+    def __class_getitem__(cls, kinds: Any) -> type:
+        """``variant['int', 'double']``: the one class of those alternatives."""
+        given = kinds if isinstance(kinds, tuple) else (kinds,)
+        key = tuple(str(kind) for kind in given)
+        if key not in _VARIANT_CLASSES:
+            name = "variant<{}>".format(",".join(kind.replace("std::", "") for kind in key))
+            _VARIANT_CLASSES[key] = type(name, (variant,), {"alternatives": key,
+                                                            "__slots__": ()})
+        return _VARIANT_CLASSES[key]
+
+    def __init__(self, *values: Any) -> None:
+        if not values:  # ``std::variant<int, double> v;``: the first alternative, zeroed
+            first = self.alternatives[0]
+            self._kind, self._value = first, _VARIANT_ZEROES.get(first.replace("std::", ""))
+            return
+        self._value = values[0]
+        self._kind = self._alternative_of(values[0])
+
+    def _alternative_of(self, value: Any) -> str:
+        """The alternative the value is, among this variant's - or a refusal of them all."""
+        for kind in self.alternatives:
+            if _holds_kind(kind, value):
+                return kind
+        spelled = ",".join(kind.replace("std::", "") for kind in self.alternatives)
+        raise TypeError(f"std::variant<{spelled}> holds no alternative of {kind_of(value)}")
+
+    @property
+    def held(self) -> Any:
+        """The value itself, which ``std::get`` reads and a cell hands on."""
+        return self._value
+
+    @property
+    def kind(self) -> str:
+        """The alternative it holds, as the brackets spelled it - or ``""`` held nothing."""
+        return self._kind
+
+    def index(self) -> int:
+        """``index()``: which alternative it holds, counting from zero."""
+        return self.alternatives.index(self._kind)
+
+    def holds(self, kind: str) -> bool:
+        """Is ``kind`` the alternative this one holds?"""
+        return self._kind.replace("std::", "") == str(kind).replace("std::", "")
+
+    def assigned(self, value: Any) -> Any:
+        """``v = x``: the value stored in place, which is what C++'s ``operator=`` gives."""
+        self._kind = self._alternative_of(value)
+        self._value = value
+        return self._value
+
+    #: The store ``assign_into`` drives, which the references' in-place rule looks for.
+    _assign = assigned
+
+    def __eq__(self, other: object) -> bool:
+        """Two variants are equal when they hold the same alternative's same value."""
+        if isinstance(other, variant):
+            return bool(self._kind == other._kind and self._value == other._value)
+        return NotImplemented
+
+    def __ne__(self, other: object) -> bool:
+        equal = variant.__eq__(self, other)
+        return True if not isinstance(equal, bool) else not equal
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self._kind} {self._value!r}>"
+
+
+class _HoldsAlternative:
+    """``std::holds_alternative<T>(v)``: ``std.holds_alternative['T'](v)``.
+
+    The question still answers a plain Python value - which a store that rebound
+    the name left - because a value knows its own kind.
+    """
+
+    def __getitem__(self, kind: str) -> Callable[..., bool]:
+        def holds(held: Any) -> bool:
+            if isinstance(held, variant):
+                return held.holds(kind)
+            return _holds_kind(str(kind), held)
+
+        return holds
+
+
+#: ``std::holds_alternative<T>``: the subscript names ``T``.
+holds_alternative = _HoldsAlternative()
+
+
+class _GetIf:
+    """``std::get_if<T>(&v)``: ``std.get_if['T'](v)`` - the pointer C++ answers.
+
+    A pointer to what the variant holds is the value wrapped for ``*q`` - and a
+    variant holding another alternative, or nothing, answers null, as C++'s does.
+    """
+
+    def __getitem__(self, kind: str) -> Callable[..., Any]:
+        def pointer(held: Any) -> Any:
+            if isinstance(held, variant):
+                return [held.held] if held.holds(kind) else None
+            return [held] if _holds_kind(str(kind), held) else None
+
+        return pointer
+
+
+#: ``std::get_if<T>``: the subscript names ``T``.
+get_if = _GetIf()
+
+
+class _Forward:
+    """``std::forward<T>(x)``: the value handed on, whichever of its categories it is.
+
+    The translated call is subscripted - ``forward['int'](x)`` - and the host's own
+    plain spelling stays callable, which this keeps both of.
+    """
+
+    def __getitem__(self, kind: Any) -> Callable[..., Any]:
+        def forwarded(value: Any) -> Any:
+            return value
+
+        return forwarded
+
+    def __call__(self, value: Any) -> Any:
+        return value
+
+    def __repr__(self) -> str:
+        return "<std.forward template>"
+
+
+#: ``std::forward<T>``: the subscript names ``T``; the call hands the value on.
+forward = _Forward()
 
 
 #: ``std::underlying_type_t<T>``: the integer a scoped enumeration is held as, which is ``int``.

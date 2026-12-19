@@ -235,3 +235,94 @@ def test_an_iterator_whose_string_did_not_reach_it_names_the_gap():
     #: that is a gap to name, not a step to guess.
     with pytest.raises(TypeError, match="string itself did not reach"):
         stdlib.sregex_iterator(0, 4, stdlib.regex("[0-9]"))
+
+
+#: --- <optional>, <variant> and <utility>'s forward ---------------------------
+
+
+def test_an_optional_made_empty_then_assigned_holds_the_value():
+    #: The translated declaration is ``optional['int']()`` and the store ``o = 7``
+    #: lands in place, as the atomic's store does, once the emitter's rule is wired.
+    o = stdlib.optional["int"]()
+    assert o.has_value() is False
+    o.assigned(7)
+    assert o.has_value() is True
+    assert o.value() == 7
+    assert o.value_or(0) == 7
+
+
+def test_an_optional_made_of_a_value_holds_it():
+    o = stdlib.optional["int"](7)
+    assert (o.has_value(), o.value(), o.value_or(0)) == (True, 7, 7)
+
+
+def test_the_value_of_an_optional_without_one_raises_bad_optional_access():
+    with pytest.raises(stdlib.bad_optional_access):
+        stdlib.optional["int"]().value()
+
+
+def test_the_empty_optionals_value_or_answers_the_other_one():
+    assert stdlib.optional["int"]().value_or(5) == 5
+
+
+def test_an_optional_reads_as_its_value_where_the_program_took_it():
+    #: ``*o`` reads as the optional itself, so it converts as the value does and
+    #: reaches the value's members, which is what ``o->size()`` asks of it.
+    o = stdlib.optional["std::string"]("hi")
+    assert str(o) == "hi"
+    assert o.size() == 2
+
+
+def test_a_variant_holds_the_alternative_its_value_is():
+    v = stdlib.variant["int", "double"](3)
+    assert v.index() == 0
+    assert v.holds("int") is True
+    v.assigned(2.5)
+    assert v.index() == 1
+    assert v.holds("double") is True
+
+
+def test_a_variant_of_a_string_alternative_takes_the_string():
+    v = stdlib.variant["int", "std::string"]("hi")
+    assert v.index() == 1
+    assert stdlib.holds_alternative["std::string"](v) is True
+
+
+def test_a_variant_made_of_nothing_holds_the_first_alternatives_zero():
+    v = stdlib.variant["int", "double"]()
+    assert (v.index(), v.held) == (0, 0)
+
+
+def test_holds_alternative_names_the_alternative_the_variant_holds():
+    v = stdlib.variant["int", "double"](2.5)
+    assert stdlib.holds_alternative["int"](v) is False
+    assert stdlib.holds_alternative["double"](v) is True
+
+
+def test_get_if_answers_the_pointer_or_nothing():
+    #: The translated read is ``q[0] if q is not None else -1``: the pointer is the
+    #: value wrapped for ``*q``, and no pointer is ``None``, as null is.
+    w = stdlib.variant["int", "double"](7)
+    q = stdlib.get_if["int"](w)
+    assert q[0] == 7
+    assert stdlib.get_if["double"](w) is None
+
+
+def test_the_variant_questions_still_read_a_value_the_store_rebound():
+    #: ``v = 2.5`` of a variant rebinds the name where no in-place store is wired;
+    #: the questions answer anyway, because a Python value knows its own kind.
+    assert stdlib.holds_alternative["double"](2.5) is True
+    assert stdlib.get_if["double"](2.5)[0] == 2.5
+    assert stdlib.get_if["int"](2.5) is None
+
+
+def test_a_value_no_alternative_names_is_refused():
+    with pytest.raises(TypeError, match="variant<int,double>"):
+        stdlib.variant["int", "double"]("hi")
+
+
+def test_forward_hands_the_value_on_whichever_type_was_named():
+    #: The translated call is ``forward['int'](x)``; the plain spelling stays
+    #: callable, as the host's own forward was.
+    assert stdlib.forward["int"](42) == 42
+    assert stdlib.forward(42) == 42
