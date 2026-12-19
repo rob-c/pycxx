@@ -448,6 +448,8 @@ class Function(Stmt):
     #: The template arguments of the class a member is defined outside of: ``<int>`` of
     #: ``Box<int>::Box()``.
     scope_args: list[Any] = field(default_factory=list)
+    #: The left operand of a same-class hidden friend comparison.
+    friend_receiver: Param | None = None
     #: A member declared private or protected: how ``.Class`` reaches it.
     hidden: bool = False
     #: The namespaces the function is declared inside, as a class's are.

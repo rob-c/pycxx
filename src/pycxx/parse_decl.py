@@ -777,8 +777,7 @@ class Parser(StmtParser):
         if self.accept(";"):
             return None
         if self.at_("friend"):
-            self._skip_friend()
-            return None
+            return self._friend()
         if self.at_("using"):
             return self._using(member=True)
         handler = self._MEMBER.get(self.peek().text)
@@ -790,6 +789,33 @@ class Parser(StmtParser):
                 decl.comment = self.tokens[self.at - 1].note
                 decl.hidden = self.hidden
         return found
+
+    def _friend(self) -> Function | None:
+        """Expose inline comparisons to Python containers as rich comparisons."""
+        start = self.at
+        self.take()
+        while self.at_("inline", "constexpr"):
+            self.take()
+        if self.at_("bool") and self.peek(1).text == "operator" and self.peek(2).text in (
+            "==", "!=", "<", ">", "<=", ">=",
+        ):
+            try:
+                func = self.function_or_variable()
+            except NoParse:
+                self.at = start
+            else:
+                if isinstance(func, Function) and self._same_class_comparison(func):
+                    func.friend_receiver = func.params.pop(0)
+                    func.const = True
+                    return func
+                return None
+        self._skip_friend()
+        return None
+
+    def _same_class_comparison(self, func: Function) -> bool:
+        return func.body is not None and len(func.params) == 2 and all(
+            p.ctype.name == self.classes[-1] and not p.ctype.pointer for p in func.params
+        )
 
     def _skip_friend(self) -> None:
         while not self.accept(";"):
