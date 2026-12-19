@@ -57,3 +57,32 @@ def test_an_object_compared_with_itself_is_its_own_address() -> None:
     assert same_address(one, one) is True
     assert same_address(one, other) is False
     assert same_address(one, None) is False
+
+
+#: What clang 17 prints of this program: the object's address, then the member the pointer
+#: the address was made back into names. Written by a program that hands an address out as
+#: text - as ``std::stringstream sstr; sstr << &reader;`` does in ROOT's own gtest
+#: ``branchobject`` - for a line an interpreter is asked to run.
+PRINTED_ADDRESS = r"""
+#include <cstdio>
+#include <sstream>
+struct Thing { int x = 3; };
+void show() {
+   Thing t;
+   std::stringstream sstr;
+   sstr << &t;
+   printf("%s\n", sstr.str().c_str());
+}
+"""
+
+
+def test_an_address_a_stream_wrote_is_the_object_cast_back_from_its_number(capsys) -> None:
+    """``(Thing *)n`` of the number ``os << &t`` wrote is the object *t* was: the address a
+    stream prints is the one :func:`pointer_at` finds the object under, so a program may write
+    an address into a line of C++ and have the interpreter make the very object of it."""
+    run_source(PRINTED_ADDRESS, "show.C")
+    address = int(capsys.readouterr().out.strip(), 16)
+    run_source('void read(Thing *p) { printf("%d\\n", p->x); }', "read.C", call=False)
+    run_source(f'void go() {{ Thing *p = (Thing *){address}; printf("%d\\n", p->x); }}',
+               "go.C")
+    assert capsys.readouterr().out == "3\n"

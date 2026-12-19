@@ -17,6 +17,7 @@ import sys
 from typing import Any as Any
 from typing import TextIO as TextIO
 
+from .cells import address_of
 from .printf import hexadecimal
 from .turns import STDERR, STDOUT, Turns
 
@@ -87,8 +88,13 @@ def stream_formatter(kind: type, writer: Any) -> None:
 
 def pointer_text(value: Any) -> str:
     """A pointer to an object as ``os << p`` writes it: its address, or ``0`` for a null one.
-    The translation calls it where the type says pointer, since what it holds is the object."""
-    return f"0x{id(value):x}" if value is not None else "0"
+    The translation calls it where the type says pointer, since what it holds is the object.
+
+    The address is the one :func:`pycxx.std.cells.address_of` gives, which remembers the object
+    under it: a program that writes an address out as text to have an interpreter cast it back
+    - ``sstr << &reader``, then ``*(TTreeReader*)0x…`` in a line of C++ - names that object.
+    """
+    return f"0x{address_of(value):x}" if value is not None else "0"
 
 
 def _formatter(value: Any) -> Any:
@@ -171,7 +177,7 @@ def _object_text(value: Any) -> str:
     if callable(inline):
         return str(inline())
     if type(value).__str__ is TEXTLESS:
-        return f"0x{id(value):x}"
+        return f"0x{address_of(value):x}"
     return str(value)
 
 
