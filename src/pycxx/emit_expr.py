@@ -1069,8 +1069,38 @@ class ExprEmitter(NameEmitter):
         if name is not None:
             step = f"({name} := {name} + {delta})"
             return (f"({step} - {delta})", P.ADD) if node.postfix else (step, P.ATOM)
+        if self._stepped_temporary(node):
+            # Nothing else can read what the call built, so the value is the step itself,
+            # prefix and postfix alike.
+            here = self.at(node.operand, P.ADD)
+            return f"({here} {node.op[0]} 1)", P.ADD
         helper = "postinc" if node.postfix else "preinc"
         return f"{helper}({self.reference(node.operand)}, {delta})", P.POSTFIX
+
+    def _stepped_temporary(self, node: Unary) -> bool:
+        """Is ``node``'s operand a temporary whose step is the value one on - an iterator a
+        library's call built, as ``--(arr.begin() + 2)`` is?
+
+        C++'s ``operator--`` is a member function, so it is callable on what a call built;
+        the step of a temporary nobody else can read is the step's value and nothing more.
+        A number is never stepped so, and a class of the program's own is left to
+        :meth:`reference`, whose answer - a reference the operator's own step writes
+        through - the translation has no way to keep.
+        """
+        if isinstance(node.operand, (Name, Index, Member)):
+            return False
+        if isinstance(node.operand, Unary) and node.operand.op == "*":
+            return False
+        if self.reader_reference(node.operand) is not None:
+            return False
+        found = self.typeof(node.operand)
+        if found is None:
+            # Nothing the program declares has a type here, so what the call built is the
+            # library's - an iterator, or the position of one.
+            return isinstance(node.operand, (Binary, Call))
+        if found.arithmetic or found.pointer or found.dims:
+            return False
+        return found.name not in self.program.classes
 
     def _atomic_step(self, node: Unary) -> Out | None:
         """``n++`` of an atomic, where its value is used: one change of the value it keeps, which
