@@ -75,3 +75,19 @@ def test_duration_cast_recounts_in_the_tick_asked_for(capsys) -> None:
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "1\n"
+
+
+def test_a_task_can_scale_a_duration_literal_by_its_thread_number(capsys) -> None:
+    source = r"""
+    #include <chrono>
+    #include <cstdio>
+    using namespace std::chrono_literals;
+    void p() {
+       unsigned int id = 7;
+       auto delay = id * 1us;
+       auto fraction = 3ms * 1.5;
+       printf("%lld %.1f\n", (long long)delay.count(), fraction.count());
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "7 4.5\n"

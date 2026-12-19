@@ -70,19 +70,18 @@ def test_clamp_answers_the_nearer_bound(capsys) -> None:
     assert capsys.readouterr().out == "5 1 10\n"
 
 
-def test_std_remove_of_one_argument_still_removes_a_file(capsys) -> None:
+def test_std_remove_of_one_argument_still_removes_a_file(capsys, tmp_path, monkeypatch) -> None:
     """``std::remove(path)`` is <cstdio>'s, untouched by the algorithm of the same name."""
-    from pathlib import Path
-
-    scratch = Path("/tmp/pycxx-wt/scratch")
-    scratch.mkdir(exist_ok=True)
-    (scratch / "gone.txt").write_text("x")
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "gone.txt"
+    target.write_text("x")
     source = r"""
     #include <cstdio>
-    void p() { printf("%d\n", std::remove("/tmp/pycxx-wt/scratch/gone.txt")); }
+    void p() { printf("%d\n", std::remove("gone.txt")); }
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "0\n"
+    assert not target.exists()
 
 
 def test_next_and_prev_step_a_containers_iterator(capsys) -> None:

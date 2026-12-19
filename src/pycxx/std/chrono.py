@@ -56,6 +56,17 @@ class Duration:
     def total_seconds(self) -> float:
         return self.seconds
 
+    def __mul__(self, factor: Any) -> Duration:
+        """Scaling a duration preserves its tick and promotes a fractional multiplier."""
+        from numbers import Integral, Real
+
+        if not isinstance(factor, Real):
+            return NotImplemented
+        return Duration(self.count() * factor, self.period,
+                        self.real or not isinstance(factor, Integral))
+
+    __rmul__ = __mul__
+
     def __add__(self, other: Any) -> Duration:
         return self._combined(self.seconds + _seconds(other), other)
 
