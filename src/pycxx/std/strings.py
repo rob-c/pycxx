@@ -218,7 +218,7 @@ def to_string(value: Any) -> str:
 
 def char_at(text: Any, index: Any) -> int:
     """``s[i]`` of a string, as the ``char`` - a number - C++ gives; of a buffer, the byte
-    there, a NUL or past one included.
+    there, a NUL or past one included - and of an object's bytes, the member starting there.
 
     At a string's end the answer is the NUL C++ defines ``operator[]`` to read there,
     which a C loop over a ``char *`` ends on. Past the end - where ``at()`` throws
@@ -226,6 +226,12 @@ def char_at(text: Any, index: Any) -> int:
     libstdc++'s sentence rather than inventing the zero no C++ read is defined to give.
     """
     if isinstance(text, CharBuffer):
+        return int(text[int(index)])
+    from .cells import ObjectBytes
+
+    if isinstance(text, ObjectBytes):
+        # ``*(char *)((char *)obj + off)``: the object's byte at that offset, which is its
+        # member's value - a class's own bytes are the members starting there.
         return int(text[int(index)])
     string = cstr(text)
     at = int(index)
