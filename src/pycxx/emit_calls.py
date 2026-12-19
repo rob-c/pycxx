@@ -789,6 +789,17 @@ class CallEmitter(ExprEmitter):
         container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
         return f"unique_range({container}, {start}, {stop})", P.POSTFIX
 
+    def _step(self, func: Name, node: Call) -> Out | None:
+        """``std::next(it, n)``/``std::prev(it, n)``: a container's iterator stepped along -
+        the array-pointer form is the iterator-results design item, and refuses here."""
+        if not node.args or self._container_end(node.args[0]) is None:
+            raise self.refuse(
+                f"std::{func.last} of an iterator this translator cannot step", node
+            )
+        count = self.value(node.args[1]) if len(node.args) > 1 else "1"
+        stepped = f"-{count}" if func.last == "prev" else count
+        return f"stepped_iterator({self.value(node.args[0])}, {stepped})", P.POSTFIX
+
     def _clamp(self, func: Name, node: Call) -> Out | None:
         """``std::clamp(v, lo, hi)``: the value, or the nearer bound."""
         if len(node.args) != 3:
@@ -960,6 +971,8 @@ class CallEmitter(ExprEmitter):
         "remove": _remove,
         "unique": _unique,
         "clamp": _clamp,
+        "next": _step,
+        "prev": _step,
         "getline": _getline_value,
     }
 

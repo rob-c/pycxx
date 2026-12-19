@@ -65,6 +65,7 @@ from pycxx.std.objects import set_item as set_item
 from pycxx.std.objects import size_of as size_of
 from pycxx.std.objects import sort_range as sort_range
 from pycxx.std.objects import sorted_range as sorted_range
+from pycxx.std.objects import stepped_iterator as stepped_iterator
 from pycxx.std.objects import throw as throw
 from pycxx.std.objects import unique_range as unique_range
 from pycxx.std.objects import upper_bound_range as upper_bound_range
@@ -105,6 +106,7 @@ __all__ = [
     "lower_bound_range",
     "none_of_range",
     "remove_range",
+    "stepped_iterator",
     "unique_range",
     "upper_bound_range",
     "fill_n_at",

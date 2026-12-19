@@ -65,6 +65,7 @@ __all__ = [
     "upper_bound_range",
     "binary_search_range",
     "remove_range",
+    "stepped_iterator",
     "unique_range",
     "clamp",
     "fill_n_at",
@@ -1178,6 +1179,12 @@ def unique_range(container: Any, start: Any, stop: Any) -> int:
             kept += 1
             container[kept] = container[index]
     return kept + 1 if end > int(start) else int(start)
+
+
+def stepped_iterator(iterator: Any, count: Any = 1) -> Any:
+    """``std::next(it, n)`` and ``std::prev(it, n)``: the iterator that many along - the
+    stepping a container's iterator answers, of the iterators the runtime walks."""
+    return iterator + int(count)
 
 
 def clamp(value: Any, low: Any, high: Any) -> Any:

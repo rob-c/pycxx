@@ -83,3 +83,20 @@ def test_std_remove_of_one_argument_still_removes_a_file(capsys) -> None:
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "0\n"
+
+
+def test_next_and_prev_step_a_containers_iterator(capsys) -> None:
+    """``std::next(v.begin(), n)`` and ``std::prev(v.end())`` step the iterator the
+    runtime walks; the array-pointer form is the iterator-results design item."""
+    source = r"""
+    #include <iterator>
+    #include <vector>
+    #include <cstdio>
+    void p() {
+       std::vector<int> v{1, 2, 3};
+       printf("%d %d %d\n", *std::next(v.begin()), *std::next(v.begin(), 2),
+              *std::prev(v.end()));
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "2 3 3\n"
