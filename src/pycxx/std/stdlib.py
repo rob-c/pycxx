@@ -27,7 +27,7 @@ _builtin_hash = hash
 
 __all__ = ["numeric_limits", "remove", "rename", "getenv", "smart_pointer", "rand", "srand",
            "RAND_MAX", "complex_type", "atomic_type", "integral_constant", "true_type",
-           "false_type"]
+           "false_type", "norm", "conj", "polar"]
 
 #: ``RAND_MAX``: the largest number ``rand`` gives.
 RAND_MAX = 0x7FFFFFFF
@@ -434,6 +434,41 @@ COMPLEX_MATH: dict[str, Callable[[Any, tuple[Any, ...]], Any]] = {
 #: The two of each pair of the trigonometric and hyperbolic functions.
 COMPLEX_NAMES_SINE = {"sin": "sin", "cos": "cos"}
 COMPLEX_NAMES_HYPERBOLIC = {"sinh": "sinh", "cosh": "cosh"}
+
+
+def norm(value: Any) -> Any:
+    """``std::norm(z)``: the squared magnitude of a complex - of a real number, its square.
+
+    The arithmetic functions of ``<cmath>`` reach the complex ones by the type of
+    their argument, but ``std::norm`` has no such neighbour: a translated
+    ``std::norm(c)`` is a call here, so the complex is found by looking at it.
+    """
+    if isinstance(value, _Complex):
+        return complex_math("norm", value)
+    number = float(value)
+    return number * number
+
+
+def conj(value: Any) -> Any:
+    """``std::conj(z)``: the complex with the imaginary part's sign turned over.
+
+    C++'s overload of a real number makes a complex of it first, as this does.
+    """
+    if isinstance(value, _Complex):
+        return complex_math("conj", value)
+    return complex_math("conj", complex_type("double")(value))
+
+
+def polar(rho: Any, theta: Any = 0.0) -> Any:
+    """``std::polar(rho, theta)``: the complex of that magnitude at that angle.
+
+    The width follows the magnitude, as C++'s overloads do: a single-precision
+    magnitude gives a ``complex<float>`` with single-precision parts.
+    """
+    narrow = isinstance(rho, np.floating) and np.dtype(type(rho)).itemsize == 4
+    width = "float" if narrow else "double"
+    size, angle = float(rho), float(theta)
+    return complex_type(width)(size * math.cos(angle), size * math.sin(angle))
 
 
 #: The functions of ``<complex>`` a complex argument dispatches to
