@@ -46,7 +46,8 @@ STD = {
     **{
         name: name
         for name in """cout cerr clog endl flush fixed scientific left right
-        boolalpha noboolalpha hex dec oct showpos noshowpos setw setprecision setfill
+        boolalpha noboolalpha hex dec oct showpos noshowpos uppercase nouppercase setw
+        setprecision setfill
         defaultfloat ostringstream ofstream ifstream istringstream sqrt cbrt exp exp2 expm1 log
         log10 log2 log1p pow sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh fabs
         floor ceil trunc fmod remainder hypot erf erfc tgamma lgamma isnan isinf isfinite copysign

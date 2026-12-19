@@ -21,7 +21,7 @@ from typing import Any as Any
 from .streams import IOSTATE, Manipulator
 
 __all__ = ["istream", "ifstream", "istringstream", "stream_after", "extracted", "find_if",
-           "stream_rest"]  # fmt: skip
+           "quoted_extract", "stream_rest"]  # fmt: skip
 #: The whitespace ``>>`` reads through, which the sentry C++'s extraction
 #: constructs skips before a value: the blank characters ``<cctype>`` names.
 BLANKS = re.compile(r"\s*")
@@ -257,6 +257,14 @@ def getline_into(stream: Any, target: Any, count: int, delimiter: Any) -> Any:
             target[: len(encoded)] = encoded
             if len(encoded) < len(target):
                 target[len(encoded)] = 0
+        elif hasattr(target, "shape"):
+            # ``char buf[n]`` - once the dialect counts getline among its buffer methods -
+            # and ``new char[n]``: memory a ``char*`` points into, which the line is
+            # written into in place, bytes and the NUL C++ ends one behind them, by the
+            # same write ``strcpy`` uses.
+            from .buffers import text_into
+
+            text_into(target, text)
         elif isinstance(target, list):
             chars = list(text)
             target[: len(chars)] = chars
@@ -283,6 +291,50 @@ def extracted(stream: Any, current: Any, ctype: str) -> Any:
         stream.setstate(IOSTATE["failbit"])
         return current
     return stream.extract(ctype)
+
+
+def quoted_extract(stream: Any, current: Any, delimiter: str = '"', escape: str = "\\") -> Any:
+    """``in >> std::quoted(s)``: the quoted form read and stored in ``s`` - the
+    delimiter, and every delimiter and escape inside it escaped, taken back off -
+    the form ``<< std::quoted(s)`` writes, so a value written and read back round-trips.
+
+    A stream that has already failed or ended stores nothing, as the sentry every
+    extraction reads through; a text that does not open with its delimiter fails the
+    stream and stores nothing; and one that ends before the delimiter closes fails it
+    at the end of the file.
+    """
+    if stream.failed or stream.eof():
+        stream.setstate(IOSTATE["failbit"])
+        return current
+    stream.skip_whitespace()
+    if stream.eof():
+        stream.setstate(IOSTATE["failbit"])
+        return current
+    text, at = stream._text, stream._at
+    if at >= len(text) or text[at] != delimiter:
+        stream._at = min(at + 1, len(text))  # the delimiter C++'s own read takes
+        stream.setstate(IOSTATE["failbit"])
+        return current
+    chars: list[str] = []
+    at += 1
+    taken = False
+    while at < len(text):
+        char = text[at]
+        at += 1
+        if char == delimiter:
+            taken = True
+            break
+        if char == escape and at < len(text):
+            char = text[at]  # the escaped character itself, whatever it was
+            at += 1
+        chars.append(char)
+    stream._at = at
+    if not taken:
+        stream.setstate(IOSTATE["failbit"] | IOSTATE["eofbit"])
+        return current
+    if at >= len(text):
+        stream._eof = True  # the closing delimiter was the last of the text
+    return "".join(chars)
 
 
 def stream_after(stream: Any, *stored: Any) -> Any:

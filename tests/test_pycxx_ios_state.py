@@ -222,3 +222,126 @@ def test_a_fstream_writes_where_reading_left_its_one_position(tmp_path, capsys) 
     run_source(source, "both.C")
     assert capsys.readouterr().out == "abcdef\nabcdef\n"
     assert path.read_text() == "abcdef\nXY\n"
+
+
+def test_uppercase_capitals_the_digits_and_the_float_letters_and_nothing_else(capsys) -> None:
+    """``std::uppercase`` capitals the hexadecimal digits and the letters of a
+    floating form - and neither the words ``boolalpha`` writes nor any string, as the
+    reference machine's library prints them - and ``nouppercase`` takes it back."""
+    source = r"""
+    #include <sstream>
+    void capitals() {
+       std::ostringstream o;
+       o << std::uppercase << std::hex << 255 << " " << 1.5e100 << " "
+         << std::string("mixed Case") << " " << std::boolalpha << true << " " << std::oct << 9;
+       printf("%s\n", o.str().c_str());
+       std::ostringstream p;
+       p << std::uppercase << std::hex << 255;
+       p << std::nouppercase << 255;
+       printf("%s\n", p.str().c_str());
+    }
+    """
+    run_source(source, "capitals.C")
+    assert capsys.readouterr().out == "FF 1.5E+100 mixed Case true 11\nFFff\n"
+
+
+def test_quoted_round_trips_its_quotes_and_escapes(capsys) -> None:
+    """``<< std::quoted(s)`` writes the text inside its delimiters with every delimiter
+    and escape escaped, and ``>> std::quoted(s)`` takes that form back off - the
+    round trip a value written to a stream and read back relies on."""
+    source = r"""
+    #include <sstream>
+    #include <iomanip>
+    void quotes() {
+       std::ostringstream o;
+       o << std::quoted(std::string("he said \"hi\""));
+       printf("%s\n", o.str().c_str());
+       std::istringstream in("\"hello world\"");
+       std::string s;
+       in >> std::quoted(s);
+       printf("%s %d\n", s.c_str(), (int)in.fail());
+    }
+    """
+    run_source(source, "quotes.C")
+    assert capsys.readouterr().out == "\"he said \\\"hi\\\"\"\nhello world 0\n"
+
+
+def test_setf_without_a_mask_leaves_the_base_decimal(capsys) -> None:
+    """``o.setf(std::ios_base::hex)`` with no mask sets the bit beside ``dec`` and not
+    in place of it, and C++'s number writer, asked for a basefield holding two bits,
+    writes neither - the decimal the reference machine's library prints."""
+    source = r"""
+    #include <sstream>
+    void plain() {
+       std::ostringstream o;
+       o.setf(std::ios_base::hex);
+       o << 255;
+       printf("%s\n", o.str().c_str());
+    }
+    """
+    run_source(source, "plain.C")
+    assert capsys.readouterr().out == "255\n"
+
+
+def test_std_ws_skips_the_leading_blanks_without_failing_the_stream(capsys) -> None:
+    """``in >> std::ws >> s`` reads the word past the blanks, and the sentry's
+    whitespace skip is not a read that fails - the stream stays good, where an
+    extraction that ran out of text would have set the fail bit."""
+    source = r"""
+    #include <sstream>
+    #include <string>
+    void blanks() {
+       std::istringstream in("   hello");
+       std::string s;
+       in >> std::ws >> s;
+       printf("%s %d\n", s.c_str(), (int)in.fail());
+    }
+    """
+    run_source(source, "blanks.C")
+    assert capsys.readouterr().out == "hello 0\n"
+
+
+def test_a_stringstream_reads_back_what_it_wrote(capsys) -> None:
+    """``std::stringstream`` is both directions of one buffer: ``>>`` reads what ``<<``
+    wrote, ``str(text)`` begins the buffer again, and ``seekg(0)`` rewinds the reading
+    position over what is already there - the three ways a program goes back over it."""
+    source = r"""
+    #include <sstream>
+    #include <string>
+    void bothways() {
+       std::stringstream ss;
+       ss << "17 half";
+       int a; std::string b;
+       ss >> a >> b;
+       printf("%d,%s\n", a, b.c_str());
+       std::stringstream st;
+       st.str("5 6");
+       int x, y;
+       st >> x >> y;
+       printf("%d\n", x + y);
+       std::stringstream su;
+       su << "xyz";
+       su.seekg(0);
+       std::string s;
+       su >> s;
+       printf("%s\n", s.c_str());
+    }
+    """
+    run_source(source, "bothways.C")
+    assert capsys.readouterr().out == "17,half\n11\nxyz\n"
+
+
+def test_member_getline_writes_the_line_into_the_char_buffer() -> None:
+    """``in.getline(buf, n)`` writes the line into the memory ``char buf[n]`` is - the
+    buffer the ROOT dialect's buffer methods make of the array, with the NUL that ends
+    a C string behind it - and a second call reads the second line, as the member's
+    own position moves."""
+    from pycxx.std.istreams import istringstream
+    from pycxx.std.objects import array
+
+    stream = istringstream("alpha\nbeta\n")
+    first, second = array("char", 80), array("char", 80)
+    assert stream.getline(first, 80) is stream and str(first) == "alpha"
+    assert stream.getline(second, 80) is stream and str(second) == "beta"
+    assert first[5] == 0  # the NUL that ends the C string, one behind its letters
+    assert not stream.fail() and not stream.eof()  # the last delimiter was found, not the end
