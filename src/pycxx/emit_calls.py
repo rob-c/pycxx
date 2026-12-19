@@ -208,13 +208,27 @@ class CallEmitter(ExprEmitter):
         return ", ".join(built)
 
     def _text_of_characters(self, ctype: CType, args: list[Expr]) -> str | None:
-        """``TString s('a')`` and ``s('a', 3)`` of one of the dialect's string classes: the text
-        C++ fills it with, where the character alone is a number like any other here."""
-        if not 1 <= len(args) <= 2 or ctype.pointer or ctype.name not in active().string_classes:
+        """``TString s('a')``, ``s('a', 3)`` and ``s(3, 'a')`` of one of the dialect's string
+        classes: the text C++ fills it with, where the character alone is a number like any
+        other here.  The standard's two-argument forms are the character ``n`` times and,
+        the other way round, the character repeated ``n`` times.
+        """
+        if not 1 <= len(args) <= 2 or ctype.pointer:
+            return None
+        if ctype.name not in active().string_classes and not ctype.is_string:
             return None
         found = self.typeof(args[0])
-        if found is None or not found.is_char:
+        if found is None:
             return None
+        if not found.is_char:
+            # ``std::string(count, c)``: ``c`` written out ``count`` times.
+            if len(args) != 2:
+                return None
+            repeated = self.typeof(args[1])
+            counted = self.typeof(args[0])
+            if repeated is None or not repeated.is_char or counted is None or not counted.integral:
+                return None
+            return f"chr({self.value(args[1])}) * {self.at(args[0], P.MUL + 1)}"
         times = f" * {self.at(args[1], P.MUL + 1)}" if len(args) == 2 else ""
         return f"chr({self.value(args[0])}){times}"
 
