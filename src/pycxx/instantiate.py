@@ -34,13 +34,17 @@ from typing import Any as Any
 from .ctype import CType as CType
 from .errors import Refusal as Refusal
 from .errors import Where as Where
+from .nodes import Binary as Binary
 from .nodes import Call as Call
 from .nodes import ClassDecl as ClassDecl
+from .nodes import Comma as Comma
 from .nodes import Expr as Expr
+from .nodes import Fold as Fold
 from .nodes import Function as Function
 from .nodes import Literal as Literal
 from .nodes import Name as Name
 from .nodes import Node as Node
+from .nodes import Pack as Pack
 from .nodes import Typedef as Typedef
 from .nodes import VarDecl as VarDecl
 from .parse_types import defaulted as defaulted
@@ -96,6 +100,10 @@ def argument_text(arg: Any, spellings: dict[str, str], program: Any) -> str | No
         return type_spelling(arg, spellings, program)
     if isinstance(arg, Literal) and arg.kind == "bool":
         return "true" if arg.value else "false"
+    if isinstance(arg, (list, tuple)):
+        # A pack's own arguments, which a parameter's type spells as its tail.
+        texts = [argument_text(one, spellings, program) for one in arg]
+        return None if None in texts else ", ".join(str(text) for text in texts)
     value = constant(arg, program)
     return str(value) if value is not None else None
 
@@ -363,7 +371,7 @@ class Templates:
         if written is not None:
             made = copied(written, {})
         else:
-            made = copied(func, self.templated(func, bindings))
+            made = copied(folded_out(func, bindings), self._unpacked(func, bindings))
         made.name, made.template, made.values, made.defaults = key, None, [], []
         made.specialises = None
         self.functions[key] = made
@@ -508,6 +516,13 @@ class Templates:
         for name in func.class_templates:
             found[name] = TemplateBinding(bindings[name].name)
         return found
+
+    def _unpacked(self, func: Function, bindings: Bindings) -> Bindings:
+        """The bindings a copy of ``func``'s body is written with: the fold expressions over
+        each parameter pack already written out by :func:`folded_out`, so the pack - whose
+        arguments no single name stands for - is no longer there to be put in."""
+        found = self.templated(func, bindings)
+        return {name: value for name, value in found.items() if not _is_pack(value)}
 
     def typed(self, bindings: Bindings) -> Bindings:
         """``bindings`` with the types each class of the program's given for a parameter
@@ -828,16 +843,177 @@ def _match_args(
 ) -> bool:
     """The argument's own head and slots against the pattern's, the spare trailing
     parameters settled, and each remaining pair matched recursively."""
+    name, args = _sequence_args(name, args)
     # The spare trailing parameters go unmatched: the argument carries no slot for them.
     spare = _vacuous_tail(pattern, args, params, vacuous)
-    count = len(args) if spare is not None else len(pattern.args)
-    shape = (pattern.name, pattern.pointer, pattern.const, count)
+    packed = _packed_slot(pattern.args)
+    count = len(pattern.args) if packed is None else packed
+    if spare is not None:
+        count = len(args)
+    # A pack's slot stands for however many arguments its tail is, so only the slots
+    # before it are compared one for one.
+    slots = len(args) if spare is not None or packed is not None else count
+    shape = (pattern.name, pattern.pointer, pattern.const, slots)
     if shape != (name, arg.pointer, arg.const, len(args)):
         return False
-    pairs = zip(pattern.args[:count], args, strict=True)
+    pairs = zip(pattern.args[:count], args[:count], strict=True)
     if not all(match(p, a, params, found, known, vacuous) for p, a in pairs):
         return False
+    if packed is not None and not _match_pack(pattern.args[packed], args[packed:], params, found):
+        return False
     return all(_settle(one, held, found) for one, held in spare or ())
+
+
+def _is_pack(value: Any) -> bool:
+    """Is ``value`` the arguments a call gave a parameter pack, rather than one class
+    template - a ``TemplateBinding``, which is a tuple but stands for a single template's
+    own head, not a list of arguments?"""
+    return isinstance(value, list) or (
+        isinstance(value, tuple) and not isinstance(value, TemplateBinding)
+    )
+
+
+def _packed_slot(slots: list[Any]) -> int | None:
+    """Where a template's type spells its parameter pack, ``N...`` of
+    ``std::integer_sequence<int, N...>`` - the tail's own arguments fill it."""
+    if slots and isinstance(slots[-1], Pack):
+        return len(slots) - 1
+    return None
+
+
+def _match_pack(pattern: Any, values: list[Any], params: set[str], found: Bindings) -> bool:
+    """``N...`` against the arguments a pack's tail stands for: ``N`` is all of them, which
+    is what a fold or an expansion writes out one at a time."""
+    item = pattern.item
+    name = item.name if isinstance(item, CType) and not item.args else None
+    if isinstance(item, Name) and len(item.parts) == 1:
+        name = item.last
+    if name is not None and name in params:
+        return _settle(name, list(values), found)
+    return False
+
+
+#: The standard's sequences of integers: ``make_integer_sequence<int, 3>`` *is*
+#: ``integer_sequence<int, 0, 1, 2>``, and ``make_index_sequence`` the same over ``size_t``.
+SEQUENCE_OF = {
+    "std::make_integer_sequence": None,
+    "std::make_index_sequence": CType("unsigned long"),
+}
+
+
+def _sequence_args(name: str, args: list[Any]) -> tuple[str, list[Any]]:
+    """An argument's head and slots, a ``make_integer_sequence`` written out as the
+    ``integer_sequence`` it is - which is how a parameter spelled ``integer_sequence<int,
+    N...>`` reads the tail it must fill."""
+    if name not in SEQUENCE_OF or len(args) != (1 if SEQUENCE_OF[name] is not None else 2):
+        return name, args
+    element = SEQUENCE_OF[name] or args[0]
+    count = args[0] if SEQUENCE_OF[name] is not None else args[1]
+    length = constant(count, None) if not isinstance(count, int) else count
+    if not isinstance(length, int) or length < 0:
+        return name, args
+    return "std::integer_sequence", [element, *range(length)]
+
+
+# -- folds -----------------------------------------------------------------------
+
+
+def folded_out(node: Any, bindings: Bindings) -> Any:
+    """``node`` with each fold over a parameter pack ``bindings`` gives the arguments of
+    written out as the operator applied across them, which is what C++ makes of the fold.
+
+    A Python expression cannot be the fold itself: the pack is one name there, and the
+    operator is written once. So the fold is written out where the arguments are known, and
+    one a call has not given is left for the run, which is where a template written once for
+    every set of arguments reads its pack.
+
+    A part of the tree that holds no fold is the node it already was, so a copy is made only
+    of what a fold changed.
+    """
+    if isinstance(node, Fold):
+        return _fold_written(node, bindings)
+    if isinstance(node, (list, tuple)):
+        items = [folded_out(item, bindings) for item in node]
+        unchanged = all(new is old for new, old in zip(items, node, strict=True))
+        return node if unchanged else type(node)(items)
+    if isinstance(node, Node):
+        changes = {
+            item.name: folded_out(getattr(node, item.name), bindings)
+            for item in dataclasses.fields(node)
+            if item.name != "where"
+        }
+        if all(getattr(node, name) is value for name, value in changes.items()):
+            return node
+        return dataclasses.replace(node, **changes)
+    return node
+
+
+def _fold_written(fold: Fold, bindings: Bindings) -> Expr:
+    """The expression ``fold`` is with the arguments of its pack put in, or the fold itself
+    where the pack has none yet."""
+    ends = ((fold.pattern, fold.init, fold.right), (fold.init, fold.pattern, False))
+    for pattern, init, right in ends:
+        named = _pack_named(pattern, bindings)
+        if named is None:
+            continue
+        alone = {key: value for key, value in bindings.items() if key != named}
+        items = [
+            folded_out(copied(pattern, {**alone, named: value}), alone)
+            for value in bindings[named]
+        ]
+        return _operated(fold, items, init, right)
+    return fold
+
+
+def _pack_named(node: Any, bindings: Bindings) -> str | None:
+    """The one parameter pack ``node`` names that a call has given arguments, if it names
+    exactly one: a fold over two packs at once is left for the run."""
+    if node is None:
+        return None
+    from .program import walk  # here and not above: program imports this module
+
+    named = {
+        name
+        for part in walk(node)
+        if isinstance(part, Name)
+        for name in part.parts
+        if _is_pack(bindings.get(name))
+    }
+    return named.pop() if len(named) == 1 else None
+
+
+def _operated(fold: Fold, items: list[Expr], init: Expr | None, right: bool) -> Expr:
+    """The operator applied across ``items``, grouping from the end ``right`` names, with
+    ``init`` at that end where the fold gives one - and the operator's identity where the
+    pack is empty and there is none."""
+    if fold.op == ",":
+        # The comma operator's value is its last operand, and its order is written order.
+        ordered = list(items) if init is None else ([init, *items] if right else [*items, init])
+        return Comma(fold.where, ordered) if ordered else _nothing(fold)
+    if not items:
+        return init if init is not None else _nothing(fold)
+    total = _grouped(fold, items, right)
+    if init is None:
+        return total
+    if right:
+        return Binary(fold.where, fold.op, init, total)
+    return Binary(fold.where, fold.op, total, init)
+
+
+def _grouped(fold: Fold, items: list[Expr], right: bool) -> Expr:
+    """``a op (b op c)`` or ``(a op b) op c``: which operand an operator that does not
+    associate is grouped with."""
+    total = items[-1] if right else items[0]
+    rest = items[:-1] if right else items[1:]
+    for item in reversed(rest) if right else rest:
+        one, other = (item, total) if right else (total, item)
+        total = Binary(fold.where, fold.op, one, other)
+    return total
+
+
+def _nothing(fold: Fold) -> Expr:
+    """What an empty fold of the comma operator is: no value at all."""
+    return Literal(fold.where, "null", None, "void")
 
 
 def _vacuous_tail(
@@ -982,10 +1158,10 @@ def deduce_call(
     ``f<double>`` whose parameter is ``const T&`` takes a double and refuses a set."""
     names = list(func.template or [])
     params = set(names)
-    if len(explicit) > len(names) and not any(p.pack for p in func.params):
+    if len(explicit) > len(names) and not _packs_arguments(func):
         return None
     vacuous = _vacuous_parameters(func, set(names[len(explicit) :]))
-    fixed = dict(zip(names, explicit, strict=False))
+    fixed = _written_arguments(func, names, explicit)
     found: Bindings = fixed.copy()
     for param, kind in zip(func.params, given, strict=False):
         pattern = _parameter_pattern(param.ctype)
@@ -998,6 +1174,26 @@ def deduce_call(
         if not match(pattern, arg, params, found, known, vacuous):
             return None
     return _defaulted(names, func.defaults, found)
+
+
+def _packs_arguments(func: Function) -> bool:
+    """May a call give ``func`` more arguments than it has template parameters, one of them
+    being a pack: ``f<1, 2, 3>()`` of ``template <int... N>``."""
+    return any(one.pack for one in func.values) or any(param.pack for param in func.params)
+
+
+def _written_arguments(func: Function, names: list[str], explicit: list[Any]) -> Bindings:
+    """Each of a template's parameters given the argument the call wrote for it, a pack's
+    own given every argument from its place to the last."""
+    packs = {one.name for one in func.values if one.pack}
+    fixed: Bindings = {}
+    for index, name in enumerate(names):
+        if name in packs:
+            fixed[name] = list(explicit[index:])
+            break
+        if index < len(explicit):
+            fixed[name] = explicit[index]
+    return fixed
 
 
 def _fixed_number(fixed: Any, param: CType, arg: CType) -> bool:
@@ -1039,6 +1235,8 @@ def _argument_type(kind: CType, param: CType) -> CType:
 
 def _mentions(ctype: Any, params: set[str]) -> bool:
     """Does a parameter's type name one of the template parameters still to be deduced?"""
+    if isinstance(ctype, Pack):
+        return _mentions(ctype.item, params)
     if isinstance(ctype, CType):
         if ctype.name in params or any(_mentions(arg, params) for arg in ctype.args):
             return True
@@ -1094,7 +1292,7 @@ def _names_it(body: Node, walk: Any, name: str) -> bool:
 
 def _named_there(value: Any, name: str) -> bool:
     """Does one field of a node name ``name`` - a type, a name, or either inside a list?"""
-    if isinstance(value, (CType, Name)):
+    if isinstance(value, (CType, Name, Pack)):
         return _mentions(value, {name})
     if isinstance(value, (list, tuple)):
         return any(_named_there(one, name) for one in value)

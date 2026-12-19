@@ -22,6 +22,7 @@ from .cursor import Cursor as Cursor
 from .cursor import NoParse as NoParse
 from .dialect import active as active
 from .nodes import Literal as Literal
+from .nodes import Pack as Pack
 from .substitute import aliased as aliased
 
 __all__ = ["TypeParser", "Specifiers", "defaulted"]
@@ -261,26 +262,31 @@ class TypeParser(Cursor):
     def _template_arg(self) -> Any:
         """One template argument: a type, or a value - and a name the program declared an
         integral constant *is* the number it stands for: ``SMatrix<double, N, N>`` with
-        ``constexpr int N = 5`` as much as an enumerator, which C++ folds here."""
+        ``constexpr int N = 5`` as much as an enumerator, which C++ folds here.
+
+        ``integer_sequence<int, N...>`` writes a template's own parameter pack as an
+        argument, which is kept marked: a call's arguments fill it with the tail they
+        give the pack, and a fold over it applies the operator to each in turn.
+        """
         if self.peek().kind == "id" and self.peek(1).is_(",", ">", ">>"):
             known = self.integer_constants.get(self.peek().text)
             if known is not None:
                 return Literal(self.take().where, "int", known, "int")
         found = self.trial(self._typed_arg)
-        if found is not None:
-            return found
-        value = self.constant()
-        # ``integer_sequence<int, N...>``: a value argument that is a pack's own expansion,
-        # which a template parameter's type may spell as the type argument it expands to.
-        self.accept("...")
-        return value
+        return self._expanded(found if found is not None else self.constant())
+
+    def _expanded(self, argument: Any) -> Any:
+        """``argument``, marked as a pack's expansion where a ``...`` follows it."""
+        where = self.where
+        if not self.accept("..."):
+            return argument
+        return Pack(where, argument)
 
     def _typed_arg(self) -> CType:
         ctype = self.type_id()
         self.split_shift()
         if not self.at_(",", ">", "..."):
             raise NoParse
-        self.accept("...")
         if ctype.name == "std::function":
             # A ``std::function<S>`` a template holds its elements as is the callable the
             # engine already writes for a function pointer: what the elements are is that

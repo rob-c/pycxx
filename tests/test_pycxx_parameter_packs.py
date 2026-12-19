@@ -9,7 +9,7 @@ the pack expands to is kept by its name until a call says how many values there 
 from __future__ import annotations
 
 from pycxx.dialect import Dialect, using
-from pycxx.nodes import Function, Name
+from pycxx.nodes import Function, Name, Pack
 from pycxx.parse_decl import parse
 from pycxx.preprocessor import preprocess
 
@@ -32,8 +32,12 @@ def test_a_parameter_whose_type_names_a_pack_keeps_the_expansion_the_pack_is() -
     ctype = params[1].ctype
     assert ctype.name == "std::integer_sequence"
     assert ctype.args[0].name == "int"
-    assert isinstance(ctype.args[1], Name)
-    assert ctype.args[1].parts == ["N"]
+    #: The ``...`` is kept: a call's tail fills the pack, and the expansion marked here is
+    #: what a fold over those arguments writes out - a bare name would be no expansion at
+    #: all, indistinguishable from ``integer_sequence<int, N>`` of a single value.
+    assert isinstance(ctype.args[1], Pack)
+    assert isinstance(ctype.args[1].item, Name)
+    assert ctype.args[1].item.parts == ["N"]
 
 
 def test_a_parameter_named_after_a_pack_its_type_expands_reads_as_it_did_before() -> None:

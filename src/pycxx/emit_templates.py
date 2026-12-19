@@ -30,6 +30,8 @@ from __future__ import annotations
 from collections.abc import Callable as Callable
 from typing import Any as Any
 
+from .base import Out as Out
+from .base import P as P
 from .ctype import CType as CType
 from .emit_classes import ClassEmitter as ClassEmitter
 from .emit_funcs import _ordered as _ordered
@@ -39,9 +41,12 @@ from .instantiate import deduce_call as deduce_call
 from .instantiate import most_specialised as most_specialised
 from .instantiate import ordering_pattern as ordering_pattern
 from .nodes import Call as Call
+from .nodes import Expr as Expr
+from .nodes import Fold as Fold
 from .nodes import Function as Function
 from .nodes import Member as Member
 from .nodes import Name as Name
+from .program import walk as walk
 from .substitute import substituted as substituted
 from .symbols import Scope as Scope
 from .symbols import Symbol as Symbol
@@ -368,6 +373,31 @@ class TemplateEmitter(ClassEmitter):
         while scope.parent is not None:
             scope = scope.parent
         return scope
+
+    # -- folding a pack ----------------------------------------------------------
+
+    def expr(self, node: Any) -> Out:
+        """A fold expression, whose pack is one the copy of a template's body has not
+        written out: only a template the call's arguments leave unknown still holds one."""
+        if isinstance(node, Fold):
+            return self._fold_over(node)
+        return super().expr(node)
+
+    def _fold_over(self, node: Fold) -> Out:
+        """``(pattern, ...)`` of a pack the call's arguments do not give: the run writes the
+        pattern out for each argument of the pack, as it writes ``pattern...``, and
+        ``comma`` is the comma operator's value - the last one's.
+
+        Every other operator is one the copy of the body would have written out with the
+        pack's arguments in, so one that reaches here is refused rather than guessed at.
+        """
+        if node.op != "," or node.init is not None:
+            raise self.refuse(
+                f"the fold of {node.op!r} over a parameter pack a call has yet to give the "
+                "arguments of",
+                node,
+            )
+        return f"comma({self._expansion(node.pattern)})", P.POSTFIX
 
     # -- writing them ------------------------------------------------------------
 

@@ -55,6 +55,9 @@ from .nodes import (
     Expr as Expr,
 )
 from .nodes import (
+    Fold as Fold,
+)
+from .nodes import (
     Index as Index,
 )
 from .nodes import (
@@ -122,6 +125,11 @@ ALTERNATIVES = {"or": "||", "and": "&&", "bitor": "|", "xor": "^", "bitand": "&"
 
 #: The assignment operators.
 ASSIGNMENTS = frozenset("= += -= *= /= %= &= |= ^= <<= >>=".split())
+
+#: The operators a fold expression may apply to a pack (C++ [expr.prim.fold]).
+FOLD_OPERATORS = frozenset(
+    ", + - * / % ^ & | = < > << >> += -= *= /= %= ^= &= |= <<= >>= == != <= >= && || .* ->*".split()
+)
 
 #: The prefix operators.
 PREFIX = frozenset("+ - ! ~ * & ++ -- not compl".split())
@@ -498,6 +506,9 @@ class ExprParser(TypeParser):
         return This(self.take().where)
 
     def _parenthesised(self) -> Expr:
+        fold = self.trial(self._fold)
+        if fold is not None:
+            return fold
         self.take()
         self.angle, saved = 0, self.angle
         try:
@@ -506,6 +517,42 @@ class ExprParser(TypeParser):
             self.angle = saved
         self.expect(")")
         return inner
+
+    def _fold(self) -> Expr:
+        """``(pattern op ...)``, ``(... op pattern)``, ``(init op ... op pattern)`` and
+        ``(pattern op ... op init)``: one operator applied across a parameter pack's own
+        arguments, which the copy of a template's body writes out once per argument.
+
+        Which of the four it is, is where the ``...`` sits and which side a value that is
+        no pack is on; a fold with no value of its own - a unary fold - is empty when so
+        is the pack, and then it is the operator's identity.
+        """
+        where = self.take().where
+        if self.accept("..."):
+            op = self._fold_operator()
+            pattern = self.unary()
+            self.expect(")")
+            return Fold(where, op, pattern, None, right=False)
+        first = self.unary()
+        op = self._fold_operator()
+        self.expect("...")
+        if not self.at_(")"):
+            # ``(a op ... op b)``: C++ writes the same operator on both sides. Which of the
+            # two is the pack's, and so which is the init, is what the arguments a call
+            # gives the pack decide, so both are kept and the copy reads them.
+            self.expect(op)
+            second = self.unary()
+            self.expect(")")
+            return Fold(where, op, second, first, right=True)
+        self.expect(")")
+        return Fold(where, op, first, None, right=True)
+
+    def _fold_operator(self) -> str:
+        """The operator between a fold's pattern and its ``...``."""
+        token = self.peek()
+        if token.kind != "op" or token.text not in FOLD_OPERATORS:
+            raise NoParse
+        return self.take().text
 
     def _named_cast(self) -> Expr:
         token = self.take()

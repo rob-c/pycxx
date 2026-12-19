@@ -36,6 +36,8 @@ __all__ = [
     "Capture",
     "InitList",
     "Comma",
+    "Fold",
+    "Pack",
     "This",
     "Throw",
     "Stmt",
@@ -234,6 +236,31 @@ class InitList(Expr):
 @dataclass(eq=False)
 class Comma(Expr):
     items: list[Expr]
+
+
+@dataclass(eq=False)
+class Fold(Expr):
+    """A fold over a parameter pack, ``(pattern, ...)`` and its kin: one operator written
+    once, applied to each of the pack's arguments.
+
+    ``op`` is that operator and ``pattern`` the expression it applies to, with the pack
+    named in it. ``init`` is the value a binary fold starts - or ends - at, which is what
+    tells a fold with no pack arguments at all what to be; ``right`` is which end the
+    operator groups from, ``(pattern op ...)`` grouping to the right.
+    """
+
+    op: str
+    pattern: Expr
+    init: Expr | None = None
+    right: bool = True
+
+
+@dataclass(eq=False)
+class Pack(Expr):
+    """``pattern...`` where a value or a type stands, and not where an argument list does:
+    ``std::integer_sequence<int, N...>`` of a template's own parameter pack."""
+
+    item: Any
 
 
 @dataclass(eq=False)
