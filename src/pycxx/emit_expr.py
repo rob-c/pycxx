@@ -321,6 +321,9 @@ class ExprEmitter(NameEmitter):
     def constructor_arguments(self, ctype: CType, args: list[Expr]) -> str:
         raise NotImplementedError
 
+    def filled_container(self, ctype: CType, items: list[Expr]) -> str:
+        raise NotImplementedError
+
     def expr(self, node: Any) -> Out:
         return self._EMIT[type(node)](self, node)
 
@@ -1463,6 +1466,8 @@ class ExprEmitter(NameEmitter):
             return self._placed(node), P.POSTFIX
         if node.count is not None:
             return self.new_array(ctype, node.count, node.args or []), P.POSTFIX
+        if node.braces and not ctype.pointer and is_container(ctype):
+            return self.filled_container(ctype, node.args or []), P.POSTFIX
         args = self.constructor_arguments(ctype, node.args or [])
         if ctype.scalar or ctype.pointer:
             first = node.args[0] if node.args else None

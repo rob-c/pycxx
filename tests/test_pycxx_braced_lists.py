@@ -175,3 +175,22 @@ def test_a_vector_given_a_count_holds_that_many_objects_each_its_own(
     assert "pointers = CXX.std.vector['Spec*'](2)" in python
     filled = translate("void f(double x) { std::vector<LibBox> a(3), b(x), c(3, 4); }", "f.C")
     assert filled.count("default_filled") == 1 and "lambda: CXX.LibBox()" in filled
+
+
+def test_new_uses_the_list_constructor_only_for_braces(tmp_path: Path, capsys) -> None:
+    source = tmp_path / "heap.cxx"
+    source.write_text(r"""
+#include <vector>
+#include <cstdio>
+int main() {
+   auto p = new std::vector<float>{1.0, 2.0};
+   auto q = new std::vector<float>(1, 2.0);
+   auto r = new std::vector<int>{3};
+   auto s = new std::vector<int>{};
+   printf("%d %.1f %.1f %d %.1f %d %d %d\n", int(p->size()), p->at(0), p->at(1),
+          int(q->size()), q->at(0), int(r->size()), r->at(0), int(s->size()));
+   delete p; delete q; delete r; delete s;
+}
+""")
+    assert run_program([source], use_cache=False) == 0
+    assert capsys.readouterr().out == "2 1.0 2.0 1 2.0 1 3 0\n"
