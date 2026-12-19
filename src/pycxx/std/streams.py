@@ -176,6 +176,21 @@ class ostream:
         self.fill = " "
         #: The turns threads take at its lines, for a stream they share without asking.
         self._turns = turns
+        self._original: streambuf | None = None
+        self._redirect: streambuf | None = None
+
+    def rdbuf(self, replacement: streambuf | None = None) -> streambuf:
+        """Swap only the destination, leaving formatting on the stream that owns it."""
+        if self._original is None:
+            self._original = streambuf(owner=self)
+        previous = self._redirect or self._original
+        if replacement is not None:
+            self._redirect = None if replacement is self._original else replacement
+        return previous
+
+    @property
+    def redirected(self) -> bool:
+        return self._redirect is not None
 
     @property
     def target(self) -> Any:
@@ -204,10 +219,11 @@ class ostream:
         return self
 
     def write(self, text: str) -> None:
+        target = self._redirect or self.target
         if self._turns is None:
-            self.target.write(text)
+            target.write(text)
         else:
-            self._turns.write(self.target, text)
+            self._turns.write(target, text)
 
     def pad(self, text: str) -> str:
         width, self._width = self._width, 0
@@ -275,7 +291,7 @@ class ostream:
     def flush(self) -> ostream:
         """``flush``: what was written handed on, so that it is out before anything that writes
         to the same place another way - which a line ended by ``"\\n"`` need not be."""
-        self.target.flush()
+        (self._redirect or self.target).flush()
         return self
 
     def put(self, char: Any) -> ostream:
@@ -299,23 +315,18 @@ class ostringstream(ostream):
 
     def __init__(self, initial: str = "") -> None:
         super().__init__(None, "")
-        self._parts = [str(initial)] if initial else []
+        self._stringbuf = streambuf(initial)
+        self._original = self._stringbuf
 
     @property
     def target(self) -> Any:
-        return self
-
-    def write(self, text: str) -> None:
-        self._parts.append(text)
-
-    def flush(self) -> ostream:
-        return self  # the string is all there is
+        return self._stringbuf
 
     def str(self, text: Any = None) -> str:
         if text is not None:
-            self._parts = [f"{text}"]
+            self._stringbuf._parts = [str(text)]
             return ""
-        return "".join(self._parts)
+        return self._stringbuf.str()
 
 
 #: The words ``std::ios``'s open modes are, which is how a stream here is told what to do with
@@ -463,21 +474,33 @@ def quoted(text: Any = "", *rest: Any) -> quoted_type:
 class streambuf:
     """``std::streambuf``: the text a stream reads from or writes into, as one string."""
 
-    def __init__(self, text: Any = "") -> None:
-        self._text = str(text)
+    def __init__(self, text: Any = "", *, owner: ostream | None = None) -> None:
+        self._parts = [str(text)]
+        self._owner = owner
 
     def str(self) -> str:
-        return self._text
+        return "".join(self._parts)
+
+    def write(self, text: builtins.str) -> None:
+        if self._owner is None:
+            self._parts.append(text)
+        else:
+            self._owner.target.write(text)
+
+    def flush(self) -> None:
+        if self._owner is not None:
+            self._owner.target.flush()
 
     def sputn(self, text: Any, count: Any = None) -> int:
         """``sputn(s, n)``: ``n`` characters written, and ``n`` back."""
         written = str(text)[: int(count)] if count is not None else str(text)
-        self._text += written
+        self.write(written)
         return len(written)
 
     def sgetn(self, count: Any) -> builtins.str:
         """``sgetn(s, n)``: the next ``n`` characters, taken out of the buffer."""
-        taken, self._text = self._text[: int(count)], self._text[int(count) :]
+        text = self.str()
+        taken, self._parts = text[: int(count)], [text[int(count) :]]
         return taken
 
 
