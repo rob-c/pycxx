@@ -580,6 +580,29 @@ class _Typedef:
         return f"<std::{self.__cpp_name__} typedef>"
 
 
+class _PointerCast:
+    """``std::static_pointer_cast<T>(p)``: the pointer ``p``, seen as a ``T*``.
+
+    A cast between pointers to one object changes nothing of what a program can ask of the
+    answer: ``*cast`` and ``cast->member`` reach the object ``p`` points at, which is what
+    this kit holds a smart pointer as. So ``static_pointer_cast``, ``dynamic_pointer_cast``
+    and ``const_pointer_cast`` all answer the pointer they are handed, and the type the cast
+    names - ``static_pointer_cast<std::vector<float>>`` - is asked for and kept no further.
+    """
+
+    __slots__ = ()
+
+    def __getitem__(self, kind: Any) -> _PointerCast:
+        """The type the cast names, which decides nothing the answer differs by."""
+        return self
+
+    def __call__(self, value: Any = None) -> Any:
+        return value
+
+    def __repr__(self) -> str:
+        return "<std pointer cast>"
+
+
 class _Template:
     """``std.vector``: a class for each element type, by ``[...]`` or by ``(...)``.
 
@@ -3186,6 +3209,12 @@ class _Namespace:
         return value
 
     forward = staticmethod(_stdlib.forward)
+
+    #: ``std::static_pointer_cast<T>(p)`` and its two kin: the pointer itself, since a
+    #: pointer here is the object it points at.
+    static_pointer_cast = _PointerCast()
+    dynamic_pointer_cast = _PointerCast()
+    const_pointer_cast = _PointerCast()
 
     def __getattr__(self, name: str) -> Any:
         """The streams' other names - ``std.ostream``, ``std.ostringstream``, ``std.setw`` -
