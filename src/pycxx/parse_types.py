@@ -265,7 +265,11 @@ class TypeParser(Cursor):
         found = self.trial(self._typed_arg)
         if found is not None:
             return found
-        return self.constant()
+        value = self.constant()
+        # ``integer_sequence<int, N...>``: a value argument that is a pack's own expansion,
+        # which a template parameter's type may spell as the type argument it expands to.
+        self.accept("...")
+        return value
 
     def _typed_arg(self) -> CType:
         ctype = self.type_id()
