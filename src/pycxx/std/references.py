@@ -52,6 +52,8 @@ def assign_call(obj: Any, args: tuple[Any, ...], value: Any) -> Any:
 
 def store_through(pointer: Any, value: Any) -> Any:
     """``*p = value``: into the cell (or array) ``p`` is, or the object it points at."""
+    from .containers import _ObjectVector
+
     # A cell's value is data; an object whose ``value`` is a method is no cell.
     held = getattr(pointer, "value", assign_into)
     if not callable(held) and not hasattr(pointer, "_assign"):
@@ -60,6 +62,12 @@ def store_through(pointer: Any, value: Any) -> Any:
     if isinstance(pointer, (np.ndarray, list)):
         pointer[0] = value
         return value
+    # A pointer store identifies the existing container. The generic whole-vector
+    # operator only accepts registered numeric layouts and must not probe callbacks.
+    if (issubclass(type(pointer), _ObjectVector) and issubclass(type(value), _ObjectVector)
+            and not hasattr(type(pointer), "_assign")):
+        pointer.assign(value)
+        return pointer
     return assign_into(pointer, value)
 
 
@@ -140,9 +148,6 @@ def _vector_assigned(target: Any, value: Any) -> bool:
     from .containers import _ObjectVector, _Vector
 
     if type(value) in (list, tuple) and isinstance(target, (_ObjectVector, _Vector)):
-        target.assign(value)
-        return True
-    if isinstance(target, _ObjectVector) and isinstance(value, _ObjectVector):
         target.assign(value)
         return True
     return _assigned_vector(target, value)

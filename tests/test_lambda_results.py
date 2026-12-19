@@ -2,7 +2,7 @@
 
 from pycxx import run_source
 from pycxx.std.containers import std
-from pycxx.std.references import assign_into
+from pycxx.std.references import assign_into, store_through
 
 
 def test_scalar_lambda_results_retain_width_when_a_cast_does_no_work():
@@ -22,7 +22,11 @@ def test_a_reference_store_replaces_a_container_and_retains_its_identity():
     nested = std.vector[std.vector["int"]]
     dest = nested()
     source = nested([std.vector["int"]([3, 4])])
-    assign_into(dest, source)
+    import pytest
+
+    with pytest.raises(TypeError, match="returned by value"):
+        assign_into(dest, source)
+    assert store_through(dest, source) is dest
     source[0][0] = 5
     assert list(dest.front()) == [3, 4]
     for cls in (std.set["int"], std.multiset["int"]):
