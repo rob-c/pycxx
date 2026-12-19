@@ -303,3 +303,22 @@ def test_a_char_array_of_bytes_is_a_buffer_where_an_array_of_text_is_a_string() 
     assert "odd = array('char', 2, [97, 1])" in control
     spaces = translation("void f() { char line[3] = {'a', '\\n', 0}; }", "t.cxx").python
     assert "line = 'a\\n'" in spaces
+
+
+def test_a_writable_char_array_can_hold_a_full_list_of_bytes() -> None:
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from pycxx.dialect import CXX, using
+
+    dialect = replace(CXX, name="bytes", buffer_methods=frozenset({"fill"}))
+    with using(dialect):
+        source = "void f(T &t) { char b[4] = {'a', 0, 'c', 'd'}; t.fill(b); }"
+        code = translation(source, "bytes.cxx").python
+    assert "array('char', 4, [ord('a'), 0, ord('c'), ord('d')])" in code
+    received = []
+    namespace = {}
+    exec(code, namespace)
+
+    namespace["f"](SimpleNamespace(fill=received.append))
+    assert received[0].tolist() == [97, 0, 99, 100]

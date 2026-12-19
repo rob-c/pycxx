@@ -498,7 +498,11 @@ class VariableEmitter(StmtEmitter):
         """``char name[20]``: a C string, which is a Python ``str`` here - or, handed to a
         library to write into (:attr:`~.program.Program.buffers`), a buffer of its bytes."""
         if decl.name in self.program.buffers and len(ctype.dims) == 1:
-            made = f"array('char', {self._dimensions(decl, ctype, init)})"
+            length = self._dimensions(decl, ctype, init)
+            if isinstance(init, InitList):
+                # A byte list can occupy every element, with no terminating NUL.
+                return f"array('char', {length}, {self.value(init)})"
+            made = f"array('char', {length})"
             return made if init is None else f"text_into({made}, {self.value(init)})"
         if len(ctype.dims) > 1:
             # A ``char[N][M]`` is a buffer of the characters, so ``name[i]`` is its row and
