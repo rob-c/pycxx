@@ -511,20 +511,67 @@ class Templates:
 
     def typed(self, bindings: Bindings) -> Bindings:
         """``bindings`` with the types each class of the program's given for a parameter
-        declares: ``T::value_type`` of a ``T`` that is ``Traits`` is ``Traits``'s typedef."""
+        declares: ``T::value_type`` of a ``T`` that is ``Traits`` is ``Traits``'s typedef.
+
+        An alias answered may name a class whose own aliases are what C++ looks through
+        next - ``TestFixture`` stands for a class of this instance's whose ``Helper_t`` is
+        an alias of its own - so each answer is asked in turn, as far as the aliases go.
+        """
         found = dict(bindings)
-        for name, value in bindings.items():
-            info = self.program.classes.get(value.name) if isinstance(value, CType) else None
-            for member in info.decl.members if info is not None else []:
-                if isinstance(member, Typedef):
-                    found[f"{name}::{member.name}"] = member.ctype
+        pending = dict(bindings)
+        # A chain of aliases cannot be longer than the classes the program declares, each
+        # one looked through once; ``Traits<T>::Base`` written as ``Traits<T>`` names its
+        # own class, which is where a chain of them would never end.
+        for _ in range(len(self.program.classes) + 1):
+            if not pending:
+                break
+            deeper = {
+                f"{name}::{member}": ctype
+                for name, value in pending.items()
+                for member, ctype in self._bound_aliases(value)
+                if not _same_class(value, ctype)
+            }
+            pending = {key: ctype for key, ctype in deeper.items() if key not in found}
+            found.update(pending)
         return found
+
+    def _bound_aliases(self, value: Any) -> list[tuple[str, CType]]:
+        """The aliases of the class a binding stands for, each the type it is here.
+
+        The class is the one the binding names - ``Traits`` - or the instance a class
+        template's ``Box<int>`` has been made into; one no instance of has been made yet
+        answers with the template's own aliases, its arguments put in, since making an
+        instance now would make this instantiation depend on itself.
+        """
+        if not isinstance(value, CType):
+            return []
+        if value.args:
+            return self._template_aliases(value)
+        info = self.program.classes.get(value.name)
+        return _aliases(info.decl, {}) if info is not None else []
+
+    def _template_aliases(self, value: CType) -> list[tuple[str, CType]]:
+        """The aliases of ``Box<int>``: the instance's, when one has been made - whose own
+        text the arguments are already put in - or the template's with them put in here."""
+        spelling = self._spelling(value.name.split("::")[-1], list(value.args))
+        key = self.keys.get(spelling) if spelling is not None else None
+        info = self.program.classes.get(key) if key is not None else None
+        if info is not None:
+            return _aliases(info.decl, {})
+        template = self.classes.get(value.name.split("::")[-1])
+        if template is None:
+            return []
+        args = bound(template.parameters, template.decl.defaults, list(value.args))
+        return _aliases(template.decl, args) if args is not None else []
 
     def _instantiate(self, template: ClassTemplate, args: list[Any], key: str) -> None:
         chosen, bindings = self._chosen(template, args)
         bindings = self.typed(bindings)
         bindings[template.name] = CType(key)
-        own = _own_types(chosen, bindings)
+        # The class's own aliases are what C++ looks through next - ``TestFixture`` stands for
+        # a class whose ``Helper_t`` is an alias of its own - so the copy of its members below
+        # is made once every alias those name has been answered too.
+        own = self.typed(_own_types(chosen, bindings))
         bindings.update(own)
         nested = self._nested(chosen, key, bindings)
         decl = _renamed(copied(chosen, bindings), key)
@@ -639,6 +686,27 @@ def _fixture(call: Call) -> str:
 def _test_name(test: str, call: Call) -> str:
     """``Name`` of the class template ``Suite_Name_Test`` a typed test is."""
     return test[len(_fixture(call)) + 1 : -len("_Test")]
+
+
+def _same_class(one: Any, other: Any) -> bool:
+    """Do two types name the same class, template arguments and all - ``Traits<int>`` and
+    ``Traits<int>``?"""
+    if not isinstance(one, CType) or not isinstance(other, CType):
+        return False
+    return (
+        one.name.split("::")[-1] == other.name.split("::")[-1]
+        and [str(arg) for arg in one.args] == [str(arg) for arg in other.args]
+    )
+
+
+def _aliases(decl: ClassDecl, bindings: Bindings) -> list[tuple[str, CType]]:
+    """Each ``typedef`` and ``using X =`` a class declares, as the type it is with
+    ``bindings`` put in its text."""
+    return [
+        (member.name, copied(member.ctype, bindings))
+        for member in decl.members
+        if isinstance(member, Typedef)
+    ]
 
 
 def _own_types(decl: ClassDecl, bindings: Bindings) -> Bindings:

@@ -640,3 +640,46 @@ Wooha<AnInnocentTemplate> b;
 
 def test_a_template_template_parameter_is_translated_and_its_class_made() -> None:
     assert run_source(TEMPLATE_PARAMETER, "wooha.cxx", call=False)["b"].tag == 0
+
+
+#: A fixture of GoogleTest's whose one member is an alias of the class a test is typed for, a
+#: program naming what its type is worth through the two of them - as
+#: ``gtest/tree/ntuple/ntuple_packing.cxx`` names its ``TestFixture::Helper_t::Narrow_t``.
+ALIASES_OF_A_FIXTURE = r"""
+#include <gtest/gtest.h>
+#include <cstdio>
+#include <limits>
+
+template <typename PodT, typename NarrowT>
+struct Helper {
+   using Pod_t = PodT;
+   using Narrow_t = NarrowT;
+};
+
+template <typename HelperT>
+class Packing : public ::testing::Test {
+public:
+   using Helper_t = HelperT;
+};
+
+using PackingTypes = ::testing::Types<Helper<double, float>, Helper<int, short>>;
+TYPED_TEST_SUITE(Packing, PackingTypes);
+
+TYPED_TEST(Packing, Range)
+{
+   using Narrow_t = typename TestFixture::Helper_t::Narrow_t;
+   printf("%lu %g\n", sizeof(Narrow_t), (double)std::numeric_limits<Narrow_t>::min());
+}
+"""
+
+
+def test_an_alias_of_an_instance_is_looked_through_to_the_type_it_names(capsys) -> None:
+    """``TestFixture::Helper_t::Narrow_t`` is two aliases away from the type it means, and C++
+    looks through both before asking anything of it: the translator resolves ``Helper_t`` of
+    the instance the test is typed for, then ``Narrow_t`` of that, so
+    ``std::numeric_limits<Narrow_t>`` is the lowest value of the narrowed type - of ``float``
+    and of ``short`` - rather than a name it cannot place."""
+    python = translate(ALIASES_OF_A_FIXTURE, "packing.cxx")
+    assert "printf('%lu %g\\n', 4, 1.1754943508222875e-38)" in python
+    assert "printf('%lu %g\\n', 2, float(-32768))" in python
+    run_source(ALIASES_OF_A_FIXTURE, "packing.cxx")
