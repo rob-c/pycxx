@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from pycxx import run_program, translate
+from pycxx import run_program, run_source, translate
 from pycxx.std.containers import TEMPLATES
 
 #: Each line is what ROOT, whose compiler is Clang, prints of the same program.
@@ -73,3 +73,27 @@ def test_values_no_number_and_no_string_are_held_as_pointers_are() -> None:
     made = TEMPLATES["vector"]([one, two])
     assert type(made).__cpp_name__ == "vector<Thing*>"
     assert made[0] is one and made.size() == 2
+
+
+def test_a_count_a_container_answers_has_a_type_of_its_own(capsys) -> None:
+    """``auto n = v.size()`` is a ``size_type`` - ``unsigned long`` - so ``decltype(n) m{}``
+    declares a number and not a ``None``: a count is read, stepped and printed as one."""
+    source = r"""
+    #include <cstdio>
+    #include <string>
+    #include <vector>
+    void p() {
+       std::vector<int> v{1, 2, 3};
+       std::string text("ab");
+       auto n = v.size();
+       decltype(n) m{};
+       m++;
+       auto k = text.length();
+       decltype(k) j{};
+       j += 2;
+       printf("%lu %lu %lu %lu\n", static_cast<unsigned long>(n), static_cast<unsigned long>(m),
+              static_cast<unsigned long>(k), static_cast<unsigned long>(j));
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "3 1 2 2\n"

@@ -86,6 +86,24 @@ DOUBLE = CType("double")
 INT = CType("int")
 BOOL = CType("bool")
 
+#: The standard containers whose ``size()`` and ``length()`` are a count of elements. Written
+#: out here rather than read from the emitter's own table, which is above this module in the
+#: import graph: a declaration ``auto n = v.size()`` needs a type - for ``decltype(n)``, and
+#: for the arithmetic on ``n`` - and ``size_type`` is ``unsigned long`` on this ABI.
+COUNTED = frozenset(
+    """vector list deque set map multiset multimap unordered_map unordered_set
+    unordered_multimap unordered_multiset array forward_list stack queue
+    string basic_string string_view bitset""".split()
+)
+
+
+def count_of(owner: CType | None, name: str) -> bool:
+    """Is ``owner.name()`` a count of elements: a container's or a string's ``size``?"""
+    if owner is None or owner.pointer or owner.dims or name not in ("size", "length"):
+        return False
+    return owner.is_string or owner.name.split("::")[-1] in COUNTED
+
+
 #: The results of the C and C++ functions whose return type the translation needs.
 RETURNS = {
     **dict.fromkeys(
@@ -545,7 +563,7 @@ class Inference(EmitterBase):
         read = self._reader_method_type(func)
         if read is not None:
             return read
-        if owner is not None and owner.is_string and func.name in ("size", "length"):
+        if count_of(owner, func.name):
             return CType("unsigned long")
         return self._class_method_type(owner, func)
 
