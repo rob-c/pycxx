@@ -105,11 +105,34 @@ def pointer_diff(later: Any, earlier: Any) -> int:
     return int(start // later.itemsize)
 
 
+def _bits_into(holder: Any, source: Any, count: Any) -> int:
+    """The first ``count`` bytes of ``source``'s representation, as the whole number a
+    cell holds - the bitwise copy ``memcpy(&n, &x, sizeof(x))`` makes of a value the
+    program keeps in a cell."""
+    import struct
+
+    value = source.value if hasattr(source, "value") and not callable(
+        getattr(source, "value", None)) else source
+    if isinstance(value, bool):
+        bits = bytes([int(value)])
+    elif isinstance(value, int):
+        bits = int(value).to_bytes(8, "little")
+    elif isinstance(value, float):
+        bits = struct.pack("<d", value)
+    else:
+        bits = str(value).encode("latin-1", "replace")
+    return int.from_bytes(bits[: int(count)], "little")
+
+
 def filled(buffer: Any, fill: Any, count: Any, offset: Any = 0) -> Any:
     """``memset(buffer, c, n)``: the first ``n`` characters ``c`` from ``offset``, the
     rest of the buffer kept - written into memory in place, or, for a string a variable
     holds, the new text of it."""
     text = chr(int(fill)) * int(count)
+    if hasattr(buffer, "value") and not isinstance(buffer, (str, np.ndarray)):
+        # A cell: its whole number, the count's low bytes of the fill written into it.
+        buffer.value = int.from_bytes(bytes([int(fill) & 0xFF]) * int(count), "little")
+        return buffer
     if not isinstance(buffer, np.ndarray):
         kept = str(buffer)
         return kept[: int(offset)] + text + kept[int(offset) + int(count):]
@@ -123,6 +146,10 @@ def copied(buffer: Any, source: Any, count: Any, offset: Any = 0) -> Any:
     """``memcpy`` - and ``memmove``, whose overlap a copy of the text handles, as
     Python's own strings give: the first ``n`` of ``source`` from ``offset``, the rest
     of the buffer kept."""
+    if hasattr(buffer, "value") and not isinstance(buffer, (str, np.ndarray)):
+        # A cell: the bitwise copy of the source's bytes, as memcpy of a value makes.
+        buffer.value = _bits_into(buffer, source, count)
+        return buffer
     text = str(source)[: int(count)]
     if not isinstance(buffer, np.ndarray):
         kept = str(buffer)
