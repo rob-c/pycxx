@@ -172,11 +172,23 @@ def _copied_elements(value: Any, target: Any) -> bool:
 
 
 def _refillable(value: Any, target: Any) -> bool:
-    """Is ``value`` what ``target.assign`` takes: a list of its elements, or a container of the
-    same kind, which is copied into it as C++ copies one container into another?"""
+    """Is ``value`` what ``target.assign`` takes: a list of its elements, a container of the
+    same kind, which is copied into it as C++ copies one container into another, or a
+    ``std::pair``, which one class of pair fills from another?"""
     if isinstance(value, (list, tuple)) or type(value) is type(target):
         return True
-    return _is_pair(value) and _is_pair(target)
+    if _is_pair(value) and _is_pair(target):
+        return True
+    return _is_container(value) and _is_container(target)
+
+
+def _is_container(value: Any) -> bool:
+    """Is ``value`` one of the runtime's containers? A macro's ``std::vector`` and ``RVec``
+    are one container to C++, so one fills from the other, and a field held as the file
+    spells its type takes the macro's own."""
+    from .containers import _Container  # asked here: the containers import this module
+
+    return isinstance(value, _Container)
 
 
 def _is_pair(value: Any) -> bool:

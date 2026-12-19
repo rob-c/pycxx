@@ -62,3 +62,19 @@ def test_a_pair_made_by_a_declaration_fills_the_pair_a_store_names(capsys) -> No
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "5 6.5\n"
+
+
+def test_a_container_fills_from_a_container_of_its_own_kind() -> None:
+    """``*p = RVec<RVec<float>>{...}`` of a field the file spells
+    ``std::vector<std::vector<float>>``: an ``RVec`` is the engine's vector in pyroot's
+    hands, a subclass of the class the same C++ type is built as, so the container the
+    store names takes the other's elements - which is what ``ntuple_show``'s ``RVec``
+    case writes."""
+    from pycxx.std.containers import std
+    from pycxx.std.references import assign_into
+
+    target = std.vector["std::vector<float>"]()
+    held_class = type("RVec<vector<float>>", (type(target),), {"__slots__": ()})
+    held = held_class([std.vector["float"]([0.5, 1.5])])
+    assign_into(target, held)
+    assert [list(inner) for inner in target] == [[0.5, 1.5]]
