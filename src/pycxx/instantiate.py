@@ -43,6 +43,7 @@ from .nodes import Name as Name
 from .nodes import Node as Node
 from .nodes import Typedef as Typedef
 from .nodes import VarDecl as VarDecl
+from .parse_types import defaulted as defaulted
 from .sizes import constant as constant
 from .substitute import Bindings as Bindings
 from .substitute import TemplateBinding as TemplateBinding
@@ -436,11 +437,21 @@ class Templates:
     def _type(self, ctype: CType, params: frozenset[str]) -> None:
         for arg in [*ctype.args, *ctype.scope_args]:
             self.resolve(arg, params)
+        ctype.args = self._library_defaulted(ctype.name, ctype.args)
         key = self.instance(ctype.name, ctype.args, params)
         if key is not None:
             ctype.name, ctype.args = key, []
         elif ctype.scope_args:
             self._nested_type(ctype, params)
+
+    def _library_defaulted(self, name: str, args: list[Any]) -> list[Any]:
+        """The trailing template arguments a standard container was given that C++ defaults,
+        off a type spelled out where the parser's own reading cannot reach it - a braced
+        list's, a call's - where the program declared no template of the container's name:
+        the parser takes them off every type it reads."""
+        if self.classes.get(name.split("::")[-1]) is not None:
+            return args
+        return defaulted(name, args)
 
     def _nested_type(self, ctype: CType, params: frozenset[str]) -> None:
         """``List<int>::Node``: the class ``List<int>`` has inside it."""
@@ -464,6 +475,8 @@ class Templates:
         self.resolve(name.targs or [], params)
         self.resolve(name.scope_targs or [], params)
         own = "::".join(name.parts) if name.parts[0] == "std" else name.last
+        if name.targs and name.targs is not name.scope_targs:
+            name.targs[:] = self._library_defaulted(own, name.targs)
         key = self.instance(own, name.targs or [], params)
         if key is not None and name.targs is not name.scope_targs:
             name.parts, name.targs = [key], None
