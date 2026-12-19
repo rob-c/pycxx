@@ -78,6 +78,7 @@ from .operators import conversion as conversion
 from .program import ClassInfo as ClassInfo
 from .program import _same_type as _same_type
 from .program import by_reference as by_reference
+from .sizes import member_offsets as member_offsets
 from .symbols import Symbol as Symbol
 
 __all__ = ["CallEmitter", "WRAPS"]
@@ -765,6 +766,29 @@ class CallEmitter(ExprEmitter):
         extra = "".join(f", {self.value(arg)}" for arg in node.args[2:3])
         return f"sorted_range({container}, {start}, {stop}{extra})", P.POSTFIX
 
+    def _offset_of(self, func: Name, node: Call) -> Out | None:
+        """``offsetof(T, member)``: where the member sits in the class, worked out here.
+
+        A macro's second argument is a *member designator*, which C++ never evaluates - it
+        is the name of a member, not a value, which is why ``offsetof(MyStruct, myShort)``
+        is written without a variable of the class to name one from. The layout the
+        translation already works out for ``_cxx_offsets_`` answers the number, so the
+        call is the constant C++ would have compiled.
+        """
+        if len(node.args) != 2:
+            raise self.refuse(f"offsetof with {len(node.args)} arguments", node)
+        owner, member = node.args
+        if not isinstance(owner, Name) or not isinstance(member, Name) or len(member.parts) != 1:
+            raise self.refuse("offsetof of what is not a class and one of its members", node)
+        info = self.program.classes.get(owner.last)
+        found = None if info is None else member_offsets(info, self.program)
+        if found is None or member.last not in found:
+            raise self.refuse(
+                f"offsetof of {member.last} in {owner.last}, whose layout this translator "
+                "does not work out", node
+            )
+        return str(found[member.last]), P.ATOM
+
     def _size(self, func: Name, node: Call) -> Out | None:
         """``std::size(x)``: how many elements ``x`` holds - a container, an array, a string."""
         if len(node.args) != 1:
@@ -1126,6 +1150,7 @@ class CallEmitter(ExprEmitter):
         "ref": _reference,
         "cref": _reference,
         "getline": _getline_value,
+        "offsetof": _offset_of,
     }
 
     # -- methods -----------------------------------------------------------------
