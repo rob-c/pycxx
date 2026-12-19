@@ -23,6 +23,7 @@ __all__ = [
     "mod",
     "to_int",
     "f32",
+    "float_product",
     "wrap",
     "u8",
     "u16",
@@ -101,6 +102,18 @@ def f32(value: Any) -> Any:
     if type(value) is not float and np.ndim(value):
         return np.asarray(value, dtype=np.float32).astype(np.float64)
     return float(np.float32(value))
+
+
+def float_product(left: Any, right: Any) -> Any:
+    """``a * b`` where one factor is a ``float`` and the other's type the translation could not
+    name: C++'s usual arithmetic conversions make an integer factor a ``float``, so the
+    product is one, while a ``double`` factor makes it a ``double`` - Python's own float,
+    which the kit keeps a ``double`` as. An operand that is neither number keeps its own
+    operator, which is what C++ called too.
+    """
+    if isinstance(left, (int, np.integer)) or isinstance(right, (int, np.integer)):
+        return float(np.float32(float(left) * float(right)))
+    return left * right
 
 
 def wrap(value: Any, bits: int, signed: bool) -> int:

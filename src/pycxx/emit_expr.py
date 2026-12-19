@@ -259,6 +259,11 @@ def _joins(ctype: CType | None) -> bool:
     return ctype.name in STRINGS or ctype.name in active().string_classes
 
 
+def _single_float(ctype: CType | None) -> bool:
+    """Is ``ctype`` a ``float``: the type C++'s conversions take an integer factor to?"""
+    return ctype is not None and ctype.floating and ctype.name == "float" and not ctype.pointer
+
+
 def _is_char(ctype: CType | None) -> bool:
     return ctype is not None and ctype.is_char
 
@@ -403,7 +408,23 @@ class ExprEmitter(NameEmitter):
             return fused
         if node.op in SINGLE and self.single(node):
             return f"f32({self._operation(node)[0]})", P.POSTFIX
-        return self._operation(node)
+        return self._untyped_single(node) or self._operation(node)
+
+    def _untyped_single(self, node: Binary) -> Out | None:
+        """``a * b`` with one factor a ``float`` and the other of a type the translation
+        cannot name - a library's call, a dereferenced pointer into what it holds - as the
+        product C++ makes of it, which :func:`float_product` is: an integer factor is
+        converted to ``float``, so ``*i * 0.1f`` of an ``int`` is a ``float`` and not
+        Python's product of a float and a double, which differs in the last digits.
+        """
+        if node.op != "*" or self.typeof(node) is not None:
+            return None
+        left, right = self.typeof(node.left), self.typeof(node.right)
+        if not (_single_float(left) and right is None):
+            if not (_single_float(right) and left is None):
+                return None
+        operands = [self.value(node.left), self.value(node.right)]
+        return f"float_product({', '.join(operands)})", P.POSTFIX
 
     def contracted(self, node: Binary) -> Out | None:
         """``a * b + c`` as the one fused multiply-add clang contracts it into, or ``None``.
