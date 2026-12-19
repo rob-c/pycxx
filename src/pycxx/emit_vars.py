@@ -15,6 +15,7 @@ import re
 from collections.abc import Callable as Callable
 from dataclasses import dataclass as dataclass
 from dataclasses import field as field
+from dataclasses import replace as replace
 from typing import Any as Any
 
 from .ctype import SMART as SMART
@@ -290,6 +291,9 @@ class VariableEmitter(StmtEmitter):
             return None
         if ctype.pointer and not found.pointer:
             return found
+        if ctype.reference and found.is_class:
+            # An auto reference to a dereferenced object still aliases the pointee.
+            return replace(found, reference=True, const=ctype.const or found.const)
         return found.value() if not found.dims else found
 
     def alias_of(self, decl: VarDecl, ctype: CType | None) -> Expr | None:

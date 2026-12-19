@@ -122,6 +122,11 @@ RANKS = {name: bits + (1 if name.startswith("unsigned") else 0) for name, bits i
 LOGICAL = frozenset({"==", "!=", "<", ">", "<=", ">=", "&&", "||"})
 
 
+def is_predicate(ctype: CType | None) -> bool:
+    """A dialect's predicate operators build another predicate, evaluating both operands."""
+    return ctype is not None and not ctype.pointer and ctype.name in active().logical_objects
+
+
 def is_elementwise(ctype: CType | None) -> bool:
     """Is ``ctype`` the dialect's element-wise vector held by value - or one of its aliases -
     whose operators work element by element?"""
@@ -320,7 +325,7 @@ class Inference(EmitterBase):
 
     def _builtin_unary(self, node: Unary, inner: CType | None) -> CType | None:
         if node.op == "!":
-            return BOOL
+            return inner if is_predicate(inner) else BOOL
         if node.op == "*":
             return self._dereferenced_type(inner)
         if node.op == "&":
@@ -354,6 +359,8 @@ class Inference(EmitterBase):
         own = self._free_result(node.op, [left, right])
         if own is not None:
             return own
+        if node.op in ("&&", "||") and is_predicate(left):
+            return left
         vector = _vector_result(node.op, left, right)
         if vector is not None:
             return vector

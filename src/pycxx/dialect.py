@@ -234,6 +234,8 @@ class Dialect:
     assigned_pattern: re.Pattern[str] = NEVER
     #: Classes whose ``= number`` sets every element - ``TMatrixT::operator=(const TElement &)``.
     number_filled: frozenset[str] = frozenset()
+    #: Predicate objects that combine with &, | and ~ in the host library.
+    logical_objects: frozenset[str] = frozenset()
 
     # -- vectors -----------------------------------------------------------------------
 
