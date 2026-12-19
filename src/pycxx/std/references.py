@@ -174,7 +174,16 @@ def _copied_elements(value: Any, target: Any) -> bool:
 def _refillable(value: Any, target: Any) -> bool:
     """Is ``value`` what ``target.assign`` takes: a list of its elements, or a container of the
     same kind, which is copied into it as C++ copies one container into another?"""
-    return isinstance(value, (list, tuple)) or type(value) is type(target)
+    if isinstance(value, (list, tuple)) or type(value) is type(target):
+        return True
+    return _is_pair(value) and _is_pair(target)
+
+
+def _is_pair(value: Any) -> bool:
+    """Is ``value`` a ``std::pair``? Two classes of pair stand for the one C++ type - the
+    runtime's container one and the plain one a declaration makes - so one fills from the
+    other, as C++'s ``operator=`` copies a pair into a pair."""
+    return hasattr(value, "first") and hasattr(value, "second")
 
 
 def _vector_assigned(target: Any, value: Any) -> bool:

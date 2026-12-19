@@ -44,3 +44,21 @@ def test_a_pair_stored_through_a_pointer_fills_the_pair_it_points_at(capsys) -> 
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "3 4.5 3 4.5\n"
+
+
+def test_a_pair_made_by_a_declaration_fills_the_pair_a_store_names(capsys) -> None:
+    """The two classes that stand for a pair - the runtime's container one and the plain one
+    a declaration makes - are the one C++ type, so a store fills either from the other, which
+    is what ``*p = {1, 2.0}`` of a field's pair does."""
+    source = r"""
+    #include <utility>
+    #include <cstdio>
+    void p() {
+      std::pair<int, double> held;
+      std::pair<int, double> *where = &held;
+      *where = {5, 6.5};
+      printf("%d %.1f\n", held.first, held.second);
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "5 6.5\n"
