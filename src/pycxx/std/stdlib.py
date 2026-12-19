@@ -1730,6 +1730,18 @@ class optional:
     def __str__(self) -> str:
         return "" if self._value is _EMPTY else str(self._value)
 
+    def __int__(self) -> int:
+        """``*o`` of a number-holding optional, which a read as a number converts to."""
+        return int(self.value())
+
+    def __float__(self) -> float:
+        """``*o`` of a floating-point-holding optional, as a float read converts to."""
+        return float(self.value())
+
+    def __index__(self) -> int:
+        """``*o`` where an index is wanted: the held value, as a number gives."""
+        return int(self.value())
+
     def __getattr__(self, name: str) -> Any:
         """``o->member``: the held value's member, which the arrow reaches - a held
         string's C++ members among them, as the emitter would have answered them."""
@@ -1861,6 +1873,22 @@ class variant:
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} {self._kind} {self._value!r}>"
+
+    def __str__(self) -> str:
+        """``*v`` as text: the held value, which a read as a string converts to."""
+        return str(self.held)
+
+    def __int__(self) -> int:
+        """``*v`` as a number: the held value, converted as its kind converts."""
+        return int(self.held)
+
+    def __float__(self) -> float:
+        """``*v`` as a float: the held value, converted as its kind converts."""
+        return float(self.held)
+
+    def __index__(self) -> int:
+        """``*v`` where an index is wanted: the held value, as a number gives."""
+        return int(self.held)
 
 
 class _HoldsAlternative:

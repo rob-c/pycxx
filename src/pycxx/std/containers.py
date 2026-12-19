@@ -2324,6 +2324,14 @@ class _GetTemplate:
         def got(held: Any) -> Any:
             if hasattr(held, "first") and hasattr(held, "second"):  # a pair, either kind
                 return (held.first, held.second)[int(index)]
+            if hasattr(held, "alternatives"):  # a std::variant, by alternative's name or count
+                if isinstance(index, str) and held.holds(index):
+                    return held.held
+                if not isinstance(index, str) and held.index() == int(index):
+                    return held.held
+                raise _stdlib.bad_variant_access(
+                    f"std::get<{index}> of a variant holding {held.kind}"
+                )
             if isinstance(held, (tuple, list)) or is_vector(held):
                 return held[int(index)]
             if int(index) == 0:
@@ -2750,6 +2758,22 @@ class _Namespace:
     shared_ptr = _stdlib.smart_pointer("shared_ptr")
     remove = staticmethod(_stdlib.remove)
     rename = staticmethod(_stdlib.rename)
+    #: ``std::norm``/``conj``/``polar``: the complex answers, and the regex surface its match
+    #: fills, as the stdlib wave measured them.
+    norm = staticmethod(_stdlib.norm)
+    conj = staticmethod(_stdlib.conj)
+    polar = staticmethod(_stdlib.polar)
+    smatch = _stdlib.smatch
+    regex_constants = _stdlib.regex_constants
+    sregex_iterator = _stdlib.sregex_iterator
+    regex_iterator = _stdlib.regex_iterator
+    optional = _stdlib.optional
+    variant = _stdlib.variant
+    get_if = _stdlib.get_if
+    holds_alternative = _stdlib.holds_alternative
+    bad_any_cast = _stdlib.bad_any_cast
+    bad_optional_access = _stdlib.bad_optional_access
+    bad_variant_access = _stdlib.bad_variant_access
     #: ``std::binary_function``/``unary_function``: the typedefs an older functor derives from.
     binary_function = _stdlib.binary_function
     unary_function = _stdlib.unary_function
@@ -2865,10 +2889,7 @@ class _Namespace:
         """``std::move``: the object itself, which handing it on gives away in Python too."""
         return value
 
-    @staticmethod
-    def forward(value: Any) -> Any:
-        """``std::forward``: preserves the value category of ``value``."""
-        return value
+    forward = staticmethod(_stdlib.forward)
 
     def __getattr__(self, name: str) -> Any:
         """The streams' other names - ``std.ostream``, ``std.ostringstream``, ``std.setw`` -

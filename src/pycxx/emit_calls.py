@@ -33,6 +33,7 @@ from .emit_expr import _is_null as _is_null
 from .emit_expr import _lvalue as _lvalue
 from .emit_expr import is_container as is_container
 from .emit_expr import zero as zero
+from .errors import Refusal as Refusal
 from .limits import FUNCTIONS as LIMIT_FUNCTIONS
 from .limits import is_limit as is_limit
 from .literals import suffixes as suffixes
@@ -606,6 +607,21 @@ class CallEmitter(ExprEmitter):
         args = ", ".join(self.value(arg) for arg in node.args)
         return f"find_if({args})", P.POSTFIX
 
+    def _regex_iterator(self, func: Name, node: Call) -> Out | None:
+        """``std::sregex_iterator(text.begin(), text.end(), re)``: the iterator over the
+        matches, handed the text and its two positions instead of library iterators -
+        the same rewrite the range algorithms get.  A call not written over a range
+        stays a call the namespace takes as it is."""
+        if len(node.args) < 3:
+            return None
+        try:
+            container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        except Refusal:
+            return None
+        rest = ", ".join(self.value(arg) for arg in node.args[2:])
+        iterator = self.at(func, P.POSTFIX)
+        return f"{iterator}({container}, {start}, {stop}, {rest})", P.POSTFIX
+
     def _unsupported(self, func: Name, node: Call) -> Out | None:
         raise self.refuse(f"{func.text}() where its result is used", node)
 
@@ -958,6 +974,8 @@ class CallEmitter(ExprEmitter):
         "for_each": _for_each,
         "count_if": _count_if,
         "find": _find,
+        "sregex_iterator": _regex_iterator,
+        "regex_iterator": _regex_iterator,
         "fill": _fill,
         "fill_n": _fill_n,
         "advance": _advance,

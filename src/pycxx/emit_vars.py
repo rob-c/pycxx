@@ -25,6 +25,7 @@ from .emit_expr import _is_null as _is_null
 from .emit_expr import is_container as is_container
 from .emit_expr import zero as zero
 from .emit_stmt import StmtEmitter as StmtEmitter
+from .errors import Refusal as Refusal
 from .nodes import (
     Call as Call,
 )
@@ -341,6 +342,9 @@ class VariableEmitter(StmtEmitter):
             return self.store(ctype, args[0])
         if self._listed(ctype, args, decl):
             return self._container_of(ctype, self.braced_items(ctype, args))
+        ranged = self._ranged_constructor(ctype, args, decl)
+        if ranged is not None:
+            return ranged
         built = f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, args)})"
         element = self._counted_class(ctype, args)
         if element is None:
@@ -348,6 +352,20 @@ class VariableEmitter(StmtEmitter):
         # ``std::vector<T> v(n)`` is ``n`` objects of ``T``, which the container builds of
         # the classes it knows; of any other the runtime builds each, when it finds none
         return f"default_filled({built}, lambda: {self.class_expr(element)}())"
+
+    def _ranged_constructor(self, ctype: CType, args: list[Expr], decl: VarDecl) -> str | None:
+        """``std::regex_iterator<std::string::iterator> it(text.begin(), text.end(), re)``:
+        the iterator made of the text and its two ends.  The begin and the end lower to
+        positions before the runtime could see the text they are positions in, so the
+        rewrite the range calls get happens here instead."""
+        if ctype.name.split("::")[-1] not in ("regex_iterator", "sregex_iterator") or len(args) < 3:
+            return None
+        try:
+            container, start, stop = self.iterator_range(args[0], args[1], decl)
+        except Refusal:
+            return None
+        rest = ", ".join(self.value(arg) for arg in args[2:])
+        return f"{self.class_expr(ctype)}({container}, {start}, {stop}, {rest})"
 
     def _listed(self, ctype: CType, args: list[Expr], decl: VarDecl) -> bool:
         """Are the braces a list of a container's elements, not a container to copy?"""
