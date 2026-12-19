@@ -1621,6 +1621,37 @@ def _map_class(key: Any, value: Any) -> type:
     return type(name, (_Map,), {"__slots__": (), **members})
 
 
+def _ordered_key(value: Any) -> Any:
+    """C++ compares nested sequences lexicographically, including sets of vectors."""
+    if isinstance(value, (_ObjectVector, _Vector, _Set)):
+        return tuple(_ordered_key(item) for item in value)
+    return value
+
+
+class _OrderedKeys(list[Any]):
+    """Sorted storage for ordered C++ keys that do not provide a Python hash."""
+
+    def _position(self, value: Any) -> tuple[int, bool]:
+        from bisect import bisect_left
+
+        key = _ordered_key(value)
+        index = bisect_left(self, key, key=_ordered_key)
+        return index, index < len(self) and not key < _ordered_key(self[index])
+
+    def __contains__(self, value: object) -> bool:
+        return self._position(value)[1]
+
+    def add(self, value: Any) -> None:
+        index, found = self._position(value)
+        if not found:
+            self.insert(index, value)
+
+    def discard(self, value: Any) -> None:
+        index, found = self._position(value)
+        if found:
+            self.pop(index)
+
+
 class _Set(_Container):
     """``std::set``: each distinct element once, iterated in order - and, as cppyy's is, true
     when it holds anything. A ``char`` given as a one-letter string, as cppyy gives one back,
@@ -1630,7 +1661,7 @@ class _Set(_Container):
     kind: Any = np.dtype("float64")
 
     def __init__(self, items: Any = None) -> None:
-        self._items: set[Any] = set()
+        self._items: set[Any] | _OrderedKeys = set()
         for item in items if items is not None else ():
             self.insert(item)
 
@@ -1678,6 +1709,8 @@ class _Set(_Container):
         counts off: a set has no place to index, so its iterator is a step count. The order is
         the element order a ``std::set`` promises; an unordered spelling overrides it with the
         order its own hash table keeps, which asks no ``<`` of the elements."""
+        if isinstance(self._items, _OrderedKeys):
+            return list(self._items)
         return sorted(self._items)
 
     def begin(self) -> _SetIterator:
@@ -1693,7 +1726,13 @@ class _Set(_Container):
     cend = end
 
     def insert(self, value: Any) -> None:
-        self._items.add(_held(self.kind, self._value(value)))
+        kept = _held(self.kind, self._value(value))
+        if isinstance(self._items, set) and not self.__cpp_name__.startswith("unordered_"):
+            try:
+                hash(kept)
+            except TypeError:
+                self._items = _OrderedKeys(sorted(self._items, key=_ordered_key))
+        self._items.add(kept)
 
     def erase(self, value: Any) -> int:
         """``erase(value)``: how many were taken out - one, or none if it was not there."""
@@ -1711,6 +1750,10 @@ class _Set(_Container):
         of a container whose order it does not promise."""
         if not isinstance(other, _Set):
             return NotImplemented
+        if isinstance(getattr(self, "_items", None), _OrderedKeys) or isinstance(
+            getattr(other, "_items", None), _OrderedKeys
+        ):
+            return list(self) == list(other)
         return self._tally() == other._tally()
 
     def __hash__(self) -> int:

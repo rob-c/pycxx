@@ -93,3 +93,28 @@ def test_emplace_rechecks_the_dictionary_after_its_class_has_been_reloaded(monke
     objects.emplace_back()
     assert isinstance(objects[0], First)
     assert isinstance(objects[1], Second)
+
+
+def test_an_ordered_set_uses_comparison_for_keys_with_no_python_hash():
+    class Hit:
+        def __init__(self, x):
+            self.x = x
+
+        def __lt__(self, other):
+            return self.x < other.x
+
+        def __eq__(self, other):
+            return self.x == other.x
+
+    kind = std.set["Hit"]
+    held = kind([Hit(2), Hit(1), Hit(2)])
+    assert held == kind([Hit(1), Hit(2)])
+    assert [h.x for h in held] == [1, 2]
+    assert Hit(1) in held and Hit(3) not in held
+    assert held.erase(Hit(1)) == 1
+    assert held.erase(Hit(1)) == 0
+    nested = std.set["std::set<Hit>"]([held, kind([Hit(1)])])
+    assert [next(iter(v)).x for v in nested] == [1, 2]
+    vector = std.vector["Hit"]
+    vectors = std.set["std::vector<Hit>"]([vector([Hit(4)]), vector([Hit(3)])])
+    assert [v[0].x for v in vectors] == [3, 4]
