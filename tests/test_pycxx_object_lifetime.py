@@ -202,3 +202,55 @@ def test_static_objects_are_destroyed_once_in_reverse_order_before_streams_close
     monkeypatch.setattr("pycxx.runtime.namespace.DECLARED", {"Item": Item})
     objects.exiting()
     assert seen == [last, first]
+
+
+HAND_CALLED = r"""
+#include <cstdio>
+
+class Counted {
+public:
+   static int live;
+   Counted() { ++live; }
+   ~Counted() { --live; }
+};
+
+int Counted::live = 0;
+
+void by_hand() {
+   Counted *one = new Counted();
+   Counted two;
+   printf("%d\n", Counted::live);
+   one->~Counted();
+   printf("%d\n", Counted::live);
+   two = Counted();
+}
+"""
+
+
+def test_a_destructor_called_by_hand_runs_it_once(capsys) -> None:
+    """``one->~Counted()`` runs the destructor the class declares, as C++ writes it: the
+    counted class is one object lighter afterwards, and the object's own scope still ends
+    the other."""
+    run_source(HAND_CALLED, "by_hand.C")
+    assert capsys.readouterr().out == "2\n1\n"
+
+
+def test_a_library_class_s_destructor_called_by_hand_is_the_runtime_s_delete() -> None:
+    """A class the program does not declare has the library's destructor, which the runtime's
+    ``delete`` is the one written-down way of running - a program's own object of the name is
+    no cell to reach into, and refusing the call outright leaves the statement unwritten."""
+    python = translate(
+        """
+        #include <memory>
+        void f()
+        {
+           auto held = std::make_unique<Thing>();
+           auto raw = new Thing();
+           raw->~Thing();
+           held->~Thing();
+        }
+        """,
+        "hand.cxx",
+    )
+    assert "(lambda: delete(raw))()" in python
+    assert "(lambda: delete(held))()" in python
