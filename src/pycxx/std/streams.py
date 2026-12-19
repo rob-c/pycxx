@@ -421,11 +421,17 @@ _UNOPENED = _Unopened()
 
 
 class ofstream(ostream):
-    """``std::ofstream``: a stream into a file, made afresh - or added to, ``std::ios::app``."""
+    """``std::ofstream``: a stream into a file, made afresh - or added to, ``std::ios::app``.
+
+    An open that fails sets the state C++'s does - ``failbit``, which ``fail()`` and
+    the stream's truth answer and every ``<<`` writes through and nowhere, as a stream
+    that cannot open discards.
+    """
 
     def __init__(self, filename: Any = None, mode: Any = None) -> None:
         super().__init__(None, str(filename or ""))
         self._file: TextIO | None = None
+        self._failed = False
         if filename is not None:
             self.open(filename, mode)
 
@@ -438,6 +444,9 @@ class ofstream(ostream):
             # The open failed: the stream is bad and its writes are discarded, as C++'s
             # failbit does - it is the same silence ``ifstream`` keeps below.
             self._file = None
+            self._failed = True
+            return
+        self._failed = False
 
     @property
     def target(self) -> Any:
@@ -447,6 +456,26 @@ class ofstream(ostream):
 
     def is_open(self) -> bool:
         return self._file is not None and not self._file.closed
+
+    def fail(self) -> bool:
+        """``fail()``: the failbit a failed open set, as C++'s ``ofstream`` does."""
+        return self._failed
+
+    def bad(self) -> bool:
+        """``bad()``: never - writing to a file Python cannot open is discarded, not broken."""
+        return False
+
+    def good(self) -> bool:
+        return not self._failed
+
+    def rdstate(self) -> int:
+        """``rdstate()``: the failbit a failed open set, or the good bit of an open stream."""
+        return IOSTATE["failbit"] if self._failed else IOSTATE["goodbit"]
+
+    def __bool__(self) -> bool:
+        """``operator bool``: the stream's truth - false of a stream whose open failed,
+        which ``if (!f)`` asks of one."""
+        return not self._failed
 
     def close(self) -> None:
         if self._file is not None:
