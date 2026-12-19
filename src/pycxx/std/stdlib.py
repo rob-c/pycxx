@@ -1955,6 +1955,30 @@ class _Forward:
 forward = _Forward()
 
 
+class function:
+    """``std::function<S>``: the callable it holds, called through as it is.
+
+    The subscript names the signature; nothing of it is observable at runtime, so
+    any callable is held and called - which is what a translation hands it.
+    """
+
+    __slots__ = ("_held",)
+
+    def __class_getitem__(cls, kind: Any) -> type:
+        """``function['int(int)']``: the class, whatever the signature says."""
+        return cls
+
+    def __init__(self, *values: Any) -> None:
+        self._held: Any = values[0] if values else None
+
+    def __call__(self, *args: Any) -> Any:
+        """The call of the callable it holds."""
+        return self._held(*args)
+
+    def __repr__(self) -> str:
+        return f"<std::function {self._held!r}>"
+
+
 #: ``std::underlying_type_t<T>``: the integer a scoped enumeration is held as, which is ``int``.
 underlying_type_t = int
 

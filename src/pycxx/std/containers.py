@@ -3106,6 +3106,7 @@ class _Namespace:
     #: the map key over one, and what ``typeid(*p)`` of a null pointer raises.
     type_info = _typeinfo.type_info
     type_index = _typeinfo.type_index
+    function = _stdlib.function
     bad_typeid = _typeinfo.bad_typeid
     iostream = _streams.iostream
     fstream = _streams.fstream
