@@ -12,8 +12,8 @@ import os
 import time
 from typing import Any as Any
 
-__all__ = ["symlink", "getpid", "usleep", "fork", "waitpid", "mkstemp", "mkstemp_name",
-           "mark_child", "exit_process"]
+__all__ = ["symlink", "getpid", "usleep", "fork", "waitpid", "WIFEXITED", "WEXITSTATUS",
+           "mkstemp", "mkstemp_name", "mark_child", "exit_process"]
 
 
 def symlink(target: Any, link: Any) -> int:
@@ -81,6 +81,22 @@ def waitpid(pid: int, status: Any, options: int = 0) -> int:
     found, told = os.waitpid(int(pid), int(options))
     status.value = told
     return int(found)
+
+
+#: ``<sys/wait.h>``'s macros over a status ``waitpid`` wrote through: both ask the same
+#: number, whose low byte is how the child ended and the byte above it what it returned.
+_WSTATUS_EXITED = 0x7F
+_WSTATUS_CODE = 0xFF00
+
+
+def WIFEXITED(status: Any) -> bool:
+    """``WIFEXITED(status)``: whether the child ``waitpid`` reported ended by itself."""
+    return (int(status) & _WSTATUS_EXITED) == 0
+
+
+def WEXITSTATUS(status: Any) -> int:
+    """``WEXITSTATUS(status)``: the code an ``exit`` in that child gave."""
+    return (int(status) & _WSTATUS_CODE) >> 8
 
 
 def mkstemp(template: Any) -> int:
