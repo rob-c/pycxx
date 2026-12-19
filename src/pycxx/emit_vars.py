@@ -15,6 +15,7 @@ import re
 from collections.abc import Callable as Callable
 from dataclasses import dataclass as dataclass
 from dataclasses import field as field
+from dataclasses import replace as replace
 from typing import Any as Any
 
 from .ctype import SMART as SMART
@@ -278,7 +279,7 @@ class VariableEmitter(StmtEmitter):
         if not ctype.is_auto:
             written = deduced_type(decl, self.typeof)
             if aliased(written):
-                made = resolved(written)
+                made = resolved(self.folded(written, decl), self.program)
                 if made is None:
                     why = f"{written.name} whose answer is not a constant this translator reads"
                     raise self.refuse(why, decl)
@@ -291,6 +292,31 @@ class VariableEmitter(StmtEmitter):
         if ctype.pointer and not found.pointer:
             return found
         return found.value() if not found.dims else found
+
+    def folded(self, ctype: CType, decl: VarDecl) -> CType:
+        """``ctype`` with each template argument that is a constant this translator works
+        out replaced by the number it is.
+
+        An alias of the standard's answers by its condition - ``std::conditional<C, A, B>``
+        is ``A`` where ``C`` is true - and a condition written as a trait,
+        ``std::is_same<T, U>::value``, is no constant until something evaluates it. The
+        emitter can, so the alias gets the answer rather than a word it cannot read.
+        """
+        if not ctype.args and not ctype.scope_args:
+            return ctype
+        args = [self._folded_argument(arg, decl) for arg in ctype.args]
+        scoped = [self._folded_argument(arg, decl) for arg in ctype.scope_args]
+        return replace(ctype, args=args, scope_args=scoped)
+
+    def _folded_argument(self, arg: Any, decl: VarDecl) -> Any:
+        """``arg`` as the constant it is, when this translator can work it out."""
+        if isinstance(arg, CType):
+            return arg
+        value = self.constant_value(arg)
+        if value is None:
+            return arg
+        kind = "bool" if isinstance(value, bool) else "int"
+        return Literal(decl.where, kind, value, kind)
 
     def alias_of(self, decl: VarDecl, ctype: CType | None) -> Expr | None:
         """The element or member a reference names, when it is a second name for one."""

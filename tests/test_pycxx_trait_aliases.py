@@ -122,3 +122,24 @@ def test_a_duration_counts_in_the_tick_a_ratio_spells(capsys) -> None:
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "5 7000\n4001\n"
+
+
+def test_a_conditional_whose_condition_is_a_trait_answers_by_it(capsys) -> None:
+    """The condition of a ``conditional`` is a constant C++ works out, and three spellings of
+    one are read: ``std::is_same<A, B>::value``, which inside a template argument list the
+    parser reads as the type-id it looks like, ``is_same_v<A, B>``, and a ``sizeof``
+    comparison. Each variable is of the type its condition chose - an ``int`` stores
+    ``1.5`` as ``1``, a ``double`` keeps it - so the numbers printed are the proof.
+    """
+    source = r"""
+    #include <type_traits>
+    #include <cstdio>
+    void p() {
+      typename std::conditional<std::is_same<int, int>::value, int, double>::type a = 1.5;
+      std::conditional_t<std::is_same_v<int, char>, int, double> b = 2.5;
+      typename std::conditional<sizeof(int) == 4, int, char>::type c = 3.5;
+      printf("%g %g %g\n", a, b, c);
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "1 2.5 3\n"

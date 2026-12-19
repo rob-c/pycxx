@@ -25,6 +25,7 @@ from typing import Any as Any
 from .ctype import FLOATING as FLOATING
 from .ctype import INTEGRAL as INTEGRAL
 from .ctype import CType as CType
+from .errors import Where as Where
 from .nodes import Name as Name
 
 __all__ = ["trait", "is_trait"]
@@ -113,7 +114,7 @@ def aliased(ctype: Any) -> bool:
     return isinstance(ctype, CType) and _alias_name(ctype) in ALIASES
 
 
-def resolved(ctype: Any) -> Any:
+def resolved(ctype: Any, program: Any = None) -> Any:
     """The type a type alias of the standard's stands for, at any depth of ``ctype`` -
     or ``ctype`` itself when no alias names it.
 
@@ -121,17 +122,18 @@ def resolved(ctype: Any) -> Any:
     through the alias before the trait ever saw the type; a translation that
     compares what the types are has to look through the spellings too, or
     ``is_same_v<std::remove_const_t<const int>, int>`` - one type, twice -
-    answers as two.
+    answers as two. ``program`` is what a condition of a trait's is asked of,
+    which only ``std::is_base_of`` needs.
     """
     if not isinstance(ctype, CType):
         return ctype
-    inner = [resolved(arg) for arg in ctype.args]
-    scoped = [resolved(arg) for arg in ctype.scope_args]
+    inner = [resolved(arg, program) for arg in ctype.args]
+    scoped = [resolved(arg, program) for arg in ctype.scope_args]
     made = replace(ctype, args=inner) if inner else ctype
     rule = ALIASES.get(_alias_name(made))
     if rule is None:
         return made
-    return rule(scoped if made.name.endswith("::type") else inner)
+    return rule(scoped if made.name.endswith("::type") else inner, program)
 
 
 def _alias_name(ctype: CType) -> str:
@@ -180,17 +182,51 @@ def _decayed(arg: Any) -> Any:
     return _without_const(plain)
 
 
-def _chosen(args: list[Any]) -> Any:
+def _chosen(args: list[Any], program: Any = None) -> Any:
     """``conditional_t<C, A, B>``: ``A`` when the constant condition ``C`` is true,
     ``B`` when it is not - a condition that is not a constant this engine can read
     names a type this engine cannot say.
     """
-    if len(args) != 3 or isinstance(args[0], (CType, Name)):
+    if len(args) != 3:
         return None
-    condition = getattr(args[0], "value", None)
+    condition = _constant(args[0], program)
     if condition is None:
         return None
     return args[1] if condition else args[2]
+
+
+def _constant(arg: Any, program: Any = None) -> Any:
+    """The constant a template argument is, or ``None`` when this engine cannot read it.
+
+    A trait's constant is written two ways in C++ and read two ways by the parser:
+    ``std::is_same<T, U>::value`` and ``is_same_v<T, U>`` are a name, and inside a template
+    argument list the first is read as a type-id whose last part is ``value`` with the types
+    it is asked of beside it - which is the same trait, asked of the same types.
+    """
+    if isinstance(arg, CType):
+        return _trait_of_type(arg, program)
+    if isinstance(arg, Name):
+        return trait(arg, program) if is_trait(arg) else None
+    return getattr(arg, "value", None)
+
+
+def _trait_of_type(ctype: CType, program: Any = None) -> Any:
+    """The trait a type-id asks for, read as the type a condition looks like, or ``None`` for
+    one that asks no trait.
+
+    ``std::is_same<A, B>::value`` is read as a type named ``std::is_same::value`` with the
+    types it is asked of beside it, and ``std::is_same_v<A, B>`` as one named
+    ``std::is_same_v`` with them as arguments: the same trait either way, and its value is
+    what the condition is.
+    """
+    if ctype.pointer or ctype.dims or ctype.reference:
+        return None
+    parts = ctype.name.split("::")
+    if parts[-1] == "value":
+        asked = Name(Where("<trait>", 0), parts, scope_targs=list(ctype.scope_args))
+    else:
+        asked = Name(Where("<trait>", 0), parts, targs=list(ctype.args))
+    return trait(asked, program) if is_trait(asked) else None
 
 
 #: Where each arithmetic type stands in C++'s usual arithmetic conversions: values of two
@@ -223,12 +259,12 @@ def _common(args: list[Any]) -> Any:
 
 #: Each type alias of ``<type_traits>``, by the name either of its spellings gives it, as
 #: the type its arguments stand for - which is ``None`` when they are not all known here.
-ALIASES: dict[str, Callable[[list[Any]], Any]] = {
-    "remove_const": lambda args: _without_const(args[0]) if len(args) == 1 else None,
-    "remove_reference": lambda args: _without_reference(args[0]) if len(args) == 1 else None,
-    "decay": lambda args: _decayed(args[0]) if len(args) == 1 else None,
+ALIASES: dict[str, Callable[[list[Any], Any], Any]] = {
+    "remove_const": lambda args, p: _without_const(args[0]) if len(args) == 1 else None,
+    "remove_reference": lambda args, p: _without_reference(args[0]) if len(args) == 1 else None,
+    "decay": lambda args, p: _decayed(args[0]) if len(args) == 1 else None,
     "conditional": _chosen,
-    "common_type": _common,
+    "common_type": lambda args, p: _common(args),
 }
 
 # -- the constant members a standard type answers for --------------------------
@@ -321,7 +357,7 @@ def trait(name: Name, program: Any) -> Any | None:
     kinds = _types(name)
     found = _named(name) or ""
     if kinds is not None:
-        kinds = [resolved(kind) for kind in kinds]
+        kinds = [resolved(kind, program) for kind in kinds]
     if kinds is not None and len(kinds) == 1 and found in UNARY:
         return UNARY[found](kinds[0], program)
     test = BINARY.get(found) if kinds is not None and len(kinds) == 2 else None
