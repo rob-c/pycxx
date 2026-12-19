@@ -11,6 +11,7 @@ the C++ line it came from.
 
 from __future__ import annotations
 
+import keyword
 import re
 from collections.abc import Callable as Callable
 from dataclasses import dataclass as dataclass
@@ -1075,8 +1076,7 @@ class StmtEmitter(CallEmitter):
         fill = self.value(expr.args[1]) if len(expr.args) > 1 else "0"
         count = self.value(expr.args[2]) if len(expr.args) > 2 else "0"
         buffer, offset = self._mem_destination(expr)
-        self.out.line(f"{buffer} = filled({buffer}, {fill}, {count}, {offset})",
-                      expr.where)
+        self._mem_written(expr, f"filled({buffer}, {fill}, {count}, {offset})", buffer)
 
     def _memcpy(self, expr: Call) -> None:
         """``memcpy(buf, src, n)`` - and ``memmove``, whose overlap a copy of the text
@@ -1085,8 +1085,17 @@ class StmtEmitter(CallEmitter):
         source = self.value(expr.args[1]) if len(expr.args) > 1 else "''"
         count = self.value(expr.args[2]) if len(expr.args) > 2 else "0"
         buffer, offset = self._mem_destination(expr)
-        self.out.line(f"{buffer} = copied({buffer}, {source}, {count}, {offset})",
-                      expr.where)
+        self._mem_written(expr, f"copied({buffer}, {source}, {count}, {offset})", buffer)
+
+    def _mem_written(self, expr: Call, call: str, buffer: str) -> None:
+        """The write a mem function makes, as the statement it is.
+
+        A buffer a variable holds is given the new text, since a Python string cannot be
+        written into; an array - the ``zipBuffer.get() + 1`` of a pointer into one - is
+        written where it lies by ``filled`` and ``copied`` themselves, so the call is the
+        whole statement and nothing tries to assign to an expression.
+        """
+        self.out.line(f"{buffer} = {call}" if _storable(buffer) else call, expr.where)
 
     def _mem_destination(self, expr: Call) -> tuple[str, str]:
         """A mem function's destination: the buffer, and its offset - ``buf + k`` is the
@@ -1198,6 +1207,9 @@ class StmtEmitter(CallEmitter):
         owner = self.typeof(func.obj)
         if owner is None:
             return False
+        if owner.is_smart and func.name == "swap" and len(expr.args) == 1:
+            self._smart_swap(func.obj, expr.args[0], expr)
+            return True
         target = self.value(func.obj)
         args = [self.value(arg) for arg in expr.args]
         dialect = active().member_statement
@@ -1214,6 +1226,26 @@ class StmtEmitter(CallEmitter):
             self.assigned(self.symbol(func.obj))
         self.out.line(line, expr.where)
         return True
+
+    def _smart_swap(self, left: Expr, right: Expr, expr: Call) -> None:
+        """``p.swap(q)``: the object each holder holds goes to the other.
+
+        Two places Python can assign to swap as its own tuple swap does - ``p, q = q, p``,
+        a member's too - and anything else, a call's result or an element, is read into a
+        temporary and written back one place at a time. Either way the holders are the
+        program's, since the runtime keeps a smart pointer as what it holds.
+        """
+        here, there = self.value(left), self.value(right)
+        if _storable(here) and _storable(there):
+            self.out.line(f"{here}, {there} = {there}, {here}", expr.where)
+        else:
+            held = self.fresh("swap")
+            self.out.line(f"{held} = {here}", expr.where)
+            self.out.line(self.store_expression(left, there), expr.where)
+            self.out.line(self.store_expression(right, held), expr.where)
+        for one in (left, right):
+            if isinstance(one, Name):
+                self.assigned(self.symbol(one))
 
     _STATEMENTS: ClassVar[dict[type, Callable[[StmtEmitter, Any], None]]] = {
         Block: _block_statement,
@@ -1254,6 +1286,14 @@ def _texts(ctype: CType) -> bool:
 
 def _is_default(labels: list[Case]) -> bool:
     return any(case.value is None for case in labels)
+
+
+def _storable(text: str) -> bool:
+    """Is ``text`` a place Python stores in: a name, or one reached by dots - not a call,
+    whose result cannot be assigned to."""
+    return bool(text) and all(
+        part.isidentifier() and not keyword.iskeyword(part) for part in text.split(".")
+    )
 
 
 #: How a changed member refuses the shapes the kit does not write: the reason, and the refusal.
