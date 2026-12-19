@@ -745,9 +745,14 @@ class Pair:
     def __iter__(self) -> Iterator[Any]:
         return iter((self.first, self.second))
 
+    def assign(self, value: Any) -> None:
+        """``p = {a, b}`` and ``p = q``: the two members filled, as C++'s ``operator=`` fills
+        them. A pair is an object, so a reference or a pointer names the one pair that a
+        store fills rather than a name Python could rebind."""
+        self.first, self.second = value
+
     def __repr__(self) -> str:
         return f"Pair({self.first!r}, {self.second!r})"
-
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Pair) and tuple(self) == tuple(other)
 

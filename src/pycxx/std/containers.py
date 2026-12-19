@@ -1498,6 +1498,18 @@ class _Pair(_Container):
     def __repr__(self) -> str:
         return f"<{self.__cpp_name__} ({self.first!r}, {self.second!r})>"
 
+    def assign(self, value: Any) -> None:
+        """``p = {a, b}`` and ``p = q``: the two members filled, as ``operator=`` fills them.
+
+        A pair is an object - one a macro takes a reference to, or reaches through a
+        pointer - so C++ assigns into the pair the name stands for rather than making
+        another, and both members are converted to the pair's own two types.
+        """
+        one, two = self.kinds
+        first, second = value
+        self.first = _element(one, first)
+        self.second = _element(two, second)
+
     def __iter__(self) -> Iterator[Any]:
         return iter((self.first, self.second))
 

@@ -1791,6 +1791,13 @@ _VARIANT_ZEROES: dict[str, Any] = {
 _VARIANT_CLASSES: dict[tuple[str, ...], type] = {}
 
 
+#: What a stored number is called in the classes the containers here build: a column of
+#: ``std::int8_t`` and one of ``char`` are the same numpy ``int8``, so the class an element
+#: is named for is a ``vector<char>`` either way - and an alternative a file spells
+#: ``std::int8_t`` is that class.
+_STORED_AS = {"signed char": "char"}
+
+
 def _kind_parts(kind: str) -> tuple[str, tuple[str, ...]]:
     """An alternative's spelling as its class's name and the arguments it takes, both of
     C++'s own spelling - ``std::optional<std::int32_t>`` is ``('optional', ('int',))``."""
@@ -1802,8 +1809,8 @@ def _kind_parts(kind: str) -> tuple[str, tuple[str, ...]]:
         return _kind_parts(stand_in)
     head, sep, rest = text.partition("<")
     if not sep or not rest.endswith(">"):
-        return head, ()
-    return head, tuple(_spelled_argument(arg) for arg in _arguments(rest[:-1]))
+        return _STORED_AS.get(head, head), ()
+    return (head, tuple(_spelled_argument(arg) for arg in _arguments(rest[:-1])))
 
 
 def _spelled_argument(arg: str) -> str:

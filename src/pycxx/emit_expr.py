@@ -1250,9 +1250,11 @@ class ExprEmitter(NameEmitter):
         ctype = self.typeof(target)
         if _is_atomic(ctype):
             return f"{self.at(target, P.POSTFIX)}.assigned({self.value(node.value)})"
-        if isinstance(target, Name) and (_is_variant(ctype) or _assigned_into(ctype)
+        if isinstance(target, Name) and (_is_variant(ctype) or _is_product(ctype)
+                                         or _assigned_into(ctype)
                                          or _filled_with_number(ctype, self.typeof(node.value))):
-            return f"assign_into({self.value(target)}, {self.value(node.value)})"
+            kept = self.value(node.value) if _is_variant(ctype) else self.store(ctype, node.value)
+            return f"assign_into({self.value(target)}, {kept})"
         return None
 
     def _container_list_assignment(self, node: Assign) -> str | None:
@@ -1811,6 +1813,18 @@ def _is_variant(ctype: CType | None) -> bool:
     if ctype is None or ctype.pointer or ctype.is_array:
         return False
     return ctype.name.split("::")[-1].split("<")[0] == "variant"
+
+
+def _is_product(ctype: CType | None) -> bool:
+    """Is ``ctype`` a ``std::pair``, whose two members a store fills in place?
+
+    C++ assigns into the pair the object is - ``p = {a, b}`` and ``p = q`` fill ``first``
+    and ``second``, and a reference, or a pointer, names one pair that is filled - so the
+    name is never rebound to another object.
+    """
+    if ctype is None or ctype.pointer or ctype.is_array:
+        return False
+    return ctype.name.split("::")[-1] == "pair"
 
 
 def _assigned_into(ctype: CType | None) -> bool:
