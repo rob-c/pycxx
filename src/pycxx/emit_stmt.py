@@ -1368,7 +1368,8 @@ def _assigned(target: str, args: list[str], exprs: Any, refuse: Refuser,
     return f"{target} = cstr({args[0]})"
 
 
-def _resized(target: str, args: list[str], refuse: Refuser) -> str:
+def _resized(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
     """``s.resize(n[, c])``: the text cut short or filled out to ``n`` characters."""
     return f"{target} = resize({', '.join([target, *args])})"
 
@@ -1437,7 +1438,7 @@ def _replaced(target: str, args: list[str], exprs: Any, refuse: Refuser,
 
 
 #: The ``std::string`` members that change the string, each as the assignment it is.
-_STRING_STATEMENTS: dict[str, Callable[[str, list[str], Refuser], str | None]] = {
+_STRING_STATEMENTS: dict[str, Callable[..., str | None]] = {
     "append": _appended,
     "operator+=": _appended,
     "push_back": _appended,

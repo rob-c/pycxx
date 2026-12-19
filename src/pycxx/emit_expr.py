@@ -103,6 +103,7 @@ from .nodes import (
 )
 from .operators import DUNDERS as DUNDERS
 from .operators import python_operator as python_operator
+from .program import _same_type as _same_type
 from .program import by_reference as by_reference
 from .program import walk as walk
 from .sizes import layout as layout
@@ -323,6 +324,9 @@ class ExprEmitter(NameEmitter):
         raise NotImplementedError
 
     def filled_container(self, ctype: CType, items: list[Expr]) -> str:
+        raise NotImplementedError
+
+    def braced_items(self, ctype: CType, items: list[Expr]) -> str:
         raise NotImplementedError
 
     def expr(self, node: Any) -> Out:
@@ -1191,6 +1195,9 @@ class ExprEmitter(NameEmitter):
         numeric = self._numeric_vector_assignment(node)
         if numeric is not None:
             return numeric
+        listed = self._container_list_assignment(node)
+        if listed is not None:
+            return listed
         if isinstance(target, Call):
             return self.call_assignment(node, result)
         kept = self._kept_object_assignment(node) if node.op == "=" else None
@@ -1209,6 +1216,25 @@ class ExprEmitter(NameEmitter):
         ):
             return f"assign_into({self.value(target)}, {self.value(node.value)})"
         return None
+
+    def _container_list_assignment(self, node: Assign) -> str | None:
+        """``v = {1, 2, 3}`` and ``v = w`` where ``v`` is a container: C++'s
+        ``operator=(initializer_list)`` and its copy assignment, which fill the container the
+        variable already is rather than bind a new one - so a tree branch that holds ``v``'s
+        address goes on reading what is filled into it."""
+        target = node.target
+        if node.op != "=" or not isinstance(target, Name):
+            return None
+        ctype = self.typeof(target)
+        if ctype is None or ctype.pointer or not is_container(ctype):
+            return None
+        if isinstance(node.value, InitList):
+            items = self.braced_items(ctype, node.value.items)
+            return f"assign_into({self.value(target)}, [{items}])"
+        found = self.typeof(node.value)
+        if found is None or found.pointer or not _same_type(found, ctype):
+            return None
+        return f"assign_into({self.value(target)}, {self.value(node.value)})"
 
     def _numeric_vector_assignment(self, node: Assign) -> str | None:
         if node.op != "=":

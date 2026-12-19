@@ -191,7 +191,11 @@ class TypeParser(Cursor):
         if alias is not None:
             return alias
         spelled = self._standard_type(parts)
-        name = canonical(spelled)
+        # A name the macro itself declared as a type - a template parameter, ``template
+        # <typename Size_t>`` - is that type, and not a typedef of the library that happens
+        # to be spelled the same: C++ gives the declaration in scope the last word.
+        declared = len(parts) == 1 and spelled in self.types
+        name = spelled if declared else canonical(spelled)
         if name in active().pointer_typedefs:
             return CType("void", pointer=1)
         found = CType(

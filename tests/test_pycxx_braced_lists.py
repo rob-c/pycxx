@@ -87,7 +87,9 @@ def test_each_braced_list_is_built_as_the_class_or_container_it_fills() -> None:
     assert "count(CXX.std.vector['std::string'](['a', 'b', 'c']))" in python
     assert "s.Ends(CXX.std.vector['Tree']([Tree('u', 'v', 2, 3)]))" in python
     assert "v.push_back(Tree('p', 'q', 7, 8))" in python
-    assert "v = CXX.std.vector['Tree']([Tree('x', 'y', 11, 12)])" in python
+    # ``v = {{...}}`` is C++'s ``operator=(initializer_list)``: the container ``v`` already is
+    # is refilled, not replaced, so a tree branch holding ``v``'s address goes on reading it.
+    assert "assign_into(v, [Tree('x', 'y', 11, 12)])" in python
     assert "one = Tree('e', 'f', 13, 14)" in python
 
 
