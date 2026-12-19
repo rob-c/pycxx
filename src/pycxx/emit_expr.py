@@ -1250,9 +1250,8 @@ class ExprEmitter(NameEmitter):
         ctype = self.typeof(target)
         if _is_atomic(ctype):
             return f"{self.at(target, P.POSTFIX)}.assigned({self.value(node.value)})"
-        if isinstance(target, Name) and (
-            _assigned_into(ctype) or _filled_with_number(ctype, self.typeof(node.value))
-        ):
+        if isinstance(target, Name) and (_is_variant(ctype) or _assigned_into(ctype)
+                                         or _filled_with_number(ctype, self.typeof(node.value))):
             return f"assign_into({self.value(target)}, {self.value(node.value)})"
         return None
 
@@ -1341,6 +1340,12 @@ class ExprEmitter(NameEmitter):
         value: Expr = node.value
         if node.op != "=":
             value = Binary(node.where, node.op[:-1], node.target, node.value)
+        elif _is_variant(self.typeof(node.target)):
+            # ``v = x`` of a ``std::variant``: C++'s ``operator=(T&&)`` takes the value as the
+            # alternative it is and copies it into the variant already there, so no second
+            # variant is built for it - which would make the copy, and the throw C++ makes,
+            # happen somewhere the target never learns of.
+            return self.value(value)
         return self.store(self.typeof(node.target), value)
 
     def store(self, ctype: CType | None, node: Expr) -> str:
@@ -1794,6 +1799,18 @@ def _is_atomic(ctype: CType | None) -> bool:
         return False
     name = ctype.name.split("::")[-1]
     return name.split("<")[0] == "atomic" or (name.startswith("atomic_") and name != "atomic_flag")
+
+
+def _is_variant(ctype: CType | None) -> bool:
+    """Is ``ctype`` a ``std::variant``, whose ``=`` copies a value into the object it is?
+
+    The variant keeps the alternative it holds in the room it already has, so a name set to
+    one is never rebound to another object, and the copy is the variant's own - which is
+    where a throwing copy leaves it valueless.
+    """
+    if ctype is None or ctype.pointer or ctype.is_array:
+        return False
+    return ctype.name.split("::")[-1].split("<")[0] == "variant"
 
 
 def _assigned_into(ctype: CType | None) -> bool:

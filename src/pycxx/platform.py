@@ -265,6 +265,7 @@ def activate(name: str) -> None:
                         {**model.integral(), **model.floating()}.items()})
     _swap(ctype.STD_TYPEDEFS, model.typedefs())
     _swap(stdlib._KINDS, model.dtypes())
+    _swap(stdlib._TYPEDEFS, model.typedefs())
     _swap(infer.RANKS, {name: bits + (1 if name.startswith("unsigned") else 0)
                         for name, bits in ctype.INTEGRAL.items()})
     _ACTIVE[0] = model
