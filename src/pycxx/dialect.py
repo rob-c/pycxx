@@ -202,6 +202,8 @@ class Dialect:
     text_methods: frozenset[str] = frozenset({"c_str"})
     #: Methods ``m<T>()`` that give a ``shared_ptr<T>`` a value is written through.
     field_makers: frozenset[str] = frozenset()
+    #: Return types of host template methods, with T bound to the first type argument.
+    template_results: Mapping[str, str] = field(default_factory=dict)
     #: Methods that leave their object as it was, so a loop bound using them is fixed.
     read_only: frozenset[str] = frozenset()
     #: Methods that write once more into the variables an earlier call was given the addresses

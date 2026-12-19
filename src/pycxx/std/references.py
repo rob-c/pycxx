@@ -134,12 +134,14 @@ def assign_into(target: Any, value: Any) -> Any:
 
 def _vector_assigned(target: Any, value: Any) -> bool:
     """Registered native factories supply layouts; foreign objects never load their adapters."""
-    if type(value) in (list, tuple):
-        from .containers import _ObjectVector, _Vector
+    from .containers import _ObjectVector, _Vector
 
-        if isinstance(target, (_ObjectVector, _Vector)):
-            target.assign(value)
-            return True
+    if type(value) in (list, tuple) and isinstance(target, (_ObjectVector, _Vector)):
+        target.assign(value)
+        return True
+    if isinstance(target, _ObjectVector) and isinstance(value, _ObjectVector):
+        target.assign(value)
+        return True
     return _assigned_vector(target, value)
 
 

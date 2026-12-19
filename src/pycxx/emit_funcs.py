@@ -17,6 +17,7 @@ from typing import Any as Any
 
 from .base import Out as Out
 from .base import P as P
+from .ctype import STD_TYPEDEFS as STD_TYPEDEFS
 from .ctype import CType as CType
 from .dialect import active as active
 from .emit_expr import is_container as is_container
@@ -26,7 +27,9 @@ from .emit_vars import _mentions as _mentions
 from .emit_vars import _spelling as _spelling
 from .emit_vars import addressable as addressable
 from .labels import lower as lower
+from .nodes import Call as Call
 from .nodes import Capture as Capture
+from .nodes import Cast as Cast
 from .nodes import Expr as Expr
 from .nodes import Function as Function
 from .nodes import InitList as InitList
@@ -34,6 +37,7 @@ from .nodes import Lambda as Lambda
 from .nodes import Literal as Literal
 from .nodes import Name as Name
 from .nodes import Param as Param
+from .nodes import Return as Return
 from .nodes import Unary as Unary
 from .nodes import VarDecl as VarDecl
 from .nrvo import candidate as candidate
@@ -230,6 +234,9 @@ class FunctionEmitter(VariableEmitter):
         template = set(func.template or [])
         self.template_names |= template
         params = self.parameters(func.params, method)
+        receiver = func.friend_receiver
+        if receiver is not None and receiver.name:
+            self.declare(receiver.name, "param", receiver.ctype).py = "self"
         if func.variadic:
             params.append("*varargs")
         params.extend(self._value_parameters(func, "*varargs" in params))
@@ -321,7 +328,9 @@ class FunctionEmitter(VariableEmitter):
         """Only value and const reference parameters can bind a temporary vector."""
         for param in params:
             t = param.ctype
-            if t.name != "std::vector" or t.pointer or t.dims or (t.reference and not t.const):
+            if t.name != "std::vector" and t.name not in active().vector_spellings:
+                continue
+            if t.pointer or t.dims or (t.reference and not t.const):
                 continue
             symbol = self.lookup(param.name or "")
             if symbol is not None:
@@ -422,6 +431,12 @@ class FunctionEmitter(VariableEmitter):
                     self._lambda_body(node, context)
         finally:
             self.contexts.pop()
+        if node.params:
+            signature = tuple((self.spelled(p.ctype), by_reference(p.ctype)) for p in node.params)
+            self.out.line(f"{py}.__cpp_parameters__ = {signature!r}", node.where)
+        result = _lambda_return(node)
+        if result:
+            self.out.line(f"{py}.__cpp_return_type__ = {result!r}", node.where)
         return py, P.ATOM
 
     def _lambda_body(self, node: Lambda, context: Context) -> None:
@@ -472,6 +487,21 @@ class FunctionEmitter(VariableEmitter):
             if symbol is not None and symbol.kind in ("local", "param") and not symbol.cell:
                 found.append(f"{symbol.py}={symbol.py}")
         return found
+
+
+def _lambda_return(node: Lambda) -> str | None:
+    """An explicit scalar result survives even when a cast needs no Python operation."""
+    result = node.returns
+    if result is None and len(node.body.body) == 1:
+        statement = node.body.body[0]
+        value = statement.value if isinstance(statement, Return) else None
+        if isinstance(value, Call) and isinstance(value.func, Name):
+            return STD_TYPEDEFS.get("::".join(value.func.parts))
+        if isinstance(value, Cast):
+            result = value.ctype
+    if result is None or result.pointer or result.reference:
+        return None
+    return result.name if result.integral or result.floating else None
 
 
 def _receives_a_list(ctype: CType) -> bool:

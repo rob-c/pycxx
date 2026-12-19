@@ -219,9 +219,8 @@ def _resolved_class(element: Any) -> Any:
     """Resolve a declared opaque element through the caller's explicitly supplied adapter."""
     if not getattr(element, "opaque", False):
         return None
-    made = TYPE_RESOLVER(str(element.__cpp_name__)) if TYPE_RESOLVER is not None else None
-    element.emplaced = made
-    return made
+    # A host may reload its dictionaries between calls, replacing this class.
+    return TYPE_RESOLVER(str(element.__cpp_name__)) if TYPE_RESOLVER is not None else None
 
 
 def _templated(text: str) -> Any:
@@ -1666,6 +1665,13 @@ class _Set(_Container):
 
     def count(self, value: Any) -> int:
         return int(value in self)
+
+    def _assign(self, values: Any) -> None:
+        """Construct the replacement before clearing, including for self-assignment."""
+        replacement = type(self)(values)
+        self.clear()
+        for value in replacement:
+            self.insert(value)
 
     def _ordered(self) -> list[Any]:
         """The elements in the order iteration gives them, which is what an iterator of a set

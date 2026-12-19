@@ -180,7 +180,7 @@ def _named_type(text: str, owner: CType | None = None) -> CType:
     if isinstance(held, CType):
         return replace(held, pointer=held.pointer + int(starred))
     name, _, inner = base.partition("<")
-    args: list[Any] = [_named_type(inner.removesuffix(">"))] if inner else []
+    args: list[Any] = [_named_type(inner.removesuffix(">"), owner)] if inner else []
     return CType(canonical(name), args, pointer=int(starred))
 
 
@@ -199,6 +199,9 @@ def _made_field(func: Member) -> CType | None:
     """A dialect's field maker ``MakeField<T>``: the ``shared_ptr<T>`` a value is written
     through."""
     first = func.targs[0] if func.targs else None
+    result = active().template_results.get(func.name)
+    if result and isinstance(first, CType):
+        return _named_type(result, CType(func.name, [first]))
     if func.name not in active().field_makers or not isinstance(first, CType):
         return None
     return replace(first, pointer=first.pointer + 1)
@@ -430,6 +433,10 @@ class Inference(EmitterBase):
             return CType(symbol.name)
         if symbol.kind in ("function", "method", "static", "member"):
             return self._function_result(func, node, symbol)
+        if symbol.ctype is not None:
+            called = active().method_returns.get((symbol.ctype.name, "operator()"))
+            if called:
+                return _named_type(called, symbol.ctype)
         return None
 
     def _function_result(self, func: Name, node: Call, symbol: Symbol) -> CType | None:
@@ -553,6 +560,10 @@ class Inference(EmitterBase):
         held = self._smart_pointer(owner, func.name)
         if held is not None:
             return held
+        if owner and owner.name in active().held_results and func.arrow and owner.args:
+            owner = owner.args[0]
+        if owner and owner.name == "std::vector" and func.name in ("front", "back", "at"):
+            return _named_type("T", owner)
         info = self.program.classes.get(owner.name) if owner is not None else None
         if info is None:
             stored = _stored_numbers(owner) if func.name == "data" else None
