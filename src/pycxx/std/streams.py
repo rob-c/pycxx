@@ -23,8 +23,10 @@ from .turns import STDERR, STDOUT, Turns
 __all__ = [
     "ostream",
     "ostringstream",
+    "stringstream",
     "ofstream",
     "ios",
+    "openmode",
     "cout",
     "cerr",
     "clog",
@@ -37,6 +39,8 @@ __all__ = [
     "right",
     "boolalpha",
     "noboolalpha",
+    "uppercase",
+    "nouppercase",
     "hex",
     "dec",
     "oct",
@@ -49,6 +53,23 @@ __all__ = [
     "stream_formatter",
     "pointer_text",
 ]
+
+#: ``std::ios_base::fmtflags``, the numbers libc++ gives the flags on the reference
+#: machine (its ``<ios>``), with the three masks the members' bits make.
+FMTFLAGS = {
+    "boolalpha": 0x0001, "dec": 0x0002, "fixed": 0x0004, "hex": 0x0008,
+    "internal": 0x0010, "left": 0x0020, "oct": 0x0040, "right": 0x0080,
+    "scientific": 0x0100, "showbase": 0x0200, "showpoint": 0x0400,
+    "showpos": 0x0800, "skipws": 0x1000, "unitbuf": 0x2000, "uppercase": 0x4000,
+    "adjustfield": 0x0020 | 0x0080 | 0x0010,
+    "basefield": 0x0002 | 0x0040 | 0x0008,
+    "floatfield": 0x0100 | 0x0004,
+}
+
+#: ``std::ios_base::iostate``: libc++'s four bits, of which a stream here keeps the fail one.
+IOSTATE = {"badbit": 0x1, "eofbit": 0x2, "failbit": 0x4, "goodbit": 0x0}
+
+
 
 #: What a class with no text of its own gives for one: ``object``'s, which is its ``repr``.
 #: A C++ object without an ``operator<<`` cannot be streamed at all, so one that reaches a
@@ -121,6 +142,8 @@ dec = Manipulator("dec", base=10)
 oct = Manipulator("oct", base=8)
 showpos = Manipulator("showpos", plus=True)
 noshowpos = Manipulator("noshowpos", plus=False)
+uppercase = Manipulator("uppercase", upper=True)
+nouppercase = Manipulator("nouppercase", upper=False)
 
 
 def setw(width: int) -> Manipulator:
@@ -165,10 +188,16 @@ class ostream:
         self._target = target
         self._name = name
         self.floatfield: str | None = None
-        self.adjust = "right"
+        #: ``basefield`` and ``adjustfield`` as the bits C++'s fields hold - kept as bits,
+        #: since a field with none of them set is a state of its own, the decimal one C++'s
+        #: number writer falls back on, and not the ``dec`` a stream that never changed has.
+        self._basemask = FMTFLAGS["dec"]
+        self._adjustmask = FMTFLAGS["right"]
         self.alpha = False
-        self.base = 10
         self.plus = False
+        #: ``std::uppercase``: hexadecimal digits and the letters of a floating form
+        #: written in capitals, as C++'s flag makes them.
+        self.upper = False
         #: ``width()``'s state, kept under another name because ``width`` is the method
         #: C++ declares - ``cout.width(12)`` sets the next field's width.
         self._width = 0
@@ -186,6 +215,33 @@ class ostream:
 
     def __repr__(self) -> str:
         return f"<std::{STANDARD.get(self._name, 'ostream')}>"
+
+    @property
+    def base(self) -> int:
+        """The base numbers are written in: the one the basefield's exact bits spell, as
+        C++'s number writer takes them - decimal, the general case, wherever they spell
+        none, and so after an ``unsetf`` that emptied the field."""
+        held = {FMTFLAGS["hex"]: 16, FMTFLAGS["oct"]: 8, FMTFLAGS["dec"]: 10}
+        return held.get(self._basemask, 10)
+
+    @base.setter
+    def base(self, value: int) -> None:
+        self._basemask = {16: FMTFLAGS["hex"], 8: FMTFLAGS["oct"], 10: FMTFLAGS["dec"]}[
+            int(value)
+        ]
+
+    @property
+    def adjust(self) -> str:
+        """The adjustment a wide field pads with: the one the adjustfield's exact bits
+        spell - right, the general case, wherever they spell none."""
+        held = {FMTFLAGS["left"]: "left", FMTFLAGS["right"]: "right",
+                FMTFLAGS["internal"]: "internal"}
+        return held.get(self._adjustmask, "right")
+
+    @adjust.setter
+    def adjust(self, value: str) -> None:
+        self._adjustmask = {"left": FMTFLAGS["left"], "right": FMTFLAGS["right"],
+                            "internal": FMTFLAGS["internal"]}[str(value)]
 
     def __lshift__(self, value: Any) -> ostream:
         if isinstance(value, Manipulator):
@@ -220,7 +276,7 @@ class ostream:
         """``value`` as this stream, in its present state, would write it."""
         value = _dereferenced(value)
         if isinstance(value, bool):
-            return ("true" if value else "false") if self.alpha else str(int(value))
+            return self._boolean(value)
         if isinstance(value, str):
             return value
         if _is_integer(value):
@@ -231,22 +287,35 @@ class ostream:
             return "0"
         return _object_text(value)
 
+    def _boolean(self, value: bool) -> str:
+        # ``std::uppercase`` does not reach the words ``boolalpha`` writes, as the
+        # reference machine's own library prints them: ``true`` stays lower case.
+        if not self.alpha:
+            return str(int(value))
+        return "true" if value else "false"
+
     def _integer(self, value: int) -> str:
         if self.base == 16:
-            return f"{value & 0xFFFFFFFF if value < 0 else value:x}"
+            held = value & 0xFFFFFFFF if value < 0 else value
+            return f"{held:X}" if self.upper else f"{held:x}"
         if self.base == 8:
-            return f"{value & 0xFFFFFFFF if value < 0 else value:o}"
+            # Octal's digits have no letters, so ``std::uppercase`` changes nothing.
+            held = value & 0xFFFFFFFF if value < 0 else value
+            return f"{held:o}"
         return f"+{value}" if self.plus and value >= 0 else str(value)
 
     def _floating(self, value: float) -> str:
         sign = "+" if self.plus else ""
+        letter = "E" if self.upper else "e"
         if self.floatfield == "fixed":
             return f"%{sign}.{self.digits}f" % value
         if self.floatfield == "scientific":
-            return f"%{sign}.{self.digits}e" % value
+            return f"%{sign}.{self.digits}{letter}" % value
         if self.floatfield == "hex":  # to the last bit, whatever the precision
-            return hexadecimal(value, f"%{sign}")
-        return f"%{sign}.{max(self.digits, 1)}g" % value
+            text = hexadecimal(value, f"%{sign}")
+            return text.upper() if self.upper else text
+        general = "G" if self.upper else "g"
+        return f"%{sign}.{max(self.digits, 1)}{general}" % value
 
     # -- the member functions macros call ----------------------------------
 
@@ -292,11 +361,13 @@ class ostream:
         the ones this stream reads: the base, the adjustment, ``boolalpha``, ``showpos``
         and the two float fields.  ``hexfloat``, which no bit stands for, is not among
         them, and neither are the flags the stream never reads."""
-        bits = _BASE_BITS.get(self.base, 0) | _ADJUST_BITS.get(self.adjust, 0)
+        bits = self._basemask | self._adjustmask
         if self.alpha:
             bits |= FMTFLAGS["boolalpha"]
         if self.plus:
             bits |= FMTFLAGS["showpos"]
+        if self.upper:
+            bits |= FMTFLAGS["uppercase"]
         if self.floatfield == "fixed":
             bits |= FMTFLAGS["fixed"]
         if self.floatfield == "scientific":
@@ -304,23 +375,20 @@ class ostream:
         return bits
 
     def _adopt(self, bits: int) -> None:
-        """The format state from flag bits: a field none of whose bits are held stays as it
-        was, and one whose several are held takes the last asked for, as one field keeps
-        one value here."""
-        if bits & FMTFLAGS["hex"]:
-            self.base = 16
-        elif bits & FMTFLAGS["oct"]:
-            self.base = 8
-        else:
-            self.base = 10
-        if bits & FMTFLAGS["left"]:
-            self.adjust = "left"
-        elif bits & FMTFLAGS["internal"]:
-            self.adjust = "internal"
-        else:
-            self.adjust = "right"
+        """The format state from flag bits: each field keeps the bits itself spells and
+        no more, which is how C++'s fields are - a field with several of its bits set, or
+        none, is the general case C++'s writers fall back on, decimal and right.
+
+        ``setf(hex)`` with no mask therefore leaves a decimal stream decimal: ``dec``
+        stays set beside the new ``hex``, and C++'s number writer, asked for a base whose
+        field is two bits, writes neither but decimal - which is what the probe's
+        ``oss-setf-hex-plain`` row measured of libc++ itself.
+        """
+        self._basemask = bits & FMTFLAGS["basefield"]
+        self._adjustmask = bits & FMTFLAGS["adjustfield"]
         self.alpha = bool(bits & FMTFLAGS["boolalpha"])
         self.plus = bool(bits & FMTFLAGS["showpos"])
+        self.upper = bool(bits & FMTFLAGS["uppercase"])
         held = bits & (FMTFLAGS["fixed"] | FMTFLAGS["scientific"])
         self.floatfield = {FMTFLAGS["fixed"]: "fixed",
                            FMTFLAGS["scientific"]: "scientific"}.get(held)
@@ -348,11 +416,18 @@ def _is_floating(value: Any) -> bool:
 
 
 class ostringstream(ostream):
-    """``std::ostringstream``: a stream into a string, handed back by ``.str()``."""
+    """``std::ostringstream``: a stream into a string, handed back by ``.str()``.
+
+    It is also ``std::stringstream``'s class here - the translator names both the
+    same - so it reads what it has written, from a position of its own that
+    ``seekg`` moves and ``str(text)`` resets, as C++'s stringstream does."""
 
     def __init__(self, initial: str = "") -> None:
         super().__init__(None, "")
         self._parts = [str(initial)] if initial else []
+        #: The reading side: the text read from, its position and its state, made when a
+        #: program first reads - a stream written to and read from at once keeps both.
+        self._read: Any = None
 
     @property
     def target(self) -> Any:
@@ -367,8 +442,77 @@ class ostringstream(ostream):
     def str(self, text: Any = None) -> str:
         if text is not None:
             self._parts = [f"{text}"]
+            self._read = None  # the position and the state begin again, as C++'s str(s) does
             return ""
         return "".join(self._parts)
+
+    def _reader(self) -> Any:
+        """The reading side over the text written so far, its position and state kept
+        from read to read - and its text taken anew each time, so what a later ``<<``
+        wrote is there to read, as C++'s one buffer is."""
+        if self._read is None:
+            from .istreams import istream
+
+            self._read = istream("")
+        self._read._text = self.str()
+        return self._read
+
+    def extract(self, ctype: str) -> Any:
+        return self._reader().extract(ctype)
+
+    def skip_whitespace(self) -> None:
+        self._reader().skip_whitespace()
+
+    def getline(self, *args: Any) -> Any:
+        """``std::getline(ss, line)`` - the member the free function becomes - and the
+        member ``getline(buf, n)`` after it, over what has been written."""
+        from .istreams import getline_into, line_of
+
+        if len(args) >= 2:
+            return getline_into(self._reader(), args[0], int(args[1]),
+                                args[2] if len(args) > 2 else "\n")
+        return line_of(self._reader(), args[0] if args else "\n")
+
+    def seekg(self, offset: Any, direction: Any = "beg") -> Any:
+        self._reader().seekg(offset, direction)
+        return self
+
+    def tellg(self) -> int:
+        return self._reader().tellg()
+
+    def clear(self) -> None:
+        if self._read is not None:
+            self._read.clear()
+
+    def setstate(self, state: int) -> None:
+        self._reader().setstate(state)
+
+    def rdstate(self) -> int:
+        return self._reader().rdstate()
+
+    def good(self) -> bool:
+        return self._read is None or self._read.good()
+
+    def bad(self) -> bool:
+        return False
+
+    def eof(self) -> bool:
+        return self._read is not None and self._read.eof()
+
+    @property
+    def failed(self) -> bool:
+        """``fail()``: whether a read of it has failed - the reading side's own state."""
+        return self._read is not None and self._read.failed
+
+    def fail(self) -> bool:
+        return self.failed
+
+    def __bool__(self) -> bool:
+        return not self.failed
+
+
+#: ``std::stringstream``: the ostringstream that reads too, which it is one class here.
+stringstream = ostringstream
 
 
 #: The words ``std::ios``'s open modes are, which is how a stream here is told what to do with
@@ -378,9 +522,24 @@ class ostringstream(ostream):
 IOS_MODES = ("in", "out", "app", "ate", "binary", "trunc")
 
 
+class openmode(str):
+    """The value ``std::ios::in`` is, and what ``std::ios::in | std::ios::out`` combines
+    to.  C++'s openmode is a bitmask its values build with ``|``, so the words are the
+    value here - the one a stream is handed, which it still reads name by name, and
+    which ``&`` narrows as C++'s mask test does."""
+
+    def __or__(self, other: Any) -> openmode:
+        joined = f"{self}|{other}".split("|")
+        return openmode("|".join(dict.fromkeys(joined)))
+
+    def __and__(self, other: Any) -> openmode:
+        shared = set(str(self).split("|")) & set(str(other).split("|"))
+        return openmode("|".join(sorted(shared)))
+
+
 class _OpenMode:
     """``std::ios``: the open modes a ``std::ifstream`` or ``std::ofstream`` is given, and the
-    directions a seek moves in - ``std::ios::in`` is ``"in"``.
+    directions a seek moves in - ``std::ios::in`` is the openmode word ``in``.
 
     ``in`` cannot be a Python attribute, so the names are answered as they are asked for; a
     name C++ does not have is refused by name rather than answered with nothing.
@@ -389,8 +548,12 @@ class _OpenMode:
     def __repr__(self) -> str:
         return "<class std::ios>"
 
-    def __getattr__(self, name: str) -> str:
-        if name in IOS_MODES or name in ("beg", "cur", "end"):
+    def __getattr__(self, name: str) -> Any:
+        if name == "openmode":
+            return openmode  # the type the modes are, which a declaration names
+        if name in IOS_MODES:
+            return openmode(name)
+        if name in ("beg", "cur", "end"):
             return name
         raise AttributeError(f"std::ios has no member {name!r}")
 
@@ -421,11 +584,17 @@ _UNOPENED = _Unopened()
 
 
 class ofstream(ostream):
-    """``std::ofstream``: a stream into a file, made afresh - or added to, ``std::ios::app``."""
+    """``std::ofstream``: a stream into a file, made afresh - or added to, ``std::ios::app``.
+
+    An open that fails sets the state C++'s does - ``failbit``, which ``fail()`` and the
+    stream's truth answer and every ``<<`` writes through and nowhere, as a stream that
+    cannot open discards - and not ``eofbit``, the end of nothing never having been reached.
+    """
 
     def __init__(self, filename: Any = None, mode: Any = None) -> None:
         super().__init__(None, str(filename or ""))
         self._file: TextIO | None = None
+        self._failed = False
         if filename is not None:
             self.open(filename, mode)
 
@@ -438,6 +607,9 @@ class ofstream(ostream):
             # The open failed: the stream is bad and its writes are discarded, as C++'s
             # failbit does - it is the same silence ``ifstream`` keeps below.
             self._file = None
+            self._failed = True
+            return
+        self._failed = False
 
     @property
     def target(self) -> Any:
@@ -447,6 +619,26 @@ class ofstream(ostream):
 
     def is_open(self) -> bool:
         return self._file is not None and not self._file.closed
+
+    def fail(self) -> bool:
+        """``fail()``: the failbit a failed open set, as C++'s ``ofstream`` does."""
+        return self._failed
+
+    def bad(self) -> bool:
+        """``bad()``: never - writing to a file Python cannot open is discarded, not broken."""
+        return False
+
+    def good(self) -> bool:
+        return not self._failed
+
+    def rdstate(self) -> int:
+        """``rdstate()``: the failbit a failed open set, or the good bit of an open stream."""
+        return IOSTATE["failbit"] if self._failed else IOSTATE["goodbit"]
+
+    def __bool__(self) -> bool:
+        """``operator bool``: the stream's truth - false of a stream whose open failed,
+        which ``if (!f)`` asks of one."""
+        return not self._failed
 
     def close(self) -> None:
         if self._file is not None:
@@ -492,20 +684,25 @@ ws = ws_type("ws")
 
 
 class quoted_type(Manipulator):
-    """``std::quoted(text)``: ``text`` written with its quotes and every quote escaped."""
+    """``std::quoted(text)``: the text written inside its delimiters, every delimiter
+    and every escape in it escaped - the form an extraction of ``std::quoted`` reads back."""
 
     def __init__(self, text: Any = "", *rest: Any) -> None:
         super().__init__("quoted")
-        self.text = str(text)
         self.delimiter = chr(rest[0]) if rest and isinstance(rest[0], int) else '"'
+        escape = chr(rest[1]) if len(rest) > 1 and isinstance(rest[1], int) else "\\"
+        marked = str(text).replace(escape, escape + escape)
+        marked = marked.replace(self.delimiter, escape + self.delimiter)
+        #: What the stream writes: the quoted form itself, since ``<<`` writes what a
+        #: manipulator holds, and the quotes are what ``std::quoted`` is for.
+        self.text = f"{self.delimiter}{marked}{self.delimiter}"
 
     def __format__(self, spec: str) -> str:
         """``<< std::quoted(s)`` prints the text in quotes, each delimiter escaped."""
-        escape = "\\" + self.delimiter
-        return f"{self.delimiter}{self.text.replace(self.delimiter, escape)}{self.delimiter}"
+        return format(self.text, spec)
 
     def __str__(self) -> str:
-        return format(self, "")
+        return self.text
 
 
 def quoted(text: Any = "", *rest: Any) -> quoted_type:
@@ -565,27 +762,6 @@ def _stream_text(source: Any) -> str:
     return str(rest()) if rest is not None else str(source)
 
 
-#: ``std::ios_base::fmtflags``, the numbers libc++ gives the flags on the reference
-#: machine (its ``<ios>``), with the three masks the members' bits make.
-FMTFLAGS = {
-    "boolalpha": 0x0001, "dec": 0x0002, "fixed": 0x0004, "hex": 0x0008,
-    "internal": 0x0010, "left": 0x0020, "oct": 0x0040, "right": 0x0080,
-    "scientific": 0x0100, "showbase": 0x0200, "showpoint": 0x0400,
-    "showpos": 0x0800, "skipws": 0x1000, "unitbuf": 0x2000, "uppercase": 0x4000,
-    "adjustfield": 0x0020 | 0x0080 | 0x0010,
-    "basefield": 0x0002 | 0x0040 | 0x0008,
-    "floatfield": 0x0100 | 0x0004,
-}
-
-#: ``std::ios_base::iostate``: libc++'s four bits, of which a stream here keeps the fail one.
-IOSTATE = {"badbit": 0x1, "eofbit": 0x2, "failbit": 0x4, "goodbit": 0x0}
-
-#: A stream's base and adjustment, as the flag bits ``setf`` is handed spell them.
-_BASE_BITS = {10: FMTFLAGS["dec"], 16: FMTFLAGS["hex"], 8: FMTFLAGS["oct"]}
-_ADJUST_BITS = {"left": FMTFLAGS["left"], "right": FMTFLAGS["right"],
-                "internal": FMTFLAGS["internal"]}
-
-
 class _OpenMode2:
     """``std::ios_base``: the open modes ``std::ios`` has, and the three seek directions.
 
@@ -614,7 +790,109 @@ class iostream(ostream):
 
 
 class fstream(ostream):
-    """``std::fstream(path, mode)``: a file opened for reading and writing."""
+    """``std::fstream(path, mode)``: a file opened for reading and writing - C++'s one
+    position in its one sequence, where ``std::getline`` reads and ``<<`` writes.
+
+    ``in`` without the file there fails the open, as C++'s does - a mode that reads
+    reads a file that must exist - and ``out`` or ``trunc`` makes the file afresh.  What
+    is written goes to the file at the position reading left, and it is the file's when
+    the stream closes, which its scope's end does too.
+    """
+
+    def __init__(self, filename: Any = None, mode: Any = None) -> None:
+        super().__init__(None, "")
+        self._path: str | None = None
+        self._text = ""
+        self._at = 0
+        self._failed = False
+        self._eof = False
+        self._app = False
+        self._writing = True
+        if filename is not None:
+            self.open(filename, mode)
+
+    def open(self, filename: Any, mode: Any = None) -> None:
+        """``open(path, mode)``: the file read into the stream - afresh for ``trunc``,
+        kept for ``out``, which C++'s plain open does not empty - and the position at
+        its start."""
+        words = str(mode) if mode is not None else "in|out"  # C++'s default: both ways
+        self._app = "app" in words
+        self._writing = self._app or "out" in words or "trunc" in words
+        try:
+            held = open(str(filename), encoding="utf-8", errors="replace")
+            with held:
+                self._text = "" if "trunc" in words else held.read()
+        except OSError:
+            if "in" in words:  # C++'s fstream reads a file that is not there: it fails
+                self._failed = True
+                self._path = None
+                return
+            self._text = ""  # a mode that only writes makes the file afresh
+        self._path, self._failed, self._at, self._eof = str(filename), False, 0, False
+
+    def is_open(self) -> bool:
+        return self._path is not None
+
+    def close(self) -> None:
+        if self._path is not None:
+            self._keep()
+            self._path = None
+
+    def _keep(self) -> None:
+        """What the stream holds written out to its file, so a reader of the file - in
+        this run or after it - reads what C++'s buffer would have flushed at the close."""
+        if not self._failed:
+            try:
+                with open(self._path, "w", encoding="utf-8") as held:  # type: ignore[union-attr]
+                    held.write(self._text)
+            except OSError:
+                pass
+
+    def flush(self) -> ostream:
+        """``flush``: what is held written out, as C++'s buffer is emptied to the file."""
+        if self._path is not None:
+            self._keep()
+        return self
+
+    def write(self, text: str) -> None:
+        """``<<``: written at the position reading left - C++'s one sequence - or at the
+        end in ``app``, and nowhere at all through a stream that cannot write."""
+        if self._failed or self._path is None or not self._writing:
+            return
+        at = len(self._text) if self._app else self._at
+        self._text = self._text[:at] + text + self._text[at + len(text) :]
+        self._at = at + len(text)
+
+    def getline(self, *args: Any) -> Any:
+        """``std::getline(f, line)`` - the member the free function becomes - over the
+        file's text, and the member ``getline(buf, n)`` after it, with the state C++'s
+        leaves: the end without ``failbit`` where a line was taken, and nothing at all
+        through a stream already failed or at its end."""
+        from .istreams import getline_into, line_of
+
+        if len(args) >= 2:
+            return getline_into(self, args[0], int(args[1]),
+                                args[2] if len(args) > 2 else "\n")
+        return line_of(self, args[0] if args else "\n")
+
+    def fail(self) -> bool:
+        return self._failed
+
+    def bad(self) -> bool:
+        return False
+
+    def good(self) -> bool:
+        return not (self._failed or self._eof)
+
+    def eof(self) -> bool:
+        return self._eof
+
+    def __bool__(self) -> bool:
+        return not self._failed
+
+    def _destruct(self) -> None:
+        """``~fstream``: the file closed, which writes out what the stream still holds."""
+        self.close()
 
 
 #: ``std::cin``: standard input, read with ``>>``; the text arrives on first use.

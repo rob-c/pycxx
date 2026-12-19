@@ -558,12 +558,33 @@ class StmtEmitter(CallEmitter):
             root = root.left
         stream = self.value(root)
         for target in targets:
+            if self._quoted(target):
+                # ``in >> std::quoted(s)``: the quoted form read into ``s``, whose
+                # delimiters and escapes an extraction of ``s``'s own type knows nothing
+                # of - the runtime's reader takes them, and the store is ``s``'s own.
+                held = target.args[0]
+                if isinstance(held, Name) and self.symbol(held) is not None:
+                    self.assigned(self.symbol(held))
+                read = f"quoted_extract({stream}, {self.value(held)})"
+                self.out.line(self.store_expression(held, read)[0], expr.where)
+                continue
             read = self.read_expression(stream, target)
             if self._held_through(target):
                 self.out.line(self.store_expression(target, read)[0], expr.where)
             else:
                 self.out.line(f"{self.value(target)} = {read}", expr.where)
         return True
+
+    def _quoted(self, target: Expr) -> bool:
+        """``std::quoted(s)``: a target of ``>>`` that is a call, not a variable - the
+        one extraction whose read is not of its argument's own type."""
+        return (
+            isinstance(target, Call)
+            and isinstance(target.func, Name)
+            and target.func.last == "quoted"
+            and (len(target.func.parts) == 1 or target.func.parts[0] == "std")
+            and len(target.args) == 1
+        )
 
     def _call_statement(self, expr: Call) -> bool:
         return self.call_statement(expr)
