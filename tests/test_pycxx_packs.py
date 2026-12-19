@@ -200,3 +200,22 @@ def test_an_object_s_address_is_a_number_that_finds_it_again() -> None:
     held = object()
     assert pointer_at(address_of(held)) is held
     assert address_of(None) == 0 and address_of(pointer_at(3)) == 3
+
+
+def test_a_variables_address_cast_to_a_wide_integer_is_the_address_a_cast_back_names(
+    capsys,
+) -> None:
+    """``(unsigned long)&x`` of an ``int`` is its address, not ``u64`` of the number the cell
+    holds: a program writes an address into C++ text for an interpreter to run - ROOT's gtest
+    ``TTreeRegressions`` does, ``reinterpret_cast<std::size_t>(&ix)`` - and the pointer cast
+    back must write into ``x`` itself."""
+    source = """
+    void packs() {
+       int x = 7;
+       unsigned long a = reinterpret_cast<std::size_t>(&x);
+       printf("%d\\n", *(int *)a);
+       *(int *)a = 9;
+       printf("%d\\n", x);
+    }
+    """
+    assert printed(source, capsys) == ["7", "9"]

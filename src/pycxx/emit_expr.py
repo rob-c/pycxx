@@ -199,6 +199,11 @@ def _addressing(ctype: CType | None) -> bool:
     return ctype is not None and (ctype.is_pointer or ctype.is_array)
 
 
+def _takes_an_address(node: Expr) -> bool:
+    """Is this expression ``&x`` itself, the address of a variable rather than its value?"""
+    return isinstance(node, Unary) and node.op == "&"
+
+
 def _c_string(ctype: CType) -> bool:
     """Is ``ctype`` a pointer to characters - a C string, which is a Python ``str`` here?"""
     chars = ctype.name in ("char", "signed char", "unsigned char")
@@ -1494,6 +1499,12 @@ class ExprEmitter(NameEmitter):
             wide = target.name in POINTER_WIDE and not target.pointer
             return f"integer_cast({self.value(operand)})" if wide else None
         if target.integral and not target.is_bool and source.is_object_pointer:
+            return f"address_of({self.value(operand)})"
+        if target.integral and not target.is_bool and _takes_an_address(operand):
+            # ``(unsigned long)&x`` of a number in a cell: its address, as C++ casts the pointer.
+            # The number the cell holds would be the program's ``u64(x)``, and a line of C++
+            # writing an address out for an interpreter to cast back - ROOT's gtest
+            # ``TTreeRegressions`` - would name a place no variable is at.
             return f"address_of({self.value(operand)})"
         return self._pointer_from_integer(target, source, operand)
 
