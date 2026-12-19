@@ -1096,6 +1096,19 @@ class CallEmitter(ExprEmitter):
         return rewrite(obj, args), P.POSTFIX
 
     def _smart_method(self, func: Member, node: Call) -> Out:
+        """A member of a smart pointer: what it holds - and for ``release()``, that given
+        up, which C++ answers while emptying the holder in the one call.
+
+        The holder is the variable itself here, so ``release()`` takes the value first and
+        then empties it, as the one expression the call is: :func:`~.runtime.cstdio.written_after`
+        carries the assignment, the same wrapping a reference parameter's cell is given
+        back with.  A holder no walrus can assign - a member of another object - keeps the
+        value alone, since the translation has no expression that empties it.
+        """
+        if func.name == "release":
+            holder = self.local_name(func.obj)
+            if holder is not None:
+                return f"written_after({holder}, ({holder} := None))", P.POSTFIX
         if func.name in ("get", "release", "operator->"):
             return self.expr(func.obj)
         raise self.refuse(f"the smart pointer's {func.name}() where its result is used", node)

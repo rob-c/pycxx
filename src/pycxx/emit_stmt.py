@@ -1201,6 +1201,8 @@ def _changing_statement(
     """A member call that changes a smart pointer or a string, as an assignment."""
     if owner.is_smart and name == "reset":
         return f"{target} = {args[0] if args else 'None'}"
+    if owner.is_smart and name == "release":
+        return f"{target} = None"
     if owner.is_string and not owner.dims:
         return _string_statement(target, name, args, refuse)
     return None
