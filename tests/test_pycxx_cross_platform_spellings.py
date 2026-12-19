@@ -17,9 +17,9 @@ def test_the_inline_namespace_spellings_name_the_same_types(capsys) -> None:
     #include <string>
     void spelt() {
        std::__cxx11::string s = "abc";
-       std::__cxx11::basic_string<char> t("hi");
-       printf("%d %s\n", (int)s.size(), t.c_str());
+       std::__1::pair<int, double> p(7, 8.5);
+       printf("%d %g\n", (int)s.size(), p.second);
     }
     """
     run_source(source, "spelt.C")
-    assert capsys.readouterr().out == "3 hi\n"
+    assert capsys.readouterr().out == "3 8.5\n"

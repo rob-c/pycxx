@@ -2599,12 +2599,34 @@ class _Namespace:
 
     def __getattr__(self, name: str) -> Any:
         """The streams' other names - ``std.ostream``, ``std.ostringstream``, ``std.setw`` -
-        or a refusal by name."""
+        the inline namespaces the two standard libraries put the same classes in, or a
+        refusal by name."""
         from . import streams
 
+        if name in INLINE_NAMESPACES:
+            return _InlineNamespace(self)
         if name in STREAM_NAMES:
             return getattr(streams, name)
-        raise AttributeError(f"ROOT has std.{name}; xrdroot.pyroot does not yet")
+        raise AttributeError(
+            f"std::{name} is not a name of the C++ standard library this runtime keeps"
+        )
+
+
+class _InlineNamespace:
+    """``std::__cxx11`` and ``std::__1``: the inline namespaces the two standard libraries
+    put the same classes in, which name what ``std`` itself names - a program written
+    against one translates as a program written against the other."""
+
+    def __init__(self, outer: _Namespace) -> None:
+        self._outer = outer
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._outer, name)
+
+
+#: The implementation's own inline-namespace spellings: libstdc++'s ``std::__cxx11``
+#: and libc++'s ``std::__1``, which every class the library has also lives in.
+INLINE_NAMESPACES = frozenset({"__cxx11", "__1"})
 
 
 #: The names of :mod:`.streams` ``std`` has, besides the two its class holds itself.

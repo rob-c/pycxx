@@ -164,7 +164,7 @@ def test_the_stream_names_std_has_are_the_streams_own() -> None:
 
     assert containers.std.ostringstream is streams.ostringstream
     assert containers.std.setw is streams.setw
-    with pytest.raises(AttributeError, match=r"ROOT has std\.nothing"):
+    with pytest.raises(AttributeError, match=r"std::nothing is not a name"):
         containers.std.nothing  # noqa: B018
 
 
