@@ -24,6 +24,7 @@ __all__ = [
     "ostream",
     "ostringstream",
     "ofstream",
+    "openmode",
     "ios",
     "cout",
     "cerr",
@@ -378,9 +379,24 @@ class ostringstream(ostream):
 IOS_MODES = ("in", "out", "app", "ate", "binary", "trunc")
 
 
+class openmode(str):
+    """The value ``std::ios::in`` is, and what ``std::ios::in | std::ios::out`` combines
+    to.  C++'s openmode is a bitmask its values build with ``|``, so the words are the
+    value here - the one a stream is handed, which it still reads name by name, and
+    which ``&`` narrows as C++'s mask test does."""
+
+    def __or__(self, other: Any) -> openmode:
+        joined = f"{self}|{other}".split("|")
+        return openmode("|".join(dict.fromkeys(joined)))
+
+    def __and__(self, other: Any) -> openmode:
+        shared = set(str(self).split("|")) & set(str(other).split("|"))
+        return openmode("|".join(sorted(shared)))
+
+
 class _OpenMode:
     """``std::ios``: the open modes a ``std::ifstream`` or ``std::ofstream`` is given, and the
-    directions a seek moves in - ``std::ios::in`` is ``"in"``.
+    directions a seek moves in - ``std::ios::in`` is the openmode word ``in``.
 
     ``in`` cannot be a Python attribute, so the names are answered as they are asked for; a
     name C++ does not have is refused by name rather than answered with nothing.
@@ -389,8 +405,12 @@ class _OpenMode:
     def __repr__(self) -> str:
         return "<class std::ios>"
 
-    def __getattr__(self, name: str) -> str:
-        if name in IOS_MODES or name in ("beg", "cur", "end"):
+    def __getattr__(self, name: str) -> Any:
+        if name == "openmode":
+            return openmode  # the type the modes are, which a declaration names
+        if name in IOS_MODES:
+            return openmode(name)
+        if name in ("beg", "cur", "end"):
             return name
         raise AttributeError(f"std::ios has no member {name!r}")
 
@@ -643,7 +663,109 @@ class iostream(ostream):
 
 
 class fstream(ostream):
-    """``std::fstream(path, mode)``: a file opened for reading and writing."""
+    """``std::fstream(path, mode)``: a file opened for reading and writing - C++'s one
+    position in its one sequence, where ``std::getline`` reads and ``<<`` writes.
+
+    ``in`` without the file there fails the open, as C++'s does - a mode that reads
+    reads a file that must exist - and ``out`` or ``trunc`` makes the file afresh.  What
+    is written goes to the file at the position reading left, and it is the file's when
+    the stream closes, which its scope's end does too.
+    """
+
+    def __init__(self, filename: Any = None, mode: Any = None) -> None:
+        super().__init__(None, "")
+        self._path: str | None = None
+        self._text = ""
+        self._at = 0
+        self._failed = False
+        self._eof = False
+        self._app = False
+        self._writing = True
+        if filename is not None:
+            self.open(filename, mode)
+
+    def open(self, filename: Any, mode: Any = None) -> None:
+        """``open(path, mode)``: the file read into the stream - afresh for ``trunc``,
+        kept for ``out``, which C++'s plain open does not empty - and the position at
+        its start."""
+        words = str(mode) if mode is not None else "in|out"  # C++'s default: both ways
+        self._app = "app" in words
+        self._writing = self._app or "out" in words or "trunc" in words
+        try:
+            held = open(str(filename), encoding="utf-8", errors="replace")
+            with held:
+                self._text = "" if "trunc" in words else held.read()
+        except OSError:
+            if "in" in words:  # C++'s fstream reads a file that is not there: it fails
+                self._failed = True
+                self._path = None
+                return
+            self._text = ""  # a mode that only writes makes the file afresh
+        self._path, self._failed, self._at, self._eof = str(filename), False, 0, False
+
+    def is_open(self) -> bool:
+        return self._path is not None
+
+    def close(self) -> None:
+        if self._path is not None:
+            self._keep()
+            self._path = None
+
+    def _keep(self) -> None:
+        """What the stream holds written out to its file, so a reader of the file - in
+        this run or after it - reads what C++'s buffer would have flushed at the close."""
+        if not self._failed:
+            try:
+                with open(self._path, "w", encoding="utf-8") as held:  # type: ignore[union-attr]
+                    held.write(self._text)
+            except OSError:
+                pass
+
+    def flush(self) -> ostream:
+        """``flush``: what is held written out, as C++'s buffer is emptied to the file."""
+        if self._path is not None:
+            self._keep()
+        return self
+
+    def write(self, text: str) -> None:
+        """``<<``: written at the position reading left - C++'s one sequence - or at the
+        end in ``app``, and nowhere at all through a stream that cannot write."""
+        if self._failed or self._path is None or not self._writing:
+            return
+        at = len(self._text) if self._app else self._at
+        self._text = self._text[:at] + text + self._text[at + len(text) :]
+        self._at = at + len(text)
+
+    def getline(self, *args: Any) -> Any:
+        """``std::getline(f, line)`` - the member the free function becomes - over the
+        file's text, and the member ``getline(buf, n)`` after it, with the state C++'s
+        leaves: the end without ``failbit`` where a line was taken, and nothing at all
+        through a stream already failed or at its end."""
+        from .istreams import getline_into, line_of
+
+        if len(args) >= 2:
+            return getline_into(self, args[0], int(args[1]),
+                                args[2] if len(args) > 2 else "\n")
+        return line_of(self, args[0] if args else "\n")
+
+    def fail(self) -> bool:
+        return self._failed
+
+    def bad(self) -> bool:
+        return False
+
+    def good(self) -> bool:
+        return not (self._failed or self._eof)
+
+    def eof(self) -> bool:
+        return self._eof
+
+    def __bool__(self) -> bool:
+        return not self._failed
+
+    def _destruct(self) -> None:
+        """``~fstream``: the file closed, which writes out what the stream still holds."""
+        self.close()
 
 
 #: ``std::cin``: standard input, read with ``>>``; the text arrives on first use.

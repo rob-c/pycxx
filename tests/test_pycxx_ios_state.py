@@ -156,3 +156,69 @@ def test_bad_stays_down_on_both_kinds_of_reading_stream(capsys) -> None:
     """
     run_source(source, "unbroken.C")
     assert capsys.readouterr().out == "file=0\nstring=0\n"
+
+
+def test_openmode_values_combine_with_or_as_one_mask(tmp_path, capsys) -> None:
+    """``std::ios::in | std::ios::out`` is one openmode value, as C++'s bitmask type
+    builds - the mode a ``std::fstream`` is handed, which it reads as one."""
+    (tmp_path / "w1.txt").write_text("alpha\nbeta\n")
+    source = r"""
+    #include <fstream>
+    void mode() {
+       std::ios::openmode m = std::ios::in | std::ios::out;
+       printf("mode-ok\n");
+       std::fstream f("__PATH__", std::ios::in | std::ios::out);
+       printf("%s\n", f.is_open() ? "open" : "closed");
+    }
+    """.replace("__PATH__", str(tmp_path / "w1.txt"))
+    run_source(source, "mode.C")
+    assert capsys.readouterr().out == "mode-ok\nopen\n"
+
+
+def test_a_fstream_opens_closes_and_reads_its_file(tmp_path, capsys) -> None:
+    """``std::fstream f; f.open(path, std::ios::in)`` opens, reads a line where the
+    file is, and ``close()`` answers closed - the open and the state a default-made
+    fstream keeps, which a program that reopens one relies on."""
+    (tmp_path / "w1.txt").write_text("alpha\nbeta\n")
+    source = r"""
+    #include <fstream>
+    #include <string>
+    void reopen() {
+       std::fstream f;
+       f.open("__PATH__", std::ios::in);
+       printf("%s\n", f.is_open() ? "open" : "closed");
+       std::string line;
+       std::getline(f, line);
+       printf("%s\n", line.c_str());
+       f.close();
+       printf("%s\n", f.is_open() ? "open" : "closed");
+    }
+    """.replace("__PATH__", str(tmp_path / "w1.txt"))
+    run_source(source, "reopen.C")
+    assert capsys.readouterr().out == "open\nalpha\nclosed\n"
+
+
+def test_a_fstream_writes_where_reading_left_its_one_position(tmp_path, capsys) -> None:
+    """``std::fstream`` keeps one position: ``<<`` after a ``getline`` writes at the
+    place reading stopped, which a reader of the file sees - measured of the machine's
+    libc++, whose buffer writes the ``XY`` past the read line and not over the file."""
+    path = tmp_path / "io.txt"
+    source = r"""
+    #include <fstream>
+    #include <string>
+    void both() {
+       { std::ofstream f("__PATH__"); f << "abcdef" << std::endl; }
+       std::fstream f("__PATH__", std::ios::in | std::ios::out);
+       std::string line;
+       std::getline(f, line);
+       printf("%s\n", line.c_str());
+       f << "XY" << std::endl;
+       f.close();
+       std::ifstream chk("__PATH__");
+       std::getline(chk, line);
+       printf("%s\n", line.c_str());
+    }
+    """.replace("__PATH__", str(path))
+    run_source(source, "both.C")
+    assert capsys.readouterr().out == "abcdef\nabcdef\n"
+    assert path.read_text() == "abcdef\nXY\n"
