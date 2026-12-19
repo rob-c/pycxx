@@ -27,7 +27,10 @@ _builtin_hash = hash
 
 __all__ = ["numeric_limits", "remove", "rename", "getenv", "smart_pointer", "rand", "srand",
            "RAND_MAX", "complex_type", "atomic_type", "integral_constant", "true_type",
-           "false_type"]
+           "false_type", "norm", "conj", "polar", "regex", "regex_constants", "regex_error",
+           "regex_match", "regex_search", "regex_replace", "bad_any_cast", "smatch",
+           "regex_iterator", "sregex_iterator", "optional", "bad_optional_access",
+           "variant", "bad_variant_access", "holds_alternative", "get_if", "forward"]
 
 #: ``RAND_MAX``: the largest number ``rand`` gives.
 RAND_MAX = 0x7FFFFFFF
@@ -436,6 +439,41 @@ COMPLEX_NAMES_SINE = {"sin": "sin", "cos": "cos"}
 COMPLEX_NAMES_HYPERBOLIC = {"sinh": "sinh", "cosh": "cosh"}
 
 
+def norm(value: Any) -> Any:
+    """``std::norm(z)``: the squared magnitude of a complex - of a real number, its square.
+
+    The arithmetic functions of ``<cmath>`` reach the complex ones by the type of
+    their argument, but ``std::norm`` has no such neighbour: a translated
+    ``std::norm(c)`` is a call here, so the complex is found by looking at it.
+    """
+    if isinstance(value, _Complex):
+        return complex_math("norm", value)
+    number = float(value)
+    return number * number
+
+
+def conj(value: Any) -> Any:
+    """``std::conj(z)``: the complex with the imaginary part's sign turned over.
+
+    C++'s overload of a real number makes a complex of it first, as this does.
+    """
+    if isinstance(value, _Complex):
+        return complex_math("conj", value)
+    return complex_math("conj", complex_type("double")(value))
+
+
+def polar(rho: Any, theta: Any = 0.0) -> Any:
+    """``std::polar(rho, theta)``: the complex of that magnitude at that angle.
+
+    The width follows the magnitude, as C++'s overloads do: a single-precision
+    magnitude gives a ``complex<float>`` with single-precision parts.
+    """
+    narrow = isinstance(rho, np.floating) and np.dtype(type(rho)).itemsize == 4
+    width = "float" if narrow else "double"
+    size, angle = float(rho), float(theta)
+    return complex_type(width)(size * math.cos(angle), size * math.sin(angle))
+
+
 #: The functions of ``<complex>`` a complex argument dispatches to
 #: :func:`complex_math` for, by the name ``<cmath>``'s function has.
 COMPLEX_NAMES = frozenset({"exp", "log", "log10", "sqrt", "pow", "sin", "cos", "tan", "sinh",
@@ -745,12 +783,37 @@ _TYPE_CONVERTERS = {"int": int, "long": int, "double": float, "float": float, "b
                     "string": str, "std::string": str}
 
 
+def _held_kind(value: Any) -> str:
+    """The C++ kind a value held in a ``std::any`` is, as its own ``type()`` names it."""
+    return kind_of(value).replace("std::", "")
+
+
+class bad_any_cast(TypeError):
+    """``std::bad_any_cast``: what ``std::any_cast`` throws when the any does not hold
+    the type asked for - an empty any answers it too - which a translated
+    ``catch (const std::bad_any_cast&)`` is waiting to catch."""
+
+    def what(self) -> str:
+        return "std::bad_any_cast"
+
+
 class _AnyCast:
-    """``std::any_cast<T>(a)``: ``std.any_cast['T'](a)``, giving T's value back."""
+    """``std::any_cast<T>(a)``: ``std.any_cast['T'](a)``, giving T's value back.
+
+    The cast is a cast, not a conversion: an any holding one type does not silently
+    give another, so asking for one raises ``std::bad_any_cast``, as C++'s does.
+    """
 
     def __getitem__(self, kind: str) -> Callable[..., Any]:
         def cast(held: Any) -> Any:
-            value = held.value() if isinstance(held, AnyValue) else held
+            if isinstance(held, AnyValue):
+                if not held.has_value():
+                    raise bad_any_cast(f"std::any_cast<{kind}> of an empty std::any")
+                value, kept = held.held, held.kind.replace("std::", "")
+            else:
+                value, kept = held, _held_kind(held)
+            if kept != kind.replace("std::", ""):
+                raise bad_any_cast(f"std::any_cast<{kind}> of an any holding {kept}")
             converter = _TYPE_CONVERTERS.get(kind)
             return converter(value) if converter is not None else value
 
@@ -1170,33 +1233,355 @@ class regex:
 
     ``std::regex_replace(text, re, fmt)`` and ``regex_search`` are the two a ROOT macro
     actually calls; the replacement's ``$1`` groups are C++'s spelling of ``\\1`` here.
+    The pattern is translated from the ECMAScript grammar C++ reads to what Python's
+    ``re`` means - :func:`_ecmascript` - and one that is not an ECMAScript expression
+    raises C++'s own exception, :class:`regex_error`, rather than Python's.
     """
 
     def __init__(self, pattern: Any = "", *rest: Any) -> None:
         self.pattern = str(pattern)
-        self._compiled = _compiled(self.pattern)
+        flags = 0
+        for flag in rest:  # ``std::regex("abc", std::regex_constants::icase)``
+            flags |= int(flag)
+        self._compiled = _compiled(self.pattern, flags)
 
     def __repr__(self) -> str:
         return f"std::regex({self.pattern!r})"
 
 
-def _compiled(pattern: str) -> Any:
-    """The Python pattern C++'s ECMAScript spelling means, with C++'s ``$n`` groups."""
+class regex_constants:
+    """``std::regex_constants``: the flags a ``std::regex`` is made with, and the error
+    codes a :class:`regex_error` carries.
+
+    The values are this runtime's own - C++ leaves the numbers to the implementation -
+    but the names are the standard's, and a flag a translated ``std::regex("abc",
+    std::regex_constants::icase)`` hands over is one of them.
+    """
+
+    #: The syntax flags.
+    icase = 0x0001
+    nosubs = 0x0002
+    optimize = 0x0004
+    collate = 0x0008
+    multiline = 0x0010
+    #: The grammar a pattern is written in; ECMAScript, C++'s default, is the one kept.
+    ECMAScript = 0x0100
+    basic = 0x0200
+    extended = 0x0400
+    awk = 0x0800
+    grep = 0x1000
+    egrep = 0x2000
+    #: The ``error_type`` codes, as a ``std::regex_error``'s ``code()`` hands them back.
+    error_collate = 0x1001
+    error_ctype = 0x1002
+    error_escape = 0x1003
+    error_backref = 0x1004
+    error_brack = 0x1005
+    error_paren = 0x1006
+    error_brace = 0x1007
+    error_badrepeat = 0x1008
+    error_complexity = 0x1009
+    error_stack = 0x100A
+
+
+class regex_error(ValueError):
+    """``std::regex_error``: what a pattern that is not an ECMAScript expression throws.
+
+    Python's ``re`` raises its own ``re.error``, whose type no translated program
+    names; the exception a ``std::regex`` construction raises is this one, with the
+    ``error_type`` code C++'s carries and the ``what()`` its catch reads.
+    """
+
+    def __init__(self, code: int, message: str) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(f"std::regex_error: {message}")
+
+    def what(self) -> str:
+        """``e.what()``: the sentence, as the C++ exception's own does."""
+        return self.message
+
+
+#: Python's reason a pattern would not compile, to the ``std::regex_error`` it is: the
+#: ``error_type`` code, and the sentence C++'s exception says.
+_ERROR_CODES: tuple[tuple[str, int, str], ...] = (
+    ("unterminated character set", regex_constants.error_brack,
+     "The expression contained mismatched [ and ]."),
+    ("missing ), unterminated subpattern", regex_constants.error_paren,
+     "The expression contained mismatched ( and )."),
+    ("unbalanced parenthesis", regex_constants.error_paren,
+     "The expression contained mismatched ( and )."),
+    ("nothing to repeat", regex_constants.error_badrepeat,
+     "A repetition was not preceded by a valid regular expression."),
+    ("multiple repeat", regex_constants.error_badrepeat,
+     "A repetition was not preceded by a valid regular expression."),
+    ("bad character range", regex_constants.error_brack,
+     "The expression contained an invalid character range."),
+    ("bad escape", regex_constants.error_escape,
+     "The expression contained an invalid escaped character, or a trailing escape."),
+    ("invalid group reference", regex_constants.error_backref,
+     "The expression contained an invalid back reference."),
+    ("invalid group name", regex_constants.error_backref,
+     "The expression contained an invalid back reference."),
+)  # fmt: skip
+
+#: The rest: a pattern Python refuses for a reason the table does not name is still
+#: not an ECMAScript expression, and the sentence says what Python found wrong with it.
+_ERROR_FALLBACK = (regex_constants.error_escape,
+                   "The expression was not a valid ECMAScript pattern")
+#: The sentence for an escape the grammar does not have, wherever it is found.
+_TRAILING_ESCAPE = "The expression contained an invalid escaped character, or a trailing escape."
+
+
+#: ECMAScript's character classes - ASCII there, where Python's are every Unicode
+#: digit and word character - as Python spells each of them.
+_CLASSES = {"d": "[0-9]", "D": "[^0-9]", "w": "[0-9A-Za-z_]", "W": "[^0-9A-Za-z_]"}
+#: The same two, spelt to sit inside a character class, where the negated ones cannot.
+_IN_CLASSES = {"d": "0-9", "w": "0-9A-Za-z_"}
+
+
+def _ecmascript(pattern: str, multiline: bool = False) -> str:
+    """The Python pattern an ECMAScript pattern means.
+
+    The grammar ``std::regex`` reads is ECMAScript; Python's ``re`` differs in three
+    constructs a pattern can spell: the ``\\cX`` control escapes, which Python has
+    no escape for, the ``\\d`` and ``\\w`` classes, which are ASCII there and the
+    whole Unicode range here, and ``$``, which here also matches before a trailing
+    newline. Each is turned into what the grammar means; everything else passes.
+    """
+    out: list[str] = []
+    index, size = 0, len(pattern)
+    in_class = False
+    while index < size:
+        char = pattern[index]
+        following = pattern[index + 1] if index + 1 < size else ""
+        if char == "\\":
+            if not following:
+                raise regex_error(
+                    *_ERROR_FALLBACK, f" - a trailing escape at the end of {pattern!r}")
+            if following == "c" and not in_class:
+                # ``\cA``: the control character, A - 0x40, which Python cannot spell.
+                after = pattern[index + 2] if index + 2 < size else ""
+                if not after.isalpha():
+                    raise regex_error(regex_constants.error_escape, _TRAILING_ESCAPE)
+                out.append("\\x%02x" % (ord(after.upper()) - 0x40))
+                index += 3
+                continue
+            if following in _CLASSES:
+                inside = _IN_CLASSES.get(following)
+                if in_class and inside is not None:
+                    out.append(inside)
+                elif in_class:
+                    out.append(char + following)  # ``\D``/``\W`` in a class: Python's own
+                else:
+                    out.append(_CLASSES[following])
+                index += 2
+                continue
+            out.append(char + following)
+            index += 2
+            continue
+        if not in_class and char == "$":
+            out.append(char if multiline else "\\Z")  # not also before a trailing newline
+            index += 1
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _compiled(pattern: str, flags: int = 0) -> Any:
+    """The Python pattern C++'s ECMAScript spelling means, under its syntax flags."""
     import re as _re
 
-    return _re.compile(pattern)
+    grammar = flags & (regex_constants.ECMAScript | regex_constants.basic
+                       | regex_constants.extended | regex_constants.awk
+                       | regex_constants.grep | regex_constants.egrep)
+    if grammar not in (0, regex_constants.ECMAScript):
+        raise TypeError("std::regex keeps the ECMAScript grammar C++ reads by default; "
+                        "the pattern was written in another")
+    spelling = _re.IGNORECASE if flags & regex_constants.icase else 0
+    multiline = bool(flags & regex_constants.multiline)
+    if multiline:
+        spelling |= _re.MULTILINE
+    try:
+        return _re.compile(_ecmascript(pattern, multiline), spelling)
+    except _re.error as why:
+        for text, code, sentence in _ERROR_CODES:
+            if text in str(why):
+                raise regex_error(code, sentence) from why
+        raise regex_error(*_ERROR_FALLBACK, f": {why}") from why
 
 
-def regex_search(text: Any, expression: Any) -> bool:
-    """``std::regex_search(text, re)``: does the pattern match anywhere in the text?"""
-    compiled = expression._compiled if isinstance(expression, regex) else _compiled(str(expression))
-    return compiled.search(str(text)) is not None
+class smatch:
+    """``std::smatch``: what a ``std::regex_match`` or ``std::regex_search`` found.
+
+    Each of ``m[0]``, ``m.str(i)`` and ``m.position(i)`` names one sub_match - the
+    whole match for 0 - and one that took no part names the empty text, as C++'s
+    converts to when it is read. The regex iterators are these with a step: an
+    iterator is the match it stands on, and ``++`` moves to the next one.
+    """
+
+    __slots__ = ("_found",)
+
+    def __init__(self) -> None:
+        #: What a filling call found, or ``None`` while nothing has - the state C++'s
+        #: ``ready()`` reads, which a default-constructed match_results is without.
+        self._found: Any = None
+
+    def _store(self, found: Any) -> None:
+        """The match a filling ``regex_match``/``regex_search`` found, or ``None`` if none."""
+        self._found = found
+
+    def ready(self) -> bool:
+        """``ready()``: has a match been filled into this one?"""
+        return self._found is not None
+
+    def size(self) -> int:
+        """``size()``: how many sub_matches there are - one more than the pattern's groups."""
+        found = self._found
+        return 0 if found is None else len(found.groups()) + 1
+
+    def empty(self) -> bool:
+        return self.size() == 0
+
+    def str(self, group: Any = 0) -> str:
+        """``str(i)``: the sub_match's text - the empty one where it took no part."""
+        found = self._found
+        if found is None:
+            return ""
+        return found.group(int(group)) or ""
+
+    def position(self, group: Any = 0) -> int:
+        """``position(i)``: where the sub_match begins, or -1 without a match."""
+        found = self._found
+        return -1 if found is None else found.start(int(group))
+
+    def length(self, group: Any = 0) -> int:
+        """``length(i)``: how many characters the sub_match covers."""
+        found = self._found
+        return 0 if found is None else found.end(int(group)) - found.start(int(group))
+
+    def __getitem__(self, group: Any) -> str:
+        """``m[i]``: the sub_match, read as its text."""
+        return self.str(group)
+
+    def __len__(self) -> int:
+        return self.size()
+
+    def __bool__(self) -> bool:
+        return self._found is not None
+
+    def __eq__(self, other: object) -> bool:
+        """Two are the same match: both without one, or the same span of the same text -
+        which is how an iterator reads as the end the loop stops at."""
+        if not isinstance(other, smatch):
+            return NotImplemented
+        if self._found is None or other._found is None:
+            return self._found is None and other._found is None
+        return (self._found.re, self._found.start(), self._found.end()) == (
+            other._found.re, other._found.start(), other._found.end())
+
+    def __ne__(self, other: object) -> bool:
+        equal = smatch.__eq__(self, other)
+        return True if not isinstance(equal, bool) else not equal
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __str__(self) -> str:
+        return self.str(0)
+
+    def __repr__(self) -> str:
+        return f"<std::smatch {self.str(0)!r}>"
 
 
-def regex_match(text: Any, expression: Any) -> bool:
-    """``std::regex_match(text, re)``: does the pattern match the whole text?"""
-    compiled = expression._compiled if isinstance(expression, regex) else _compiled(str(expression))
-    return compiled.fullmatch(str(text)) is not None
+class regex_iterator(smatch):
+    """``std::regex_iterator`` - and ``std::sregex_iterator``, its string spelling - a
+    match, and a step to the next one.
+
+    The translated loop makes one of the text's two ends and the pattern, steps it
+    with ``it += 1``, and stops at one made of nothing; ``*it`` reads as the iterator
+    itself, which is why this is an :class:`smatch` the step has been taken on.
+    """
+
+    __slots__ = ("_compiled", "_text", "_stop")
+
+    def __init__(self, *args: Any) -> None:
+        super().__init__()
+        if not args:  # ``std::sregex_iterator end;``: the end every step stops at
+            self._compiled, self._text, self._stop = None, "", 0
+            return
+        text, start, stop, compiled = _match_range(args)
+        self._text, self._stop = text, stop
+        self._compiled = compiled
+        self._found = compiled.search(text, start, stop)
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        """``std::regex_iterator<string::iterator>``: the iterator over any character range."""
+        return cls
+
+    def __iadd__(self, steps: Any) -> regex_iterator:
+        """``++it``: on to the next match - past an empty one, as C++'s step does."""
+        for _ in range(int(steps)):
+            if self._found is None:
+                break
+            after = self._found.end()
+            if after == self._found.start():  # an empty match: past it, or C++ would loop
+                after += 1
+            self._found = None if after > self._stop else self._compiled.search(self._text, after,
+                                                                                self._stop)
+        return self
+
+
+#: ``std::sregex_iterator``: C++'s own name for the iterator over a string's matches.
+sregex_iterator = regex_iterator
+
+
+def _match_range(args: tuple[Any, ...]) -> tuple[str, int, int, Any]:
+    """The text, the two ends and the compiled pattern of an iterator's arguments.
+
+    The two ends arrive as the positions they are in a string the runtime still
+    holds - or, when the translation could only pass the positions, they arrive
+    alone, which no iterator can step over: that is named rather than guessed at.
+    """
+    text = next((found for found in args if isinstance(found, str)), None)
+    compiled = next((found._compiled for found in args if isinstance(found, regex)), None)
+    if text is None or compiled is None:
+        raise TypeError("std::regex_iterator was given the two ends of the string as "
+                        "positions; the string itself did not reach the runtime")
+    given = [found for found in args if isinstance(found, int)]
+    start = given[0] if given else 0
+    stop = given[1] if len(given) > 1 else len(text)
+    return text, start, stop, compiled
+
+
+def _of(expression: Any) -> Any:
+    """The compiled pattern a call was given - a ``std::regex``'s, or a pattern string's."""
+    return expression._compiled if isinstance(expression, regex) else _compiled(str(expression))
+
+
+def regex_search(text: Any, expression: Any, *rest: Any) -> bool:
+    """``std::regex_search(text, re)``: does the pattern match anywhere in the text? -
+    or, with a match between, ``(text, m, re)``, the match is filled."""
+    if rest:  # (text, m, re): the match the C++ call fills with what it found
+        found = _of(rest[0]).search(str(text))
+        expression._store(found)
+        return found is not None
+    return _of(expression).search(str(text)) is not None
+
+
+def regex_match(text: Any, expression: Any, *rest: Any) -> bool:
+    """``std::regex_match(text, re)``: does the pattern match the whole text? - or, with
+    a match between, ``(text, m, re)``, the match is filled."""
+    if rest:  # (text, m, re): the match the C++ call fills with what it found
+        found = _of(rest[0]).fullmatch(str(text))
+        expression._store(found)
+        return found is not None
+    return _of(expression).fullmatch(str(text)) is not None
 
 
 def regex_replace(text: Any, expression: Any, replacement: Any, *rest: Any) -> str:
@@ -1207,7 +1592,7 @@ def regex_replace(text: Any, expression: Any, replacement: Any, *rest: Any) -> s
     """
     import re as _re
 
-    compiled = expression._compiled if isinstance(expression, regex) else _compiled(str(expression))
+    compiled = _of(expression)
     spelled = str(replacement)
 
     def replaced(found: Any) -> str:
@@ -1223,6 +1608,323 @@ def regex_replace(text: Any, expression: Any, replacement: Any, *rest: Any) -> s
         return str(_re.sub(r"\$(&|\d+)", part, spelled))
 
     return str(compiled.sub(replaced, str(text)))
+
+
+#: --- <optional>, <variant> and <utility>'s forward ----------------------------------
+
+
+class bad_optional_access(RuntimeError):
+    """``std::bad_optional_access``: what reading the value of an optional without one
+    throws, which a translated ``catch`` takes as any other exception."""
+
+    def what(self) -> str:
+        return "std::bad_optional_access"
+
+
+class bad_variant_access(RuntimeError):
+    """``std::bad_variant_access``: what asking a variant for an alternative it does
+    not hold throws, which ``std::get`` and a translated ``catch`` share."""
+
+    def what(self) -> str:
+        return "std::bad_variant_access"
+
+
+def _string_member(name: str) -> Callable[..., Any] | None:
+    """The C++ member ``name`` of a string held in an optional, as a callable of it.
+
+    ``o->size()`` arrives as ``o.size()`` - the optional receives the call, not the
+    string - so this answers the members the emitter would have rewritten had the
+    string itself been the receiver, from the runtime's own string functions.
+    """
+    from . import strings as _strings
+
+    if name in ("size", "length"):
+        return lambda held, *rest: len(held)
+    if name == "empty":
+        return lambda held, *rest: len(held) == 0
+    if name in ("c_str", "data"):
+        return lambda held, *rest: held
+    if name == "compare":
+        return _strings.strcmp
+    if name == "at":
+        return _strings.char_at
+    if name == "front":
+        return lambda held, *rest: _strings.char_at(held, 0)
+    if name == "back":
+        return lambda held, *rest: _strings.char_at(held, len(held) - 1)
+    if name == "starts_with":
+        return lambda held, other: held.startswith(other)
+    if name == "ends_with":
+        return lambda held, other: held.endswith(other)
+    if name == "contains":
+        return lambda held, other: other in held
+    found = getattr(_strings, name, None)  # substr, find, rfind, the find_*_of four
+    return found if callable(found) else None
+
+
+class optional:
+    """``std::optional<T>``: a value, or none - read through the name as the value is.
+
+    A translated ``std::optional<int> o;`` constructs one of ``optional['int']``;
+    ``*o`` reads as the optional itself, so it converts and reaches the held
+    value's members as the value does, which is what ``o->size()`` asks. The store
+    ``o = 7`` lands in place - ``assigned`` - as the atomic's does, keeping the one
+    object every read of the name goes on using.
+    """
+
+    __slots__ = ("_value",)
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        """``optional['int']``: the class, whatever the held type is named."""
+        return cls
+
+    def __init__(self, *values: Any) -> None:
+        self._value: Any = values[0] if values else _EMPTY
+
+    def has_value(self) -> bool:
+        """``has_value()``: does this one hold a value?"""
+        return self._value is not _EMPTY
+
+    def value(self) -> Any:
+        """``value()``: the held value - ``bad_optional_access`` where there is none."""
+        if self._value is _EMPTY:
+            raise bad_optional_access("std::optional::value of an optional without a value")
+        return self._value
+
+    def value_or(self, other: Any) -> Any:
+        """``value_or(x)``: the held value, or ``x`` where there is none."""
+        return other if self._value is _EMPTY else self._value
+
+    def assigned(self, value: Any) -> Any:
+        """``o = v``: the value stored in place, which is what C++'s ``operator=`` gives."""
+        self._value = value
+        return self._value
+
+    #: The store ``assign_into`` drives, which the references' in-place rule looks for.
+    _assign = assigned
+
+    def reset(self) -> None:
+        """``reset()``: the value given up, as C++'s does."""
+        self._value = _EMPTY
+
+    def __bool__(self) -> bool:
+        return self.has_value()
+
+    def __eq__(self, other: object) -> bool:
+        """Two optionals are equal when their held values are - or a value and one."""
+        if isinstance(other, optional):
+            if self._value is _EMPTY or other._value is _EMPTY:
+                return self._value is _EMPTY and other._value is _EMPTY
+            return bool(self._value == other._value)
+        if self._value is _EMPTY:
+            return False
+        return bool(self._value == other)
+
+    def __ne__(self, other: object) -> bool:
+        equal = optional.__eq__(self, other)
+        return True if not isinstance(equal, bool) else not equal
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __str__(self) -> str:
+        return "" if self._value is _EMPTY else str(self._value)
+
+    def __getattr__(self, name: str) -> Any:
+        """``o->member``: the held value's member, which the arrow reaches - a held
+        string's C++ members among them, as the emitter would have answered them."""
+        if self._value is _EMPTY:
+            raise AttributeError(f"std::optional without a value has no member {name!r}")
+        held = self._value
+        if isinstance(held, str):
+            member = _string_member(name)
+            if member is not None:
+                return lambda *rest, _member=member, _held=held: _member(_held, *rest)
+        return getattr(held, name)
+
+    def __repr__(self) -> str:
+        held = "empty" if self._value is _EMPTY else repr(self._value)
+        return f"<std::optional {held}>"
+
+
+#: What each C++ arithmetic and string kind is in Python, as a variant matches them.
+_VARIANT_KINDS: dict[str, Any] = {
+    "char": str, "signed char": int, "unsigned char": int, "short": int, "unsigned short": int,
+    "int": int, "unsigned int": int, "long": int, "unsigned long": int,
+    "long long": int, "unsigned long long": int, "bool": bool,
+    "float": float, "double": float, "long double": float,
+    "string": str, "std::string": str, "wstring": str, "std::wstring": str,
+}  # fmt: skip
+
+#: The zero of the kind a variant's first alternative names, for a default-made one.
+_VARIANT_ZEROES: dict[str, Any] = {
+    "bool": False, "int": 0, "unsigned int": 0, "long": 0, "unsigned long": 0,
+    "long long": 0, "unsigned long long": 0, "short": 0, "unsigned short": 0,
+    "char": "", "signed char": 0, "unsigned char": 0,
+    "float": 0.0, "double": 0.0, "long double": 0.0,
+    "string": "", "std::string": "", "wstring": "", "std::wstring": "",
+}  # fmt: skip
+
+#: The one class made for each set of a variant's alternatives, so either spelling is it.
+_VARIANT_CLASSES: dict[tuple[str, ...], type] = {}
+
+
+def _holds_kind(kind: str, value: Any) -> bool:
+    """Is ``value`` of the C++ kind ``kind`` names - as a variant's alternative matches it?"""
+    found = _VARIANT_KINDS.get(kind)
+    if found is not None:
+        if found is int:  # a bool is no integer alternative, as C++ keeps them apart
+            return isinstance(value, int) and not isinstance(value, bool)
+        return isinstance(value, found)
+    return kind_of(value) == kind.replace("std::", "")
+
+
+class variant:
+    """``std::variant<Ts...>``: one of its alternatives, with the one it holds named.
+
+    A translated ``std::variant<int, double> v = 3;`` constructs one of
+    ``variant['int', 'double']``; the questions C++ asks - ``index()``,
+    ``holds_alternative``, ``get``, ``get_if`` - read the alternative the held
+    value is, and the store lands in place, as the optional's does.
+    """
+
+    __slots__ = ("_value", "_kind")
+
+    #: The alternatives as the brackets spelled them, which the one class made sets.
+    alternatives: tuple[str, ...] = ()
+
+    @classmethod
+    def __class_getitem__(cls, kinds: Any) -> type:
+        """``variant['int', 'double']``: the one class of those alternatives."""
+        given = kinds if isinstance(kinds, tuple) else (kinds,)
+        key = tuple(str(kind) for kind in given)
+        if key not in _VARIANT_CLASSES:
+            name = "variant<{}>".format(",".join(kind.replace("std::", "") for kind in key))
+            _VARIANT_CLASSES[key] = type(name, (variant,), {"alternatives": key,
+                                                            "__slots__": ()})
+        return _VARIANT_CLASSES[key]
+
+    def __init__(self, *values: Any) -> None:
+        if not values:  # ``std::variant<int, double> v;``: the first alternative, zeroed
+            first = self.alternatives[0]
+            self._kind, self._value = first, _VARIANT_ZEROES.get(first.replace("std::", ""))
+            return
+        self._value = values[0]
+        self._kind = self._alternative_of(values[0])
+
+    def _alternative_of(self, value: Any) -> str:
+        """The alternative the value is, among this variant's - or a refusal of them all."""
+        for kind in self.alternatives:
+            if _holds_kind(kind, value):
+                return kind
+        spelled = ",".join(kind.replace("std::", "") for kind in self.alternatives)
+        raise TypeError(f"std::variant<{spelled}> holds no alternative of {kind_of(value)}")
+
+    @property
+    def held(self) -> Any:
+        """The value itself, which ``std::get`` reads and a cell hands on."""
+        return self._value
+
+    @property
+    def kind(self) -> str:
+        """The alternative it holds, as the brackets spelled it - or ``""`` held nothing."""
+        return self._kind
+
+    def index(self) -> int:
+        """``index()``: which alternative it holds, counting from zero."""
+        return self.alternatives.index(self._kind)
+
+    def holds(self, kind: str) -> bool:
+        """Is ``kind`` the alternative this one holds?"""
+        return self._kind.replace("std::", "") == str(kind).replace("std::", "")
+
+    def assigned(self, value: Any) -> Any:
+        """``v = x``: the value stored in place, which is what C++'s ``operator=`` gives."""
+        self._kind = self._alternative_of(value)
+        self._value = value
+        return self._value
+
+    #: The store ``assign_into`` drives, which the references' in-place rule looks for.
+    _assign = assigned
+
+    def __eq__(self, other: object) -> bool:
+        """Two variants are equal when they hold the same alternative's same value."""
+        if isinstance(other, variant):
+            return bool(self._kind == other._kind and self._value == other._value)
+        return NotImplemented
+
+    def __ne__(self, other: object) -> bool:
+        equal = variant.__eq__(self, other)
+        return True if not isinstance(equal, bool) else not equal
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self._kind} {self._value!r}>"
+
+
+class _HoldsAlternative:
+    """``std::holds_alternative<T>(v)``: ``std.holds_alternative['T'](v)``.
+
+    The question still answers a plain Python value - which a store that rebound
+    the name left - because a value knows its own kind.
+    """
+
+    def __getitem__(self, kind: str) -> Callable[..., bool]:
+        def holds(held: Any) -> bool:
+            if isinstance(held, variant):
+                return held.holds(kind)
+            return _holds_kind(str(kind), held)
+
+        return holds
+
+
+#: ``std::holds_alternative<T>``: the subscript names ``T``.
+holds_alternative = _HoldsAlternative()
+
+
+class _GetIf:
+    """``std::get_if<T>(&v)``: ``std.get_if['T'](v)`` - the pointer C++ answers.
+
+    A pointer to what the variant holds is the value wrapped for ``*q`` - and a
+    variant holding another alternative, or nothing, answers null, as C++'s does.
+    """
+
+    def __getitem__(self, kind: str) -> Callable[..., Any]:
+        def pointer(held: Any) -> Any:
+            if isinstance(held, variant):
+                return [held.held] if held.holds(kind) else None
+            return [held] if _holds_kind(str(kind), held) else None
+
+        return pointer
+
+
+#: ``std::get_if<T>``: the subscript names ``T``.
+get_if = _GetIf()
+
+
+class _Forward:
+    """``std::forward<T>(x)``: the value handed on, whichever of its categories it is.
+
+    The translated call is subscripted - ``forward['int'](x)`` - and the host's own
+    plain spelling stays callable, which this keeps both of.
+    """
+
+    def __getitem__(self, kind: Any) -> Callable[..., Any]:
+        def forwarded(value: Any) -> Any:
+            return value
+
+        return forwarded
+
+    def __call__(self, value: Any) -> Any:
+        return value
+
+    def __repr__(self) -> str:
+        return "<std.forward template>"
+
+
+#: ``std::forward<T>``: the subscript names ``T``; the call hands the value on.
+forward = _Forward()
 
 
 #: ``std::underlying_type_t<T>``: the integer a scoped enumeration is held as, which is ``int``.
