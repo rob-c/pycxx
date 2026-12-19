@@ -59,3 +59,19 @@ def test_a_time_point_adds_durations_and_compares(capsys) -> None:
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "1\n1\n"
+
+
+def test_duration_cast_recounts_in_the_tick_asked_for(capsys) -> None:
+    """``duration_cast<seconds>(milliseconds(1500))`` is one second - the template
+    arguments must reach the call, where the parser read them as a comparison."""
+    source = r"""
+    #include <chrono>
+    #include <cstdio>
+    void p() {
+       std::chrono::milliseconds m(1500);
+       auto s = std::chrono::duration_cast<std::chrono::seconds>(m);
+       printf("%lld\n", (long long)s.count());
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "1\n"

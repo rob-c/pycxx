@@ -62,6 +62,7 @@ KNOWN_TEMPLATES = frozenset(
     numeric_limits complex get basic_string static_cast dynamic_cast reinterpret_cast
     const_cast atomic optional variant valarray bitset initializer_list less greater hash
     reference_wrapper weak_ptr remove_reference decay is_same enable_if span duration
+    duration_cast
     time_point is_same_v is_integral is_integral_v is_floating_point is_floating_point_v
     is_arithmetic is_arithmetic_v is_signed is_signed_v is_unsigned is_unsigned_v is_pointer
     is_pointer_v is_reference is_reference_v is_array is_array_v is_const is_const_v is_void
