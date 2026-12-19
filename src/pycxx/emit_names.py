@@ -30,6 +30,7 @@ from .nodes import Literal as Literal
 from .nodes import Name as Name
 from .nodes import Node as Node
 from .nodes import SizeOf as SizeOf
+from .nodes import Typedef as Typedef
 from .nodes import Unary as Unary
 from .operators import python_operator as python_operator
 from .sizes import size_of as size_of
@@ -74,6 +75,20 @@ STD = {
 
 #: The ``std::`` namespaces whose members the runtime has, as objects of those names.
 STD_NAMESPACES = frozenset({"chrono", "this_thread"})
+
+#: The members of a ``std::`` namespace that a ``using namespace`` of it brings into the
+#: program's scope, which the runtime has under the qualified name: ``_1`` of
+#: ``std::placeholders``, where the qualified spelling binds and the bare one does not.
+USED_STD_MEMBERS = {"placeholders": frozenset(f"_{digit}" for digit in range(1, 10))}
+
+#: The typedefs the standard's functor bases give a class deriving from them, each the
+#: template argument in its place: ``std::unary_function<int, int>::argument_type`` is
+#: the first ``int`` - the base ROOT's older functors derive from, whose names a
+#: program reaches through its own class.
+FUNCTOR_TYPEDEFS = {
+    "std::unary_function": ("argument_type", "result_type"),
+    "std::binary_function": ("first_argument_type", "second_argument_type", "result_type"),
+}
 
 #: C's names that are the runtime's under another name.
 C_NAMES = {
@@ -265,7 +280,69 @@ class NameEmitter(Inference):
             return found
         if len(parts) == 1:
             return self._plain(node)
+        typedef = self.member_typedef(parts[-2], parts[-1]) if not node.targs else None
+        if typedef is not None:
+            return self._typified(typedef, node)
         return self._in_host(node), P.POSTFIX
+
+    def member_typedef(
+        self, klass: str, name: str, seen: frozenset[str] = frozenset()
+    ) -> CType | None:
+        """The type ``klass::name`` stands for when ``name`` is a typedef of the class's: one
+        it declares, or one a base gives it - the standard's functor bases' among them.
+
+        C++ looks in a class and then its bases, so ``Square::argument_type`` of a functor
+        deriving from ``std::unary_function<int, int>`` is the base's - the first template
+        argument - although ``Square`` declares nothing of the name. What nothing of the
+        chain declares answers as nothing, and the name is left to the host.
+        """
+        info = self.program.classes.get(klass)
+        if info is None or klass in seen:
+            return None
+        seen = seen | {klass}
+        for member in info.decl.members:
+            if isinstance(member, Typedef) and member.name == name:
+                return member.ctype
+        for base in info.decl.bases:
+            given = self.member_typedef(base.ctype.name, name, seen)
+            if given is not None:
+                return given
+            names = FUNCTOR_TYPEDEFS.get(base.ctype.name)
+            if names is None or name not in names:
+                continue
+            index = names.index(name)
+            argument = base.ctype.args[index] if index < len(base.ctype.args) else None
+            return argument if isinstance(argument, CType) else None
+        return None
+
+    def _typified(self, under: CType, node: Name) -> Out:
+        """A member typedef's name, as the Python that builds the type it stands for:
+        ``Box::value_type`` of ``typedef int value_type`` builds as ``int`` does.
+
+        What the typedef names is spelled exactly as writing that type would be - the
+        program's class by its name, the standard's by the host's - so a value made of it
+        behaves as one of the underlying type everywhere after.
+        """
+        if not under.pointer and not under.reference and not under.dims:
+            name = self.nested(under.name) or under.name
+            if name in self.program.classes:
+                symbol = self.class_symbols.get(name) or self.lookup(name)
+                return self._builder(symbol.py if symbol is not None else name)
+            if under.is_string:
+                return "str", P.ATOM
+            if under.is_bool:
+                return "bool", P.ATOM
+            if under.integral:
+                return "int", P.ATOM
+            if under.floating:
+                return "float", P.ATOM
+            if not under.callable:
+                return self.library(Name(node.where, under.name.split("::"), under.args or None))
+        return self._in_host(node), P.POSTFIX
+
+    def _builder(self, text: str) -> Out:
+        """A type's builder as an expression: dotted names bind as loosely as a call."""
+        return text, P.ATOM if "." not in text else P.POSTFIX
 
     def _in_host(self, node: Name) -> str:
         """A qualified name of the library's, its parts joined in the host - or, for a template
@@ -379,8 +456,28 @@ class NameEmitter(Inference):
             # A library base's member, or else the library's own name: C++ looks in the
             # class and its bases first, and only the object knows what its base has.
             return f"inherited(self, {name!r}, {dialect.host})" + self.targs(node.targs), P.POSTFIX
+        used = self._used_parts(name)
+        if used is not None:
+            # A ``using namespace`` brings the name in from the namespace it names, which
+            # the host has under the qualified one: ``_1`` of ``std::placeholders``.
+            return self.host_name(used) + self.targs(node.targs), P.POSTFIX
         found = dialect.associated.get(name, name)
         return self.host_name(found.split("::")) + self.targs(node.targs), P.POSTFIX
+
+    def _used_parts(self, name: str) -> list[str] | None:
+        """The qualified parts of ``name`` where a ``using`` of the standard's brings it in:
+        the namespace's, when the namespace has the name - ``std::placeholders`` for
+        ``_1`` after ``using namespace std::placeholders`` - or nothing, and the name is
+        the host's own as before.
+        """
+        for parts, whole in self.program.unit.usings:
+            if not parts or parts[0] != "std":
+                continue
+            if whole and name in USED_STD_MEMBERS.get(parts[-1], ()):
+                return [*parts, name]
+            if not whole and parts[-1] == name:
+                return list(parts)
+        return None
 
     def _function_macro(self, name: str) -> str | None:
         """``__func__``, ``__FUNCTION__``, ``__PRETTY_FUNCTION__`` inside a C++ function."""
