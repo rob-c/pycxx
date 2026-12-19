@@ -1328,13 +1328,28 @@ class ExprEmitter(NameEmitter):
         info = self.program.classes.get(owner.name) if owner is not None else None
         if info is None:
             return f"(lambda: delete({obj}))"
-        if node.name[1:] != info.name.split("::")[-1]:
+        if not self._own_destructor(node.name[1:], info):
             raise self.refuse(f"calling the destructor {node.name} by hand", node)
-        bodies = info.methods.get(node.name, [])
+        bodies = [func for name, overloads in info.methods.items() if name.startswith("~")
+                  for func in overloads]  # fmt: skip
         if any(func.body is not None for func in bodies):
             return f"{obj}._destruct"
         declared = any(func.special is None for func in bodies)  # defined by another source
         return f"(lambda: delete({obj}))" if declared else "(lambda: None)"
+
+    @staticmethod
+    def _own_destructor(wanted: str, info: Any) -> bool:
+        """Is ``wanted`` - the name a ``p->~A()`` writes - the class ``info`` is?
+
+        An instance of a class template is a class of its own here, ``Box<int>`` kept as
+        ``Box__int``, and C++'s destructor of one is written with the template's name,
+        ``p->~Box()``, or with the arguments' - as ``~Box<int>()`` - so both are the
+        object's own destructor.
+        """
+        owner = info.name.split("::")[-1]
+        origin = (info.origin or "").split("::")[-1]
+        plain = wanted.split("<")[0]
+        return wanted == owner or (bool(origin) and plain == origin)
 
     @staticmethod
     def attribute(obj: str, name: str) -> str:

@@ -254,3 +254,81 @@ def test_a_library_class_s_destructor_called_by_hand_is_the_runtime_s_delete() -
     )
     assert "(lambda: delete(raw))()" in python
     assert "(lambda: delete(held))()" in python
+
+
+#: A class template's destructor called by hand, written with the template's name and with
+#: its arguments - the two spellings C++ allows of the one destructor of ``Held<int>``.
+TEMPLATE_DESTRUCTOR = r"""
+#include <cstdio>
+#include <memory>
+
+template <typename T>
+struct Held {
+   static int live;
+   Held() { ++live; }
+   ~Held() { --live; }
+};
+
+template <typename T> int Held<T>::live = 0;
+
+void held()
+{
+   auto one = std::make_unique<Held<int>>();
+   printf("%d\n", Held<int>::live);
+   one->~Held<int>();
+   printf("%d\n", Held<int>::live);
+   auto two = std::make_unique<Held<double>>();
+   two->~Held();
+   printf("%d\n", Held<int>::live);
+}
+"""
+
+
+def test_an_instances_destructor_by_hand_is_the_one_its_template_declares(capsys) -> None:
+    """``one->~Held<int>()`` and ``two->~Held()`` name the destructor of an instance of a
+    class template, which the translation keeps as a class of its own - ``Held__int``: the
+    name the member is written with is the template's, so both are recognised as the object's
+    own destructor and each instance loses one live object. clang 17 prints ``1 0 0`` of the
+    same C++, the third count of the *other* instance's static staying where it was."""
+    run_source(TEMPLATE_DESTRUCTOR, "held.cxx")
+    assert capsys.readouterr().out == "1\n0\n0\n"
+
+
+#: The same destructor reached through a pointer to the instance, ``Held<int> *p``, whose
+#: class here is the instance's own - ``Held__int`` - while the destructor C++ writes is the
+#: template's, ``~Held()``. clang 17 prints ``1 0 0`` of the same C++, one live object each
+#: time a fresh one is made and none after the destructor ran.
+INSTANCE_BY_HAND = r"""
+#include <cstdio>
+
+template <typename T>
+struct Held {
+   static int live;
+   Held() { ++live; }
+   ~Held() { --live; }
+};
+
+template <typename T> int Held<T>::live = 0;
+
+template <typename T> Held<T> *fresh() { return new Held<T>(); }
+
+void instance_by_hand()
+{
+   Held<int> *one = fresh<int>();
+   printf("%d\n", Held<int>::live);
+   one->~Held();
+   printf("%d\n", Held<int>::live);
+   Held<int> *two = fresh<int>();
+   two->~Held<int>();
+   printf("%d\n", Held<int>::live);
+}
+"""
+
+
+def test_an_instance_reached_through_a_pointer_ends_by_its_own_destructor(capsys) -> None:
+    """``one->~Held()`` where ``one`` is a ``Held<int> *``: the class is the instance's, the
+    destructor's name the template's, and the destructor the translation keeps on the
+    instance is written ``~Held__int`` - so the body is found by what it is, a member of the
+    class whose name begins with ``~``, and the live count falls as C++'s does."""
+    run_source(INSTANCE_BY_HAND, "instance_by_hand.cxx")
+    assert capsys.readouterr().out == "1\n0\n0\n"
