@@ -236,6 +236,10 @@ def char_at(text: Any, index: Any) -> int:
         # ``*(char *)((char *)obj + off)``: the object's byte at that offset, which is its
         # member's value - a class's own bytes are the members starting there.
         return int(text[int(index)])
+    if not isinstance(text, str):
+        # A buffer of characters that is neither of the two above: what a cast of a numeric
+        # buffer gives - an array of bytes - which is indexed as the two above are.
+        return int(text[int(index)])
     string = cstr(text)
     at = int(index)
     if at < len(string):
