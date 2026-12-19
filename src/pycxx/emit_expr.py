@@ -41,6 +41,7 @@ from .emit_names import NameEmitter as NameEmitter
 from .errors import Refusal as Refusal
 from .freeops import UNARY as FREE_UNARY
 from .infer import is_elementwise as is_elementwise
+from .infer import is_predicate as is_predicate
 from .nodes import (
     Assign as Assign,
 )
@@ -359,6 +360,8 @@ class ExprEmitter(NameEmitter):
         """``!x``: the macro's own ``operator!`` where ``x`` is an object it takes, else C's."""
         if self._free_call(node) is not None:
             return self.expr(node)
+        if is_predicate(self.typeof(node.operand)):
+            return f"~{self.at(node.operand, P.UNARY)}", P.UNARY
         return self._negated(node.operand)
 
     def _negated(self, node: Expr) -> Out:
@@ -544,7 +547,8 @@ class ExprEmitter(NameEmitter):
     def _logical(self, node: Binary) -> Out:
         """``&&`` and ``||``: of each element, ``&`` and ``|``, for an element-wise vector; else
         Python's."""
-        if not is_elementwise(self.typeof(node)):
+        result = self.typeof(node)
+        if not is_elementwise(result) and not is_predicate(result):
             return f"bool({self.condition(node)})", P.POSTFIX
         level = P.BITAND if node.op == "&&" else P.BITOR
         bitwise = "&" if node.op == "&&" else "|"
