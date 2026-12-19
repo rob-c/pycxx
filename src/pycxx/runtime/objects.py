@@ -151,6 +151,8 @@ __all__ = [
     "AN_OBJECT",
     "uninstantiated",
     "typeid_unresolved",
+    "sizeof_unresolved",
+    "alignof_unresolved",
     "what_of",
     "char_joined",
     "default_filled",
@@ -432,6 +434,29 @@ def uninstantiated(template: str, why: str) -> None:
     be written.
     """
     raise Refusal(f"{template}, used where its template arguments are not known: {why}")
+
+
+def sizeof_unresolved(parameter: str) -> int:
+    """``sizeof(T)`` of a template parameter, in the body written for the template's stand-in.
+
+    Every instance of the template is translated with its argument in, so an instance sizes
+    the real type; the stand-in is what is left where nothing gave the template arguments,
+    and asking it is refused here, naming the parameter.
+    """
+    raise Refusal(
+        f"sizeof of the template parameter {parameter}, which the template's own body cannot "
+        "name: each instance is translated with its argument in, and a use of the template "
+        "without arguments is what this is"
+    )
+
+
+def alignof_unresolved(parameter: str) -> int:
+    """``alignof(T)`` of a template parameter, refused as :func:`sizeof_unresolved` is."""
+    raise Refusal(
+        f"alignof of the template parameter {parameter}, which the template's own body cannot "
+        "name: each instance is translated with its argument in, and a use of the template "
+        "without arguments is what this is"
+    )
 
 
 def typeid_unresolved(parameter: str) -> Any:

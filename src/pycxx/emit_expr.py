@@ -1546,6 +1546,11 @@ class ExprEmitter(NameEmitter):
             if untyped and not node.alignment and self._sized_at_run(node.operand):
                 return f"sizeof_value({self.value(node.operand)[0]})", P.ATOM
             what = "alignof" if node.alignment else "sizeof"
+            if ctype is not None and ctype.name in self.class_template_names:
+                # A class template's own parameter, in the body written for its stand-in:
+                # every instance has the argument substituted, so this is dead code that
+                # names what only an instance can size and refuses if it is ever reached.
+                return f"{what}_unresolved({ctype.name!r})", P.POSTFIX
             raise self.refuse(f"{what} of a type whose size this translator does not know", node)
         return str(found[1] if node.alignment else found[0]), P.ATOM
 
