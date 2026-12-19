@@ -103,6 +103,7 @@ from .nodes import (
 )
 from .operators import DUNDERS as DUNDERS
 from .operators import python_operator as python_operator
+from .program import _same_type as _same_type
 from .program import by_reference as by_reference
 from .program import walk as walk
 from .sizes import layout as layout
@@ -1217,17 +1218,23 @@ class ExprEmitter(NameEmitter):
         return None
 
     def _container_list_assignment(self, node: Assign) -> str | None:
-        """``v = {1, 2, 3}`` where ``v`` is a container: C++'s ``operator=(initializer_list)``,
-        which fills the container the variable already is rather than binding a new one - so a
-        tree branch that holds ``v``'s address goes on reading what is filled into it."""
+        """``v = {1, 2, 3}`` and ``v = w`` where ``v`` is a container: C++'s
+        ``operator=(initializer_list)`` and its copy assignment, which fill the container the
+        variable already is rather than bind a new one - so a tree branch that holds ``v``'s
+        address goes on reading what is filled into it."""
         target = node.target
-        if node.op != "=" or not isinstance(node.value, InitList) or not isinstance(target, Name):
+        if node.op != "=" or not isinstance(target, Name):
             return None
         ctype = self.typeof(target)
         if ctype is None or ctype.pointer or not is_container(ctype):
             return None
-        items = self.braced_items(ctype, node.value.items)
-        return f"assign_into({self.value(target)}, [{items}])"
+        if isinstance(node.value, InitList):
+            items = self.braced_items(ctype, node.value.items)
+            return f"assign_into({self.value(target)}, [{items}])"
+        found = self.typeof(node.value)
+        if found is None or found.pointer or not _same_type(found, ctype):
+            return None
+        return f"assign_into({self.value(target)}, {self.value(node.value)})"
 
     def _numeric_vector_assignment(self, node: Assign) -> str | None:
         if node.op != "=":

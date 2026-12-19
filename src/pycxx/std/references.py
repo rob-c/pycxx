@@ -138,24 +138,29 @@ def assign_into(target: Any, value: Any) -> Any:
 
 
 def _refilled(target: Any, value: Any) -> bool:
-    """A container set from a list of its elements, in place: ``v = {1, 2}`` of a ``std::vector``
-    is its ``operator=(initializer_list)``, which fills the container the variable already is -
-    unlike a new one, which nothing else holds a pointer to."""
-    if not isinstance(value, (list, tuple)):
-        return False
+    """A container set in place: ``v = {1, 2}`` of a ``std::vector`` is C++'s
+    ``operator=(initializer_list)``, and ``v = w`` its copy assignment - both of which fill the
+    container the variable already is, unlike a new one, which nothing else points at."""
     if isinstance(target, (list, set, dict, np.ndarray)):
         return False  # Python's own containers are filled in place by the branches below
     filled = getattr(target, "assign", None)
-    if callable(filled):
-        filled(list(value))
+    if callable(filled) and _refillable(value, target):
+        if value is not target:
+            filled(list(value) if isinstance(value, tuple) else value)
         return True
     clear, insert = getattr(target, "clear", None), getattr(target, "insert", None)
-    if not (callable(clear) and callable(insert)):
+    if not (callable(clear) and callable(insert)) or not isinstance(value, (list, tuple)):
         return False
     clear()
     for one in value:
         insert(one)
     return True
+
+
+def _refillable(value: Any, target: Any) -> bool:
+    """Is ``value`` what ``target.assign`` takes: a list of its elements, or a container of the
+    same kind, which is copied into it as C++ copies one container into another?"""
+    return isinstance(value, (list, tuple)) or type(value) is type(target)
 
 
 def _vector_assigned(target: Any, value: Any) -> bool:
