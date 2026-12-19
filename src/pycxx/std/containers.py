@@ -48,6 +48,7 @@ from typing import cast as cast
 import numpy as np
 
 from . import bitset as _bitset
+from . import cells as _cells
 from . import filesystem as _filesystem
 from . import istreams as _istreams
 from . import random as _random
@@ -662,6 +663,51 @@ class _Template:
             return _ranged_vector(self, arguments[0], arguments[1])
         return self[arguments]
 
+    @property
+    def value_type(self) -> _ValueType:
+        """``std::map<K, T>::value_type``: the pair a map's elements are - a vector's own
+        element, for a one-argument template - which a nested name makes a value of, as
+        the translator emits it: subscripted by the template arguments the declaration
+        gave, or called bare, when the pair's types are read off the values."""
+        return _ValueType(self)
+
+
+class _ValueType:
+    """A container template's ``value_type``: what a nested name of the template makes a
+    value of - ``std::map<int, int>::value_type(2, 20)``, emitted as
+    ``std.map.value_type['int', 'int'](2, 20)`` because a constructor expression keeps the
+    template arguments a plain declaration drops."""
+
+    __slots__ = ("_template",)
+
+    def __init__(self, template: _Template) -> None:
+        self._template = template
+
+    def __getitem__(self, arguments: Any) -> Any:
+        given = arguments if isinstance(arguments, tuple) else (arguments,)
+        kinds = tuple(element_type(each) for each in given)
+        if self._template._arity == 2:
+            return _pair_class(*kinds)
+
+        def made(*values: Any) -> Any:
+            """``value_type<T>(value)``: the element of it - or its default, which a bare
+            ``value_type x;`` declaration makes."""
+            if not values:
+                return _default(kinds[0])
+            return _element(kinds[0], values[0])
+
+        return made
+
+    def __call__(self, *values: Any) -> Any:
+        """``value_type(key, value)``: the pair of the two, its types read off the values
+        when the template's own were dropped - and a one-argument template's element,
+        which the value already is."""
+        if self._template._arity == 1:
+            return values[0]
+        return _make_pair(*values)
+
+    def __repr__(self) -> str:
+        return f"<std.{self._template._name} value_type>"
 
 #: What each value of a braced list is of for the list to be one of the C++ type beside it.
 DEDUCED: tuple[tuple[Any, str], ...] = (
@@ -958,6 +1004,34 @@ class _Vector(_Container):
         self.assign(items)
         return _VectorIterator(self, at)
 
+    def emplace(self, position: Any, *arguments: Any) -> _VectorIterator:
+        """``emplace(pos, value)``: the element made of the arguments put at ``pos`` - for a
+        number, the value itself, which is what its constructor makes, and what nothing
+        was given for is its zero."""
+        return self.insert(position, *(arguments if arguments else (0,)))
+
+    def erase(self, first: Any, last: Any = None) -> _VectorIterator:
+        """``erase(pos)``, or ``erase(first, last)``: the elements from ``first`` up to
+        ``last`` - or just the one at ``first`` - taken out, and an iterator at the one
+        that followed them."""
+        at = first._position if isinstance(first, _VectorIterator) else int(first)
+        stop = at + 1 if last is None else (
+            last._position if isinstance(last, _VectorIterator) else int(last))  # fmt: skip
+        items = list(self)
+        del items[at:stop]
+        self.assign(items)
+        return _VectorIterator(self, at)
+
+    def shrink_to_fit(self) -> None:
+        """``shrink_to_fit()``: the room past the end given up, which makes the capacity
+        the size - a request C++ leaves itself free to refuse, and this one grants."""
+        self._data = self._data[: self._size].copy()
+
+    def fill(self, value: Any) -> None:
+        """``fill(value)``: every element set to ``value`` - a ``std::array``'s member, which
+        the arrays answer too because an array here is the vector of its fixed size."""
+        self._data[: self._size] = self._stored(value)
+
 
 def reinterpreted(held: Any, kind: str, offset: Any = 0) -> Any:
     """``reinterpret_cast<float*>(pool.data() + 64)``: the bytes from there on, seen as numbers.
@@ -1172,6 +1246,41 @@ class _ObjectVector(_Container):
         items[at:at] = _insertion(what)
         self.assign(items)
         return _VectorIterator(self, at)
+
+    def emplace(self, position: Any, *arguments: Any) -> _VectorIterator:
+        """``emplace(pos, args...)``: an element made of ``args`` - as ``emplace_back`` makes
+        one - put at ``pos``; an iterator at it, and at the element's own default when no
+        argument was given."""
+        single = len(arguments) == 1
+        made = getattr(self.element, "emplaced", None) or _resolved_class(self.element)
+        if made is not None and not (single and isinstance(arguments[0], made)):
+            return self.insert(position, made(*arguments))
+        if not single:
+            held = _default(self.element) if not arguments else self.element(*arguments)
+            return self.insert(position, held)
+        return self.insert(position, *arguments)
+
+    def erase(self, first: Any, last: Any = None) -> _VectorIterator:
+        """``erase(pos)``, or ``erase(first, last)``: the elements from ``first`` up to
+        ``last`` - or just the one at ``first`` - taken out, and an iterator at the one
+        that followed them."""
+        at = first._position if isinstance(first, _VectorIterator) else int(first)
+        stop = at + 1 if last is None else (
+            last._position if isinstance(last, _VectorIterator) else int(last))  # fmt: skip
+        items = list(self)
+        del items[at:stop]
+        self.assign(items)
+        return _VectorIterator(self, at)
+
+    def shrink_to_fit(self) -> None:
+        """``shrink_to_fit()``: a Python list keeps no spare room, so there is nothing to
+        give up - the size the capacity already is."""
+
+    def fill(self, value: Any) -> None:
+        """``fill(value)``: every element set to ``value`` - a ``std::array``'s member,
+        which the arrays answer too because an array here is the vector of its fixed
+        size. Each element is the kept copy an assignment of one is."""
+        self._items[:] = [self._stored(value) for _ in self._items]
 
 
 class _VectorIterator:
@@ -1501,13 +1610,43 @@ class _Map(_Container):
             raise IndexError(f"{key!r} is not a key of this {self.__cpp_name__}")
         return self._items[self._key(key)]
 
-    def erase(self, key: Any) -> int:
-        return int(self._items.pop(self._key(key), None) is not None)
+    def erase(self, target: Any) -> Any:
+        """``erase(key)``: whether the key was there. ``erase(it)``: the pair at the iterator
+        taken out, and an iterator at the pair that followed it - the form a loop erasing
+        as it goes writes, and the reason ``erase`` answers a map's own iterator back."""
+        if isinstance(target, _MapIterator):
+            key = target._key()
+            at = target._position
+            self._items.pop(self._key(key), None)
+            return _MapIterator(self, at)
+        return int(self._items.pop(self._key(target), None) is not None)
+
+    def contains(self, key: Any) -> bool:
+        """``contains(key)``: whether the key is held - C++20's question, which a ``find``
+        answers with an iterator and this one with what a program writes an ``if`` on."""
+        return key in self
 
     def insert(self, pair: Any) -> None:
         key, value = pair
         if key not in self:
             self[key] = value
+
+    def insert_or_assign(self, key: Any, value: Any) -> None:
+        """``insert_or_assign(key, value)``: the value put in whether or not the key was
+        there - the assignment C++17 spells as an insertion, where ``insert`` leaves a
+        key that is already held with the value it has."""
+        self[key] = value
+
+    def try_emplace(self, key: Any, *arguments: Any) -> None:
+        """``try_emplace(key, args...)``: the value made of ``args`` put in only when the
+        key is not held - the emplacement C++17 made safe to call twice, where
+        ``operator[]`` would have overwritten what the first call put in."""
+        if key in self:
+            return
+        if not arguments:
+            self[key] = _default(self.kinds[1])
+            return
+        self[key] = arguments[0] if len(arguments) == 1 else self.kinds[1](*arguments)
 
     def emplace(self, *arguments: Any) -> None:
         """``emplace(key, value)``, ``emplace(pair)``: the pair made where it goes, which here
@@ -1548,6 +1687,26 @@ class _Map(_Container):
         found = self._key(key)
         return _MapIterator(self, keys.index(found) if found in self._items else len(keys))
 
+    def lower_bound(self, key: Any) -> _MapIterator:
+        """``lower_bound(key)``: an iterator at the first key not before ``key`` - the place an
+        ordered map answers a lookup with, or ``end()`` when every key is before it."""
+        keys = self.keys()
+        found = self._key(key)
+        at = next((at for at, held in enumerate(keys) if not held < found), len(keys))
+        return _MapIterator(self, at)
+
+    def upper_bound(self, key: Any) -> _MapIterator:
+        """``upper_bound(key)``: an iterator at the first key after ``key``, or ``end()``."""
+        keys = self.keys()
+        found = self._key(key)
+        at = next((at for at, held in enumerate(keys) if found < held), len(keys))
+        return _MapIterator(self, at)
+
+    def equal_range(self, key: Any) -> _MapRange:
+        """``equal_range(key)``: the lower bound and the upper bound as the one
+        ``pair<iterator, iterator>`` C++ gives back, read by its two members."""
+        return _MapRange(self.lower_bound(key), self.upper_bound(key))
+
     def __eq__(self, other: object) -> bool:
         """``a == b``: the same keys holding equal values - what C++ compares, and not the
         order a hashed map would keep them in."""
@@ -1559,6 +1718,19 @@ class _Map(_Container):
         """The pairs, hashed without an order - the same pairs ``__eq__`` compares, however
         a hashed map would have kept them."""
         return hash(frozenset(self._items.items()))
+
+
+class _MapRange:
+    """``std::pair<map::iterator, map::iterator>``: what ``equal_range`` gives back - two
+    iterators, read by the members a pair's are, ``first`` and ``second``."""
+
+    __slots__ = ("first", "second")
+
+    def __init__(self, first: Any, second: Any) -> None:
+        self.first, self.second = first, second
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter((self.first, self.second))
 
 
 class _MapIterator:
@@ -1651,6 +1823,14 @@ class _Set(_Container):
 
     def count(self, value: Any) -> int:
         return int(value in self)
+
+    def find(self, value: Any) -> _SetIterator:
+        """``find(value)``: an iterator at the element equal to ``value``, or ``end()`` when
+        there is none - a map's find over the elements a set holds, since a set's element
+        is its own key."""
+        order = self._ordered()
+        at = order.index(self._value(value)) if value in self else len(order)
+        return _SetIterator(self, at)
 
     def _ordered(self) -> list[Any]:
         """The elements in the order iteration gives them, which is what an iterator of a set
@@ -1819,6 +1999,33 @@ def _list_removed(self: Any, value: Any) -> None:
     _rebuilt(self, [held for held in self if held != value])
 
 
+def _list_removed_if(self: Any, predicate: Any) -> None:
+    """``remove_if(pred)``: every element ``pred`` holds of taken out - the removal a
+    predicate decides, where ``remove`` asks the element itself."""
+    _rebuilt(self, [held for held in self if not predicate(held)])
+
+
+def _list_splice(self: Any, position: Any, other: Any, first: Any = None,
+                 last: Any = None) -> None:
+    """``splice(pos, other)`` - or ``splice(pos, other, it)``, or ``splice(pos, other,
+    first, last)`` - the elements moved out of ``other`` into this list before ``pos``:
+    the elements themselves rather than copies, so the list they left no longer holds
+    them and shrinks by as many as were moved."""
+    at = position._position if isinstance(position, _VectorIterator) else int(position)
+    if first is None:
+        moved, rest = list(other), []
+    else:
+        start = first._position if isinstance(first, _VectorIterator) else int(first)
+        stop = start + 1 if last is None else (
+            last._position if isinstance(last, _VectorIterator) else int(last))  # fmt: skip
+        held = list(other)
+        moved, rest = held[start:stop], held[:start] + held[stop:]
+    items = list(self)
+    items[at:at] = moved
+    _rebuilt(self, items)
+    _rebuilt(other, rest)
+
+
 def _list_class(kind: Any) -> type:
     """``std::list``: the sequence that grows at both ends, and the sorting and reordering
     only a list has - ``sort``, ``unique``, ``reverse`` and ``remove``, each in place."""
@@ -1828,7 +2035,8 @@ def _list_class(kind: Any) -> type:
     for word, method in (("push_front", _push_front), ("pop_front", _pop_front),
                          ("pop_back", _pop_back), ("sort", _list_sorted),
                          ("unique", _list_unique), ("reverse", _list_reversed),
-                         ("remove", _list_removed)):  # fmt: skip
+                         ("remove", _list_removed), ("remove_if", _list_removed_if),
+                         ("splice", _list_splice)):  # fmt: skip
         setattr(made, word, method)
     return made
 
@@ -1858,7 +2066,19 @@ def _forward_list_class(kind: Any) -> type:
     made.push_front = _push_front  # type: ignore[attr-defined]
     made.emplace_front = _push_front  # type: ignore[attr-defined]
     made.pop_front = _pop_front  # type: ignore[attr-defined]
+    made.insert_after = _forward_insert_after  # type: ignore[attr-defined]
     return made
+
+
+def _forward_insert_after(self: Any, position: Any, *what: Any) -> _VectorIterator:
+    """``insert_after(pos, value)`` - or the count and range forms, which ``insert``'s
+    reading of the arguments gives - the value put in after the element ``pos`` is at,
+    which is where a singly-linked list adds one."""
+    at = position._position if isinstance(position, _VectorIterator) else int(position)
+    items = list(self)
+    items[at + 1 : at + 1] = _insertion(what)
+    _rebuilt(self, items)
+    return _VectorIterator(self, at + 1)
 
 
 def _push_front(self: Any, value: Any) -> None:
@@ -2398,6 +2618,57 @@ class priority_queue(_Adapter):
         return cls
 
 
+class _Span(_span.span):
+    """``std::span`` as ``std`` hands it out: the window onto someone else's elements the
+    span module keeps, with the front, the iterators and the part of it a program reads
+    through - members of the stand-ins' surface, since the ``std`` host is what names the
+    class to a translated program."""
+
+    __slots__ = ()
+
+    def front(self) -> Any:
+        """``front()``: the first element, which a vector's ``front`` is too."""
+        return self[0]
+
+    def begin(self) -> _VectorIterator:
+        """``begin()``: an iterator at the first element, which ``*it`` reads."""
+        return _VectorIterator(self, 0)
+
+    def end(self) -> _VectorIterator:
+        """``end()``: the iterator one past the last element."""
+        return _VectorIterator(self, self._size)
+
+    def subspan(self, offset: Any, count: Any = NPOS) -> _Span:
+        """``subspan(offset, count)``: the window from ``offset`` on, of ``count`` elements -
+        or of all that remain when the count is left open - over the same elements, which
+        no span ever copied."""
+        at = int(offset)
+        kept = self._data[at : self._size]
+        return _Span(kept, len(kept) if count >= len(kept) else int(count))
+
+
+class _EnableSharedFromThis(_stdlib.enable_shared_from_this):
+    """``std::enable_shared_from_this<T>``: the base a class derives from by the template's
+    own name - ``struct E : std::enable_shared_from_this<E>`` - so the subscript answers
+    the class itself, whatever ``T`` the declaration named: the translator drops a nested
+    name's template arguments, and the one base serves every derivation the way the one
+    iterator class serves every container."""
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type:
+        return cls
+
+
+def _addressof(value: Any) -> Any:
+    """``std::addressof(x)``: a pointer at ``x``, which is what a translated ``&x`` gives -
+    the value kept in a cell that reads and writes it, since the address a program only
+    dereferences is the cell - while an object is its own pointer here, as the smart
+    pointers and the element pointers of this kit already are."""
+    if isinstance(value, (bool, int, float, complex, np.generic, str, bytes)):
+        return _cells.Cell(value)
+    return value
+
+
 class _Namespace:
     """``ROOT.std``: the containers, the streams, and a refusal by name for the rest of it."""
     cout = _streams.cout
@@ -2461,7 +2732,7 @@ class _Namespace:
     get = _GetTemplate()
     bitset = _bitset.bitset
     #: ``std::span<T>``: a view of what it was handed, indexed in place.
-    span = _span.span
+    span = _Span
     mt19937 = _random.mt19937
     default_random_engine = _random.default_random_engine
     normal_distribution = _random.normal_distribution
@@ -2504,7 +2775,9 @@ class _Namespace:
     bidirectional_iterator_tag = _stdlib.bidirectional_iterator_tag
     random_access_iterator_tag = _stdlib.random_access_iterator_tag
     reverse_iterator = _stdlib.reverse_iterator
-    enable_shared_from_this = _stdlib.enable_shared_from_this
+    enable_shared_from_this = _EnableSharedFromThis
+    #: ``std::addressof(x)``: the pointer at ``x``, which here is what ``&x`` gives.
+    addressof = staticmethod(_addressof)
     cv_status = _stdlib.cv_status
     max_align_t = _stdlib.max_align_t
     align_val_t = _stdlib.align_val_t
