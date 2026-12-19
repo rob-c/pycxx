@@ -1167,6 +1167,9 @@ class CallEmitter(ExprEmitter):
             own = "" if written.static else f"{self.value(func.obj)}, "
             call = f"{instance}({own}{arguments})"
             return (f"written_after({call}, {given_back})" if given_back else call), P.POSTFIX
+        written = self._written_method(func, node)
+        if written is not None:  # a dialect's own writing of this method call
+            return written
         special = (
             self._typed_method(owner, func, node)
             if owner is not None
@@ -1175,6 +1178,16 @@ class CallEmitter(ExprEmitter):
         if special is not None:
             return special
         return f"{self.value(func)}({self.arguments(node)})", P.POSTFIX
+
+    def _written_method(self, func: Member, node: Call) -> Out | None:
+        """A method call the dialect writes itself, as it may write a function call: one whose
+        answer is not the library object's - ``gInterpreter->ToString(t, v)``, ROOT's value
+        printing, which reads a value rather than asking the interpreter anything."""
+        hook = active().member_calls.get(func.name)
+        if hook is None:
+            return None
+        found = hook(self, func, node)
+        return None if found is None else found
 
     def _untyped_method(self, func: Member, node: Call) -> Out | None:
         """A method of an object whose type is not known, that only one kind of object has."""
