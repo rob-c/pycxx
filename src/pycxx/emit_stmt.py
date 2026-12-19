@@ -1059,6 +1059,36 @@ class StmtEmitter(CallEmitter):
         args = ", ".join(self.value(arg) for arg in expr.args[2:4])
         self._written(expr, 4, f"formatted_time({args})[: {size} - 1]")
 
+    def _memset(self, expr: Call) -> None:
+        """``memset(buf, c, n)``: the first ``n`` characters ``c``, the rest of the
+        buffer kept - at the offset a moved destination gives, which C++'s pointer
+        arithmetic spelled."""
+        fill = self.value(expr.args[1]) if len(expr.args) > 1 else "0"
+        count = self.value(expr.args[2]) if len(expr.args) > 2 else "0"
+        buffer, offset = self._mem_destination(expr)
+        self.out.line(f"{buffer} = filled({buffer}, {fill}, {count}, {offset})",
+                      expr.where)
+
+    def _memcpy(self, expr: Call) -> None:
+        """``memcpy(buf, src, n)`` - and ``memmove``, whose overlap a copy of the text
+        handles, as Python's own strings give: the first ``n`` of ``src``, the rest of
+        the destination kept, at the offset a moved destination spells."""
+        source = self.value(expr.args[1]) if len(expr.args) > 1 else "''"
+        count = self.value(expr.args[2]) if len(expr.args) > 2 else "0"
+        buffer, offset = self._mem_destination(expr)
+        self.out.line(f"{buffer} = copied({buffer}, {source}, {count}, {offset})",
+                      expr.where)
+
+    def _mem_destination(self, expr: Call) -> tuple[str, str]:
+        """A mem function's destination: the buffer, and its offset - ``buf + k`` is the
+        buffer at ``k``, which C++'s pointer arithmetic spells and the write splices
+        around."""
+        target = expr.args[0] if expr.args else None
+        if (isinstance(target, Binary) and target.op == "+"
+                and isinstance(target.left, Name) and self.symbol(target.left) is not None):
+            return self.value(target.left), self.value(target.right)
+        return (self.value(target) if target is not None else "''"), "0"
+
     def _strcpy(self, expr: Call) -> None:
         text = f"cstr({self.value(expr.args[1])})" if len(expr.args) > 1 else ""
         if len(expr.args) > 2:
@@ -1146,6 +1176,9 @@ class StmtEmitter(CallEmitter):
         "snprintf": _snprintf,
         "strcpy": _strcpy,
         "strncpy": _strcpy,
+        "memset": _memset,
+        "memcpy": _memcpy,
+        "memmove": _memcpy,
         "strcat": _strcat,
         "strncat": _strcat,
         "swap": _swap,

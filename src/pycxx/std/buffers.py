@@ -22,7 +22,7 @@ from typing import Any as Any
 
 import numpy as np
 
-__all__ = ["CharBuffer", "put_char", "text_into", "pointer_diff"]
+__all__ = ["CharBuffer", "put_char", "text_into", "filled", "copied", "pointer_diff"]
 
 
 class CharBuffer(np.ndarray):  # type: ignore[misc]
@@ -103,3 +103,31 @@ def pointer_diff(later: Any, earlier: Any) -> int:
                          "leaves undefined")  # fmt: skip
     start: int = later.__array_interface__["data"][0] - earlier.__array_interface__["data"][0]
     return int(start // later.itemsize)
+
+
+def filled(buffer: Any, fill: Any, count: Any, offset: Any = 0) -> Any:
+    """``memset(buffer, c, n)``: the first ``n`` characters ``c`` from ``offset``, the
+    rest of the buffer kept - written into memory in place, or, for a string a variable
+    holds, the new text of it."""
+    text = chr(int(fill)) * int(count)
+    if not isinstance(buffer, np.ndarray):
+        kept = str(buffer)
+        return kept[: int(offset)] + text + kept[int(offset) + int(count):]
+    data = text.encode("latin-1", "replace")[: len(buffer) - int(offset)]
+    buffer[int(offset): int(offset) + len(data)] = np.frombuffer(
+        data, dtype=np.uint8).astype(buffer.dtype)
+    return buffer
+
+
+def copied(buffer: Any, source: Any, count: Any, offset: Any = 0) -> Any:
+    """``memcpy`` - and ``memmove``, whose overlap a copy of the text handles, as
+    Python's own strings give: the first ``n`` of ``source`` from ``offset``, the rest
+    of the buffer kept."""
+    text = str(source)[: int(count)]
+    if not isinstance(buffer, np.ndarray):
+        kept = str(buffer)
+        return kept[: int(offset)] + text + kept[int(offset) + int(count):]
+    data = text.encode("latin-1", "replace")[: len(buffer) - int(offset)]
+    buffer[int(offset): int(offset) + len(data)] = np.frombuffer(
+        data, dtype=np.uint8).astype(buffer.dtype)
+    return buffer

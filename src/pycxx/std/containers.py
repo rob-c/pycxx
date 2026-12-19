@@ -3107,6 +3107,14 @@ class _Namespace:
     type_info = _typeinfo.type_info
     type_index = _typeinfo.type_index
     function = _stdlib.function
+    labs = staticmethod(_stdlib.labs)
+    llabs = staticmethod(_stdlib.llabs)
+    div = staticmethod(_stdlib.div)
+    div_t = _stdlib.div_t
+    ldiv = staticmethod(_stdlib.ldiv)
+    ldiv_t = _stdlib.ldiv_t
+    lldiv = staticmethod(_stdlib.lldiv)
+    lldiv_t = _stdlib.lldiv_t
     bad_typeid = _typeinfo.bad_typeid
     iostream = _streams.iostream
     fstream = _streams.fstream

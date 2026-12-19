@@ -88,6 +88,16 @@ class path:
             return path(other.text)
         return path(self.text.rstrip("/") + "/" + other.text)
 
+    def __iter__(self) -> Any:
+        """The path's components, each a path of its own - ``/a/b/c`` is ``/``, ``a``,
+        ``b``, ``c`` - which the range a ``for`` takes them in is."""
+        for part in self._pure().parts:
+            yield path(part)
+
+    def begin(self) -> Any:
+        """``begin()``: an iterator over the components, which the range-for is."""
+        return iter(self)
+
     def __eq__(self, other: Any) -> bool:
         return self.text == (other.text if isinstance(other, path) else str(other))
 

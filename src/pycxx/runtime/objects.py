@@ -13,6 +13,8 @@ from typing import Any as Any
 import numpy as np
 
 from pycxx.std.buffers import CharBuffer as CharBuffer
+from pycxx.std.buffers import copied as copied
+from pycxx.std.buffers import filled as filled
 from pycxx.std.buffers import text_into as text_into
 from pycxx.std.containers import string as _std_string
 from pycxx.std.objects import AN_OBJECT as AN_OBJECT
@@ -76,6 +78,8 @@ from ..errors import Refusal as Refusal
 
 __all__ = [
     "moved_in",
+    "filled",
+    "copied",
     "array",
     "char_array",
     "convertible",

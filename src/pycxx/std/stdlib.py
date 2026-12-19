@@ -30,7 +30,8 @@ __all__ = ["numeric_limits", "remove", "rename", "getenv", "smart_pointer", "ran
            "false_type", "norm", "conj", "polar", "regex", "regex_constants", "regex_error",
            "regex_match", "regex_search", "regex_replace", "bad_any_cast", "smatch",
            "regex_iterator", "sregex_iterator", "optional", "bad_optional_access",
-           "variant", "bad_variant_access", "holds_alternative", "get_if", "forward"]
+           "variant", "bad_variant_access", "holds_alternative", "get_if", "forward",
+           "labs", "llabs", "div", "div_t", "ldiv", "ldiv_t", "lldiv", "lldiv_t"]
 
 #: ``RAND_MAX``: the largest number ``rand`` gives.
 RAND_MAX = 0x7FFFFFFF
@@ -1929,6 +1930,52 @@ class _GetIf:
 
 #: ``std::get_if<T>``: the subscript names ``T``.
 get_if = _GetIf()
+
+
+def labs(value: Any) -> Any:
+    """``std::labs``: the absolute value of a ``long``, which ``abs`` already gives."""
+    return abs(value)
+
+
+def llabs(value: Any) -> Any:
+    """``std::llabs``: the absolute value of a ``long long``, which ``abs`` gives."""
+    return abs(value)
+
+
+class div_t:
+    """``std::div_t``: a division's quotient and remainder - C's truncating kind, not
+    Python's flooring one."""
+
+    __slots__ = ("quot", "rem")
+
+    def __init__(self, quot: Any, rem: Any) -> None:
+        self.quot = quot
+        self.rem = rem
+
+    def __repr__(self) -> str:
+        return f"<std::div_t {self.quot}r{self.rem}>"
+
+
+def div(numerator: Any, denominator: Any) -> div_t:
+    """``std::div(n, d)``: the quotient and the remainder, truncated toward zero as C
+    divides - ``div(-7, 2)`` is ``-3`` remainder ``-1``, not Python's floor."""
+    quot = int(numerator / denominator)
+    return div_t(quot, numerator - quot * denominator)
+
+
+#: ``std::ldiv_t``/``std::lldiv_t``: the same pair, of the longer integers.
+ldiv_t = div_t
+lldiv_t = div_t
+
+
+def ldiv(numerator: Any, denominator: Any) -> div_t:
+    """``std::ldiv``: ``div`` of two ``long``s, the same truncated pair."""
+    return div(numerator, denominator)
+
+
+def lldiv(numerator: Any, denominator: Any) -> div_t:
+    """``std::lldiv``: ``div`` of two ``long long``s, the same truncated pair."""
+    return div(numerator, denominator)
 
 
 class _Forward:
