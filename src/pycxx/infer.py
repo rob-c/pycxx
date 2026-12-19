@@ -247,7 +247,7 @@ def _conversion_rank(given: CType, wanted: CType) -> int:
         return 0
     if given.name == "float" and wanted.name == "double":
         return 1
-    if given.integral and INTEGRAL[given.name] < 32 and wanted.name == "int":
+    if given.integral and INTEGRAL[given.name] < INTEGRAL["int"] and wanted.name == "int":
         return 1
     return 2
 

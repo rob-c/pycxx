@@ -19,6 +19,7 @@ from pathlib import Path as Path
 
 from .dialect import Dialect as Dialect
 from .dialect import active as active
+from .platform import active as on_platform
 from .translation import Translation as Translation
 
 __all__ = ["directory", "key", "load", "save"]
@@ -55,10 +56,17 @@ def _hash(*parts: str) -> str:
 
 
 def key(source: str, file: str, dialect: Dialect | None = None) -> str:
-    """The name a translation of ``source`` from ``file`` in ``dialect`` is filed under."""
+    """The name a translation of ``source`` from ``file`` in ``dialect`` is filed under.
+
+    The platform the engine answered for is part of the name: a translation
+    holds numbers folded from the platform's widths - ``sizeof``, the numeric
+    limits, a container's storage - so one kept under a 64-bit platform is
+    never loaded for a 32-bit one, however alike the program.
+    """
     chosen = dialect or active()
     names = " ".join(sorted(chosen.runtime_names))  # which names are the runtime's own
-    return _hash(_translator_digest(chosen.sources), chosen.name, names, _placed(file), source)
+    return _hash(_translator_digest(chosen.sources), chosen.name, names,
+                  on_platform().name, _placed(file), source)
 
 
 def _placed(file: str) -> str:

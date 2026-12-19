@@ -85,7 +85,15 @@ def test_what_is_no_block_of_numbers_is_handed_back() -> None:
     thing = object()
     assert reinterpreted(thing, "float") is thing
     block = np.zeros(2)
-    assert reinterpreted(block, "wchar_t") is block
+    assert reinterpreted(block, "a spelling that is no type") is block
+
+
+def test_wide_characters_reinterpret_a_block_of_bytes() -> None:
+    """``reinterpret_cast<wchar_t*>`` reads the bytes as the platform's wide characters -
+    the emit layer has always asked for it, as it asks for any arithmetic type that is not
+    a plain character, and the runtime answers at the platform's width."""
+    seen = reinterpreted(np.zeros(2), "wchar_t")
+    assert seen.dtype == np.int32 and len(seen) == 4
 
 
 def test_a_braced_list_of_one_such_container_is_a_copy_of_it(
