@@ -13,6 +13,7 @@ destructor ``_destruct`` (which ``delete`` calls). ``ClassDef`` and
 from __future__ import annotations
 
 import dataclasses
+import re
 from collections.abc import Callable as Callable
 from typing import Any as Any
 
@@ -40,6 +41,11 @@ from .symbols import member_name as member_name
 from .symbols import python_name as python_name
 
 __all__ = ["ClassEmitter"]
+
+#: The initial a stand-in's static member takes when its value is a parameter's size -
+#: ``sizeof_unresolved('T')`` or ``alignof_unresolved('T')`` as the expression emitter
+#: writes them - which cannot run when the class is made.
+_UNRESOLVED = re.compile(r"(?P<what>sizeof|alignof)_unresolved\('(?P<parameter>[^']*)'\)$")
 
 
 class ClassEmitter(FunctionEmitter):
@@ -271,7 +277,17 @@ class ClassEmitter(FunctionEmitter):
                     self.out.line(f"{member_name(name)} = {value}", decl.where)
         for name, var in info.statics.items():
             ctype = self.declared_type(var)
-            self.out.line(f"{member_name(name)} = {self.initial(var, ctype)}", var.where)
+            initial = self.initial(var, ctype)
+            found = _UNRESOLVED.match(initial)
+            if found is not None:
+                # A static of the stand-in whose value is the size of a template parameter: the
+                # class body runs its members' initialisers when it is made, so the refusing
+                # call cannot stand as the value - the module would refuse at its import. The
+                # descriptor keeps the refusal to the first read of the stand-in's own member;
+                # every instance gives the member its real value.
+                initial = (f"unresolved_static({member_name(name)!r}, {found['what']!r}, "
+                           f"{found['parameter']!r})")
+            self.out.line(f"{member_name(name)} = {initial}", var.where)
 
     def _static_writes(self, info: ClassInfo) -> None:
         """``obj.counter = 1`` of a static data member writes the class, as C++ writes it.

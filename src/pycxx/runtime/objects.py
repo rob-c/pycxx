@@ -153,6 +153,7 @@ __all__ = [
     "typeid_unresolved",
     "sizeof_unresolved",
     "alignof_unresolved",
+    "unresolved_static",
     "what_of",
     "char_joined",
     "default_filled",
@@ -457,6 +458,32 @@ def alignof_unresolved(parameter: str) -> int:
         "name: each instance is translated with its argument in, and a use of the template "
         "without arguments is what this is"
     )
+
+
+class unresolved_static:
+    """A static data member of a template's stand-in, its value ``sizeof(T)`` or ``alignof(T)``
+    of a parameter no stand-in can size.
+
+    A class body runs its members' initialisers when the class is made, so the stand-in
+    cannot carry the refusing call as its value - the module would refuse at its import,
+    before any instance is made. The descriptor keeps the call back to the first read:
+    every instance gives the member its real value, and only a program that reaches for
+    the stand-in's own is refused, in the sentence the call raises.
+    """
+
+    __slots__ = ("_name", "_what", "_parameter")
+
+    def __init__(self, name: str, what: str, parameter: str) -> None:
+        self._name = name
+        self._what = what
+        self._parameter = parameter
+
+    def __get__(self, obj: Any, owner: Any) -> Any:
+        raise Refusal(
+            f"{self._what} of the template parameter {self._parameter}, which {self._name}'s own "
+            "stand-in cannot name: each instance is translated with its argument in, and a use of "
+            "the template without arguments is what this is"
+        )
 
 
 def typeid_unresolved(parameter: str) -> Any:

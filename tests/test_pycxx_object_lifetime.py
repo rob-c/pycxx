@@ -332,3 +332,27 @@ def test_an_instance_reached_through_a_pointer_ends_by_its_own_destructor(capsys
     class whose name begins with ``~``, and the live count falls as C++'s does."""
     run_source(INSTANCE_BY_HAND, "instance_by_hand.cxx")
     assert capsys.readouterr().out == "1\n0\n0\n"
+
+
+def test_a_standins_static_of_a_parameters_size_refuses_only_when_it_is_read() -> None:
+    """A stand-in class body runs its members' initialisers when the class is made, so a
+    ``static constexpr std::size_t kBytes = sizeof(T)`` of the stand-in must not carry the
+    refusing call as its value - the module would refuse at import, before any instance
+    is made. The descriptor holds the refusal to the first read of the stand-in's own
+    member, and every instance gives the member its real value."""
+
+    program = """
+    #include <cstddef>
+    template <typename T>
+    class Sized {
+    public:
+        static constexpr std::size_t kBytes = sizeof(T);
+    };
+    Sized<char> small;
+    """
+    namespace = run_source(program, "standin_static.cpp", call=False)
+    assert namespace["Sized__char"].kBytes == 1
+    from pycxx.errors import Refusal
+
+    with pytest.raises(Refusal, match="stand-in cannot name"):
+        _ = namespace["Sized"].kBytes
