@@ -11,6 +11,7 @@ seeded with 1, so a program drawing from it draws the numbers it does there.
 
 from __future__ import annotations
 
+import copy
 import math
 import os
 from collections.abc import Callable as Callable
@@ -1822,18 +1823,60 @@ class variant:
         """The alternative it holds, as the brackets spelled it - or ``""`` held nothing."""
         return self._kind
 
+    #: ``std::variant::npos``: the index a variant that holds no alternative answers.
+    valueless_index: ClassVar[int] = -1
+
     def index(self) -> int:
-        """``index()``: which alternative it holds, counting from zero."""
+        """``index()``: which alternative it holds, counting from zero.
+
+        A variant a throwing copy left holding nothing answers ``variant_npos``, which
+        C++ spells as a ``size_t``'s largest value and is minus one here.
+        """
+        if self._kind is None:
+            return self.valueless_index
         return self.alternatives.index(self._kind)
+
+    def valueless_by_exception(self) -> bool:
+        """``valueless_by_exception()``: whether it holds no alternative because a copy threw."""
+        return self._kind is None
 
     def holds(self, kind: str) -> bool:
         """Is ``kind`` the alternative this one holds?"""
+        if self._kind is None:
+            return False
         return self._kind.replace("std::", "") == str(kind).replace("std::", "")
 
     def assigned(self, value: Any) -> Any:
-        """``v = x``: the value stored in place, which is what C++'s ``operator=`` gives."""
-        self._kind = self._alternative_of(value)
-        self._value = value
+        """``v = x``: the value copied in place, which is what C++'s ``operator=`` gives.
+
+        The variant destroys the alternative it held and copy-constructs the new one, so a
+        copy constructor that throws leaves it valueless - which is what a store through
+        ``v = ThrowForVariant()`` reports of the variant afterwards. The copy is made
+        here, where the store lands, rather than in the constructor the emitter builds for
+        the value: C++ makes it in the same place, into a variant whose own alternative is
+        already gone.
+        """
+        kind = self._alternative_of(value)
+        try:
+            copied = _copied(value)
+        except Exception:
+            self._kind, self._value = None, None
+            raise
+        self._kind, self._value = kind, copied
+        return self._value
+
+    def assigned_at(self, index: int, value: Any = None) -> Any:
+        """``v.emplace<I>(x)``: the alternative the index names, whatever the value is.
+
+        A file keeps a variant's tag, and two alternatives may be the same Python type -
+        a ``float`` and a ``std::optional<int>``'s empty value are not told apart by the
+        value - so the tag is what decides, not the value. ``valueless_index`` makes the
+        variant hold nothing, as reading a valueless one back leaves it.
+        """
+        if index < 0:
+            self._kind, self._value = None, None
+        else:
+            self._kind, self._value = self.alternatives[index], value
         return self._value
 
     #: The store ``assign_into`` drives, which the references' in-place rule looks for.
@@ -1852,6 +1895,8 @@ class variant:
     __hash__ = None  # type: ignore[assignment]
 
     def __repr__(self) -> str:
+        if self._kind is None:
+            return f"<{type(self).__name__} valueless>"
         return f"<{type(self).__name__} {self._kind} {self._value!r}>"
 
     def __str__(self) -> str:
@@ -1865,6 +1910,36 @@ class variant:
     def __float__(self) -> float:
         """``*v`` as a float: the held value, converted as its kind converts."""
         return float(self.held)
+
+
+#: The names a cell of the translation goes by, whose ``value`` is what it refers to.
+_CELL_NAMES = ("Cell", "ItemRef", "AttrRef")
+
+
+def _copied(value: Any) -> Any:
+    """``T b = a;`` for a value a variant is assigned: a copy, as C++'s ``operator=`` makes.
+
+    ``copy.deepcopy`` is what a class of the program's copy constructor answers to - a
+    translated ``__deepcopy__`` raises where C++'s copy constructor does - so a throw here
+    is the throw that leaves a variant valueless, and it is not swallowed.
+    """
+    if value is None or isinstance(value, (int, float, str, bool)):
+        return value
+    return copy.deepcopy(value)
+
+
+def _through(held: Any) -> Any:
+    """What a pointer or a reference to a value points at: a cell's value, or the object.
+
+    ``std::get_if<T>(&v)`` - and ``std::get_if<T>(p)`` of a ``variant<Ts...>*`` - reach the
+    variant through a pointer, which the translation keeps as a cell, the name's own, or as
+    a library's value holder, which says so with ``_cint_cell``.
+    """
+    if isinstance(held, variant):
+        return held
+    if type(held).__name__ in _CELL_NAMES or getattr(held, "_cint_cell", False):
+        return held.value
+    return held
 
 
 class _HoldsAlternative:
@@ -1895,7 +1970,8 @@ class _GetIf:
     """
 
     def __getitem__(self, kind: str) -> Callable[..., Any]:
-        def pointer(held: Any) -> Any:
+        def pointer(pointer_to: Any) -> Any:
+            held = _through(pointer_to)
             if isinstance(held, variant):
                 return [held.held] if held.holds(kind) else None
             return [held] if _holds_kind(str(kind), held) else None

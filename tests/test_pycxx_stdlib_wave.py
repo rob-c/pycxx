@@ -15,6 +15,7 @@ import math
 import pytest
 
 from pycxx.std import stdlib
+from pycxx.std.containers import std
 
 
 def test_norm_of_a_complex_gives_its_squared_magnitude():
@@ -319,6 +320,77 @@ def test_the_variant_questions_still_read_a_value_the_store_rebound():
 def test_a_value_no_alternative_names_is_refused():
     with pytest.raises(TypeError, match="variant<int,double>"):
         stdlib.variant["int", "double"]("hi")
+
+
+class ThrowOnCopy:
+    """``struct ThrowForVariant``: a class whose copy constructor throws."""
+
+    def __init__(self, other: object = None) -> None:
+        if other is not None:
+            raise RuntimeError("copy ctor")
+
+    def __deepcopy__(self, memo: dict[int, object]) -> ThrowOnCopy:
+        return type(self)(self)
+
+
+def test_a_variant_holds_the_alternative_the_tag_names_whatever_its_pythons_type():
+    #: The tag a variant's column keeps decides, so two alternatives of one Python type
+    #: stay apart: ``variant.emplace<1>(1)`` is not the ``int`` alternative's ``1``.
+    v = stdlib.variant["std::optional<int>", "float"]()
+    v.assigned_at(1, 1)
+    assert (v.index(), v.held) == (1, 1)
+    assert v.holds("float") is True
+
+
+def test_a_variant_made_at_no_alternative_is_valueless():
+    #: ``variant_npos`` is the index of a variant that holds no alternative at all.
+    v = stdlib.variant["int", "double"]()
+    v.assigned_at(stdlib.variant.valueless_index)
+    assert v.valueless_by_exception() is True
+    assert v.index() == stdlib.variant.valueless_index
+
+
+def test_an_assignment_copies_the_value_as_cpp_does():
+    #: ``v = w`` copy-constructs the alternative into the variant, so the value assigned
+    #: is a copy of it and not the object the macro holds.
+    class Counted:
+        made = 0
+
+        def __init__(self) -> None:
+            Counted.made += 1
+
+        def __deepcopy__(self, memo: dict[int, object]) -> Counted:
+            return type(self)()
+
+    v = stdlib.variant["int", "Counted"]()
+    v.assigned(Counted())
+    assert Counted.made == 2
+    assert v.holds("Counted") is True
+
+
+def test_a_copy_that_throws_leaves_the_variant_valueless():
+    #: libc++ destroys the alternative it held before it copy-constructs the new one, so a
+    #: copy that throws leaves the variant valueless, as ROOT's VariantException test finds.
+    v = stdlib.variant["std::string", "ThrowOnCopy"]("str")
+    with pytest.raises(RuntimeError, match="copy ctor"):
+        v.assigned(ThrowOnCopy())
+    assert v.valueless_by_exception() is True
+    with pytest.raises(stdlib.bad_variant_access):
+        std.get[0](v)
+
+
+def test_get_if_reads_the_variant_a_cell_points_at():
+    #: ``std::get_if<T>(p)`` of a ``variant<Ts...>*``: the pointer is a cell here, whose
+    #: value is the variant the question is about.
+    class Cell:
+        _cint_cell = True
+
+        def __init__(self, value: object) -> None:
+            self.value = value
+
+    v = stdlib.variant["int", "double"](2.5)
+    assert stdlib.get_if["double"](Cell(v))[0] == 2.5
+    assert stdlib.get_if["int"](Cell(v)) is None
 
 
 def test_forward_hands_the_value_on_whichever_type_was_named():
