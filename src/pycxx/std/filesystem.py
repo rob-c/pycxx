@@ -11,18 +11,24 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import tempfile
 from typing import Any as Any
 
 __all__ = [
+    "copy_file",
     "create_directories",
+    "create_directory",
     "current_path",
+    "directory_iterator",
     "exists",
     "file_size",
     "is_directory",
     "is_regular_file",
     "path",
     "remove",
+    "remove_all",
+    "rename",
     "temp_directory_path",
 ]
 
@@ -144,3 +150,71 @@ def create_directories(what: Any) -> bool:
         return False
     target.mkdir(parents=True, exist_ok=True)
     return True
+
+
+def create_directory(what: Any) -> bool:
+    """``create_directory(p)``: the one directory, no parent on the way made; ``False``
+    when it is a directory already, and the file in its place raising, as C++ throws."""
+    target = pathlib.Path(str(what))
+    if target.is_dir():
+        return False
+    target.mkdir()
+    return True
+
+
+def remove_all(what: Any) -> int:
+    """``remove_all(p)``: the file, or the directory and everything in it, gone - and how
+    many files and directories that was, ``0`` when the path named nothing."""
+    target = pathlib.Path(str(what))
+    if not target.exists():
+        return 0
+    if not target.is_dir():
+        os.remove(target)
+        return 1
+    counted = sum(len(files) + 1 for _, _, files in os.walk(target))
+    shutil.rmtree(target)
+    return counted
+
+
+def rename(what: Any, to: Any) -> None:
+    """``rename(from, to)``: the file or directory moved to its new name."""
+    os.rename(str(what), str(to))
+
+
+def copy_file(what: Any, to: Any) -> bool:
+    """``copy_file(from, to)``: the file's contents copied - and a target that already
+    exists raising, which is what C++'s ``copy_options::none`` does."""
+    target = pathlib.Path(str(to))
+    if target.exists():
+        raise FileExistsError(f"{to} exists, which copy_file without options refuses to replace")
+    shutil.copyfile(str(what), target)
+    return True
+
+
+class directory_entry:
+    """``std::filesystem::directory_entry``: one of a directory's entries, with its path
+    and the questions a program asks of one."""
+
+    def __init__(self, where: str) -> None:
+        self._where = where
+
+    def path(self) -> path:
+        """``e.path()``: the entry's path, under the directory the iteration was given."""
+        return path(self._where)
+
+    def is_directory(self) -> bool:
+        return os.path.isdir(self._where)
+
+    def is_regular_file(self) -> bool:
+        return os.path.isfile(self._where)
+
+    def __str__(self) -> str:
+        return self._where
+
+
+def directory_iterator(what: Any) -> list[directory_entry]:
+    """``directory_iterator(d)``: the directory's entries - sorted by name, where C++
+    leaves the order to the machine, so a program that prints the names is the same
+    on every run and on every platform."""
+    where = str(what)
+    return [directory_entry(os.path.join(where, name)) for name in sorted(os.listdir(where))]
