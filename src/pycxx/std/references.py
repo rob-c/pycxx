@@ -149,12 +149,26 @@ def _refilled(target: Any, value: Any) -> bool:
             filled(list(value) if isinstance(value, tuple) else value)
         return True
     clear, insert = getattr(target, "clear", None), getattr(target, "insert", None)
-    if not (callable(clear) and callable(insert)) or not isinstance(value, (list, tuple)):
+    if not (callable(clear) and callable(insert)) or not _copied_elements(value, target):
         return False
     clear()
     for one in value:
         insert(one)
     return True
+
+
+def _copied_elements(value: Any, target: Any) -> bool:
+    """Does ``value`` hold the elements ``target.insert`` takes, so that clearing ``target``
+    and inserting each is C++'s copy assignment of one container into another - a sequence,
+    or a container of the target's own C++ kind, ``set<float> = set<float>``?
+
+    The kit's containers iterate their elements, a map's pairs among them, so a container of
+    the target's kind is copied element by element into the object the target already is.
+    """
+    if isinstance(value, (list, tuple)):
+        return True
+    kind = getattr(target, "__cpp_name__", None)
+    return kind is not None and getattr(value, "__cpp_name__", None) == kind
 
 
 def _refillable(value: Any, target: Any) -> bool:

@@ -74,7 +74,12 @@ def test_a_variable_that_may_be_an_object_keeps_its_own_compound_assignment() ->
 
 
 def test_what_cannot_be_a_double_multiply_add_is_written_as_it_was() -> None:
-    assert "c = f * x.get() + c" in _python("c = f * x.get() + c;", "double c; float f;")
+    #: ``f`` is a ``float`` and ``x.get()`` no named type, so the product is the one C++
+    #: makes of a float and whatever the call gave: ``float_product`` rounds it to single
+    #: precision where the value turns out to be an integer, which ``f * x.get()`` in Python
+    #: would make a double. It is no fused multiply-add either way.
+    assert "c = float_product(f, x.get()) + c" in _python("c = f * x.get() + c;",
+                                                         "double c; float f;")
     assert "x.get() + i * j" in _python("c = x.get() + i * j;", "double c; int i, j;")
     assert "c = 2.0 * 3.0 + x.get()" in _python("c = 2.0 * 3.0 + x.get();")
     assert "fmuladd" not in _python("c = (x.get() + c) * 0.5;")
