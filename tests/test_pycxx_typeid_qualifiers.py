@@ -40,3 +40,45 @@ def test_an_instantiation_is_named_with_the_qualifiers_its_arguments_carry() -> 
     ).python
     assert "('InnerCV<const volatile int>', (), (('held', 'int', '', ()),))" in made
     assert "('InnerCV<const int>', (), (('held', 'int', '', ()),))" in made
+
+
+def test_a_typeid_of_a_template_parameter_is_answered_in_each_instance() -> None:
+    """``typeid(T).name()`` inside a class template: each instance is translated with its
+    argument in, so the instance asks about ``int`` - and the template's own body, which no
+    instance runs, names the parameter it cannot resolve rather than refusing the template,
+    which would leave every instance untranslated. ``SimpleCollectionProxy`` in ROOT's ntuple
+    tests writes exactly this in its constructor."""
+    made = translation(
+        """
+        template <class T> struct Proxy {
+          Proxy() : named(typeid(T).name()) {}
+          const char *named;
+        };
+        void p() { Proxy<int> one; (void)one; }
+        """
+    ).python
+    assert "typeid_of('int')" in made
+    assert "class Proxy__int" in made
+    assert "class Proxy:" in made
+
+
+def test_the_template_body_names_the_parameter_and_refuses_only_when_it_is_reached() -> None:
+    """The template's own body is written once, for a use whose arguments nothing worked out.
+    Asking the type of a parameter there is a runtime refusal in a full sentence that names
+    the parameter, so a program that never uses the template uninstantiated is never refused
+    for it - which is what keeps ``SimpleCollectionProxy`` translatable at all."""
+    import pytest
+
+    from pycxx.errors import Refusal
+    from pycxx.runtime.objects import typeid_unresolved
+
+    made = translation(
+        """
+        template <class T> struct Proxy {
+          const char *name() const { return typeid(T).name(); }
+        };
+        """
+    ).python
+    assert "typeid_unresolved('T')" in made
+    with pytest.raises(Refusal, match="template parameter T"):
+        typeid_unresolved("T")

@@ -509,11 +509,29 @@ def _negated(value: Unary, program: Any) -> int | None:
 
 
 def _named_constant(value: Name, program: Any) -> int | None:
-    """A ``const`` integral global given a constant."""
-    found = program.globals.get(value.last) if program is not None else None
-    if len(value.parts) > 1 or found is None:
+    """A ``const`` integral global given a constant, or an unscoped enumerator.
+
+    A macro writes an enumerator where C++ needs a number - ``int a[kSize]``, or a template's
+    value argument ``Proxy<T, ROOT::kSTLvector>`` - and the enumeration's items in order give
+    it: the first is zero where nothing was written, and each after one more than the last.
+    """
+    if program is None:
         return None
-    return constant(found.init, program) if found.ctype.const and found.ctype.integral else None
+    found = program.globals.get(value.last) if len(value.parts) == 1 else None
+    if found is not None and found.ctype.const and found.ctype.integral:
+        return constant(found.init, program)
+    # A macro names an enumerator bare or through the namespace it is declared in -
+    # ``kSTLvector`` inside ``ROOT``, ``ROOT::kSTLvector`` outside it - and both are it.
+    enumeration = program.enumerator_enum.get(value.last)
+    if enumeration is None:
+        return None
+    running: int | None = None
+    for item, written in enumeration.items:
+        running = constant(written, program) if written is not None else (
+            0 if running is None else running + 1)
+        if item == value.last:
+            return running
+    return None
 
 
 def _operated(value: Binary, program: Any) -> int | None:

@@ -143,10 +143,12 @@ class ClassEmitter(FunctionEmitter):
         self.out.line(f"class {py}({', '.join(bases)}):" if bases else f"class {py}:", decl.where)
         template = set(decl.template or [])
         self.template_names |= template
+        self.class_template_names |= template
         with self.out.indented(), self.scoped("class", klass=decl.name) as scope:
             self._members(info, scope.symbols)
             self._class_body(info)
         self.template_names -= template
+        self.class_template_names -= template
         if any(conversion(name) for name in info.methods):  # ``operator int()`` and kin
             self.out.line(f"convertible({py})", decl.where)
         self.declarators(decl.declarators)

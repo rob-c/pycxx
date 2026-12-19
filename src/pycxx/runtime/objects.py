@@ -150,6 +150,7 @@ __all__ = [
     "REAL",
     "AN_OBJECT",
     "uninstantiated",
+    "typeid_unresolved",
     "what_of",
     "char_joined",
     "default_filled",
@@ -431,3 +432,18 @@ def uninstantiated(template: str, why: str) -> None:
     be written.
     """
     raise Refusal(f"{template}, used where its template arguments are not known: {why}")
+
+
+def typeid_unresolved(parameter: str) -> Any:
+    """``typeid(T)`` of a template parameter, in the template's own body.
+
+    Each instance of a template is translated with its arguments in, so a body that asks
+    ``typeid`` of a parameter is answered there - ``typeid_of('int')``. The template itself
+    is written once, for a use whose arguments nothing worked out, and asking this there is
+    refused when it happens, with the parameter's own name.
+    """
+    raise Refusal(
+        f"typeid of the template parameter {parameter}, which the template's own body cannot "
+        "name: each instance is translated with its argument in, and a use of the template "
+        "without arguments is what this is"
+    )

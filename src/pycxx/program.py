@@ -227,6 +227,10 @@ class Program:
         self.globals: dict[str, VarDecl] = {}
         #: Every enumerator, and the enum (or class) it belongs to.
         self.constants: dict[str, str] = {}
+        #: Each unscoped enumerator's enumeration, by its own name: a name a macro writes
+        #: where a number is needed - an array's size, a template's value argument - stands
+        #: for that enumeration's number, which the items in order give.
+        self.enumerator_enum: dict[str, EnumDecl] = {}
         self.enums: dict[str, EnumDecl] = {}
         self.aliases: dict[str, CType] = {}
         #: The ``using X = T`` a *function's body* writes: a value position's question - what
@@ -478,6 +482,8 @@ class Program:
             if owner is not None:
                 owner.constants[item] = owner.name
             self.constants.setdefault(item, home)
+            if owner is None:  # a class's enumerator is named through the class
+                self.enumerator_enum.setdefault(item, decl)
 
     def _attach(self) -> None:
         """Put each function where it belongs: a method in its class, the rest by name."""

@@ -1569,7 +1569,12 @@ class ExprEmitter(NameEmitter):
         static = node.ctype if node.ctype is not None else self.typeof(node.operand)
         if static is not None and static.name in self.template_names:
             if node.operand is None:
-                raise self.refuse(f"typeid of the template parameter {static.name}", node)
+                if static.name not in self.class_template_names:
+                    raise self.refuse(f"typeid of the template parameter {static.name}", node)
+                # A class template's parameter, in the class's own body: every instance of the
+                # class is translated with its argument in, so this body is the stand-in's
+                # alone - it names what it cannot resolve and refuses only if it is reached.
+                return f"typeid_unresolved({static.name!r})", P.POSTFIX
             static = None
         text = self._typeid_spelling(static, node)
         if node.operand is not None and _dynamic(static, self.program.classes):
@@ -1589,8 +1594,10 @@ class ExprEmitter(NameEmitter):
             raise self.refuse("typeid of an array whose size is not a number written out", node)
         return text
 
-    #: Template parameter names in scope, whose types ``typeid`` cannot name.
+    #: Template parameter names in scope, whose types ``typeid`` cannot name - and those a
+    #: class declares, whose instances are each translated with the argument in.
     template_names: set[str]
+    class_template_names: set[str]
     #: The macro's classes as their namespaces qualify them, once ``typeid`` needs them.
     _qualified: dict[str, str] | None = None
 
