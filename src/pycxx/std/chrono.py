@@ -18,8 +18,15 @@ from typing import Any as Any
 __all__ = ["chrono", "c_time", "formatted_time", "gmtime", "localtime", "strftime", "tm",
            "Duration", "TimePoint"]  # fmt: skip
 
-#: ``std::ratio``'s names, and the seconds one tick of each is.
-RATIOS = {"nano": 1e-9, "micro": 1e-6, "milli": 1e-3, "centi": 1e-2, "deci": 1e-1}
+#: ``std::ratio``'s names - the SI prefixes a ``std::ratio<N, D>`` is - and the seconds
+#: one tick of each is.
+RATIOS = {
+    "quecto": 1e-30, "ronto": 1e-27, "yocto": 1e-24, "atto": 1e-18, "femto": 1e-15,
+    "pico": 1e-12, "nano": 1e-9, "micro": 1e-6, "milli": 1e-3, "centi": 1e-2,
+    "deci": 1e-1, "deca": 1e1, "hecto": 1e2, "kilo": 1e3, "mega": 1e6, "giga": 1e9,
+    "tera": 1e12, "peta": 1e15, "exa": 1e18, "zetta": 1e21, "yotta": 1e24,
+    "ronna": 1e27, "quetta": 1e30,
+}  # fmt: skip
 
 #: The named durations, the seconds a tick of each is, and that they count in integers.
 NAMED = {
@@ -157,11 +164,21 @@ class _Kind:
 
 
 def _kind(spelled: Any) -> _Kind:
-    """The duration type a template argument spells: its tick, and whether it counts in reals."""
+    """The duration type a template argument spells: its tick, and whether it counts in reals.
+
+    The tick a ``std::ratio<N, D>`` spells is ``N/D`` seconds, and a ``D`` of one may be
+    left unwritten; a named ratio (``std::milli``, ``std::nano``) is one of the SI
+    prefixes a ``ratio`` is. A period the text does not spell is a whole second, as a
+    bare ``duration<Rep>`` counts in.
+    """
     text = str(spelled).replace(" ", "")
     for name, period in NAMED.items():
         if text.endswith(name):
             return _Kind(period, False)
+    literal = re.search(r"ratio<(\d+)(?:,(\d+))?>", text)
+    if literal is not None:
+        period = int(literal[1]) / int(literal[2] or 1)
+        return _Kind(period, "double" in text or "float" in text)
     ratio = re.search(r",(?:std::)?(\w+)>?$", text)
     period = RATIOS.get(ratio.group(1), 1.0) if ratio else 1.0
     return _Kind(period, "double" in text or "float" in text)

@@ -4,11 +4,22 @@ In an instance of a template every type is known, and so is every trait of
 one; the translation writes ``True`` or ``False`` where C++ has the trait,
 and ``if constexpr`` keeps only the branch the constant chooses - the other
 is not even instantiated in C++, and need not make sense for these types.
+
+A type an alias of the standard's stands for is the type it stands for, by
+either spelling C++ gives it - ``std::remove_const_t<const int>`` and
+``typename std::remove_const<const int>::type`` - so a trait asked of one is
+answered through the alias, as C++ answers before the trait ever sees the
+spelling. A standard type answers for its constant members too:
+``std::integral_constant<int, 2>::value`` and ``std::ratio<2, 4>::num`` are
+constants a template's arguments give, which the translation writes as the
+numbers they are.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable as Callable
+from dataclasses import replace as replace
+from math import gcd as gcd
 from typing import Any as Any
 
 from .ctype import FLOATING as FLOATING
@@ -93,11 +104,195 @@ BINARY: dict[str, Callable[[CType, CType, Any], bool]] = {
     "is_base_of": lambda base, derived, p: _derives(derived, base, p),
 }
 
+# -- the types the aliases stand for ------------------------------------------
+
+
+def resolved(ctype: Any) -> Any:
+    """The type a type alias of the standard's stands for, at any depth of ``ctype`` -
+    or ``ctype`` itself when no alias names it.
+
+    A trait is asked of a type as a template spelled it, and C++ had answered
+    through the alias before the trait ever saw the type; a translation that
+    compares what the types are has to look through the spellings too, or
+    ``is_same_v<std::remove_const_t<const int>, int>`` - one type, twice -
+    answers as two.
+    """
+    if not isinstance(ctype, CType):
+        return ctype
+    inner = [resolved(arg) for arg in ctype.args]
+    scoped = [resolved(arg) for arg in ctype.scope_args]
+    made = replace(ctype, args=inner) if inner else ctype
+    rule = ALIASES.get(_alias_name(made))
+    if rule is None:
+        return made
+    return rule(scoped if made.name.endswith("::type") else inner)
+
+
+def _alias_name(ctype: CType) -> str:
+    """The alias a type's name asks for - ``std::remove_const_t`` and the nested
+    ``std::remove_const<..>::type`` both name ``remove_const`` - or nothing: a name
+    another library qualifies in a namespace of its own is not the standard's, however
+    it is spelled, and an inline namespace (``std::__1::``) is part of ``std``'s.
+    """
+    name = ctype.name[: -len("::type")] if ctype.name.endswith("::type") else ctype.name
+    if "::" in name and not name.startswith("std::"):
+        return ""
+    tail = name.rsplit("::", 1)[-1]
+    return tail[: -len("_t")] if tail.endswith("_t") else tail
+
+
+def _without_const(arg: Any) -> Any:
+    """``remove_const_t<T>``: ``T``, whose top-level ``const`` is not part of the type.
+    The ``const`` a pointer's pointee or an array's elements have is part of the
+    type the alias was given, and stays.
+    """
+    if not isinstance(arg, CType):
+        return None
+    return arg if arg.pointer else replace(arg, const=False)
+
+
+def _without_reference(arg: Any) -> Any:
+    """``remove_reference_t<T>``: ``T``, which a reference to a type is not.
+
+    ``decay_t`` strips the reference first, as a by-value copy has no reference to
+    give - and no top-level ``const``, which the copy is free to write.
+    """
+    if not isinstance(arg, CType):
+        return None
+    return replace(arg, reference=False) if arg.reference else arg
+
+
+def _decayed(arg: Any) -> Any:
+    """``decay_t<T>``: what a function's argument keeps of ``T`` - the reference and
+    the ``const`` gone, an array the pointer to what it holds.
+    """
+    plain = _without_reference(arg)
+    if not isinstance(plain, CType):
+        return None
+    if plain.dims:
+        return replace(plain, pointer=plain.pointer + 1, dims=[])
+    return _without_const(plain)
+
+
+def _chosen(args: list[Any]) -> Any:
+    """``conditional_t<C, A, B>``: ``A`` when the constant condition ``C`` is true,
+    ``B`` when it is not - a condition that is not a constant this engine can read
+    names a type this engine cannot say.
+    """
+    if len(args) != 3 or isinstance(args[0], (CType, Name)):
+        return None
+    condition = getattr(args[0], "value", None)
+    if condition is None:
+        return None
+    return args[1] if condition else args[2]
+
+
+#: Where each arithmetic type stands in C++'s usual arithmetic conversions: values of two
+#: types convert to the one of the greater rank, and a floating type converts every integer.
+RANKS = {
+    "bool": 0, "char": 1, "signed char": 1, "unsigned char": 1, "short": 2,
+    "unsigned short": 2, "int": 3, "unsigned int": 3, "long": 4, "unsigned long": 4,
+    "long long": 5, "unsigned long long": 5, "float": 6, "double": 7, "long double": 8,
+}  # fmt: skip
+
+
+def _common(args: list[Any]) -> Any:
+    """``common_type_t<A, B>``: the one type values of both convert to - the same type
+    when they are the same, and of arithmetic types the one the usual conversions make,
+    where a rank settles it and an unsigned tie breaks it. Other types this engine
+    cannot convert are not guessed at.
+    """
+    if not args or any(not isinstance(arg, CType) for arg in args):
+        return None
+    plain = [replace(arg, reference=False, const=False) for arg in args]
+    if all(_spelling(one) == _spelling(plain[0]) for one in plain[1:]):
+        return plain[0]
+    if any(not one.arithmetic or not _plain(one) for one in plain):
+        return None
+    widened = [one if RANKS[one.name] >= RANKS["int"] else CType("int") for one in plain]
+    if any(one.name not in RANKS for one in widened):
+        return None
+    return max(widened, key=lambda one: (RANKS[one.name], one.name.startswith("unsigned")))
+
+
+#: Each type alias of ``<type_traits>``, by the name either of its spellings gives it, as
+#: the type its arguments stand for - which is ``None`` when they are not all known here.
+ALIASES: dict[str, Callable[[list[Any]], Any]] = {
+    "remove_const": lambda args: _without_const(args[0]) if len(args) == 1 else None,
+    "remove_reference": lambda args: _without_reference(args[0]) if len(args) == 1 else None,
+    "decay": lambda args: _decayed(args[0]) if len(args) == 1 else None,
+    "conditional": _chosen,
+    "common_type": _common,
+}
+
+# -- the constant members a standard type answers for --------------------------
+
+
+def _the_value(args: list[Any]) -> Any:
+    """``std::integral_constant<T, V>::value``: the constant ``V``, which a template's
+    condition reads as a static member of the type. ``V`` that is not a constant this
+    engine can read is not guessed at.
+    """
+    if len(args) != 2 or isinstance(args[1], (CType, Name)):
+        return None
+    return getattr(args[1], "value", None)
+
+
+def _fraction(args: list[Any]) -> tuple[int, int] | None:
+    """``std::ratio<N, D>`` as C++ keeps it: the fraction in its lowest terms, which a
+    ``D`` of one may be left unwritten - ``std::ratio<2, 4>`` is one half.
+    """
+    if not args or len(args) > 2 or any(isinstance(arg, (CType, Name)) for arg in args):
+        return None
+    top = getattr(args[0], "value", None)
+    bottom = getattr(args[1], "value", None) if len(args) == 2 else 1
+    if not all(isinstance(one, int) and not isinstance(one, bool) for one in (top, bottom)):
+        return None
+    if bottom <= 0:
+        return None
+    whole = gcd(top, bottom)
+    return top // whole, bottom // whole
+
+
+def _numerator(args: list[Any]) -> Any:
+    """``std::ratio<N, D>::num``: the numerator of the fraction, reduced."""
+    fraction = _fraction(args)
+    return None if fraction is None else fraction[0]
+
+
+def _denominator(args: list[Any]) -> Any:
+    """``std::ratio<N, D>::den``: the denominator of the fraction, reduced and positive."""
+    fraction = _fraction(args)
+    return None if fraction is None else fraction[1]
+
+
+#: The members a type of the standard's has as constants, worked out from the template
+#: arguments it was given: the value an ``integral_constant`` stands for, and the terms
+#: of the fraction a ``ratio`` is.
+CONSTANT_MEMBERS: dict[str, dict[str, Callable[[list[Any]], Any]]] = {
+    "integral_constant": {"value": _the_value},
+    "ratio": {"num": _numerator, "den": _denominator},
+}
+
 
 def is_trait(name: Name) -> bool:
     """Is ``name`` one of the traits here: ``std::is_same_v``, ``std::is_integral<T>::value``?"""
     found = _named(name)
-    return found is not None and (found in UNARY or found in BINARY)
+    if found is not None and (found in UNARY or found in BINARY):
+        return True
+    return _member(name) is not None
+
+
+def _member(name: Name) -> tuple[str, str] | None:
+    """The standard type and member a name asks a constant of, if it is one:
+    ``std::integral_constant<int, 2>::value``, ``std::ratio<2, 4>::num``. A program's
+    own names never reach here, and a class of another library's namespace is not
+    the standard's however it is spelled.
+    """
+    parts = name.parts[1:] if name.parts[0] == "std" else name.parts
+    if len(parts) == 2 and parts[1] in CONSTANT_MEMBERS.get(parts[0], {}):
+        return parts[0], parts[1]
+    return None
 
 
 def _named(name: Name) -> str | None:
@@ -110,10 +305,17 @@ def _named(name: Name) -> str | None:
     return None
 
 
-def trait(name: Name, program: Any) -> bool | None:
-    """The value of the trait ``name`` - or ``None`` when its types are not all known."""
+def trait(name: Name, program: Any) -> Any | None:
+    """The value of the trait ``name``, or of the constant member it asks for - or
+    ``None`` when its types are not all known."""
+    asked = _member(name)
+    if asked is not None:
+        args = name.targs or name.scope_targs or []
+        return CONSTANT_MEMBERS[asked[0]][asked[1]](args)
     kinds = _types(name)
     found = _named(name) or ""
+    if kinds is not None:
+        kinds = [resolved(kind) for kind in kinds]
     if kinds is not None and len(kinds) == 1 and found in UNARY:
         return UNARY[found](kinds[0], program)
     test = BINARY.get(found) if kinds is not None and len(kinds) == 2 else None
