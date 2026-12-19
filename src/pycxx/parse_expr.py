@@ -260,9 +260,6 @@ class ExprParser(TypeParser):
         where = self.take().where
         place = self._parenthesised() if self.at_("(") else None
         ctype = self.pointers(self.specifiers().ctype)
-        if place is not None:
-            # ``new (slot) T(args)``: built in memory given to it, a container's slot.
-            return New(where, ctype, self.arguments() if self.at_("(") else [], place=place)
         count = None
         if self.accept("["):
             count = self.expression()
@@ -272,6 +269,12 @@ class ExprParser(TypeParser):
                 inner.append(self.expression())
                 self.expect("]")
             ctype = dataclasses.replace(ctype, dims=inner) if inner else ctype
+        if place is not None:
+            # ``new (slot) T(args)``: built in memory given to it, a container's slot, and
+            # ``new (slot) T[n]{a, b}``, an array of ``T`` built there.
+            if self.at_("{"):
+                return New(where, ctype, self.braced().items, count, braces=True, place=place)
+            return New(where, ctype, self.arguments() if self.at_("(") else [], count, place=place)
         if self.at_("("):
             return New(where, ctype, self.arguments(), count)
         if self.at_("{"):

@@ -90,6 +90,21 @@ def _qualified_id(words: list[Any]) -> str:
     return "::".join(word.text for word in names) if all(j.is_("::") for j in joins) else ""
 
 
+def _member_chain(named: str, cursor: TypeParser) -> str:
+    """``decltype(h)::Value_t``: ``h::Value_t``, the member of what ``decltype`` names.
+
+    A member spelled with its own template arguments, ``::template rebind<T>::other``, is
+    kept by the names alone: what those arguments make of it is the type it already is.
+    """
+    while named and cursor.at_("::") and cursor.peek(1).kind == "id":
+        cursor.take()
+        cursor.accept("template")
+        named = f"{named}::{cursor.identifier()}"
+        if cursor.at_("<"):
+            cursor.skip_brackets()
+    return named
+
+
 class TypeParser(Cursor):
     """The part of the parser that reads types."""
 
@@ -152,14 +167,19 @@ class TypeParser(Cursor):
     def _decltype(self) -> CType:
         """``decltype(...)``: a type to be worked out - of the variable named, ``decltype(m)``,
         or of a class's data member named through its class, ``decltype(Event::id)``, which
-        is kept by name; or of an initialiser, as ``auto``'s is."""
+        is kept by name; or of an initialiser, as ``auto``'s is.
+
+        A member named through the type it works out, ``decltype(h)::Value_t``, is kept by
+        the one name it spells, since what it is is a member of a type nothing here knows
+        yet - and a ``typename`` before it says so and nothing more.
+        """
         self.take()
         self.expect("(")
         depth, words = 1, []
         while depth:
             depth += self.at_("(") - self.at_(")")
             words.append(self.take())
-        named = _qualified_id(words[:-1])
+        named = _member_chain(_qualified_id(words[:-1]), self)
         return CType("decltype", [named]) if named else CType("auto")
 
     def named_type(self, strict: bool) -> CType:
