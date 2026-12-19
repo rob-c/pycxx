@@ -18,6 +18,7 @@ from dataclasses import replace as replace
 from typing import Any as Any
 
 from .dialect import active as active
+from .platform import active as on_platform
 
 __all__ = [
     "CType",
@@ -29,76 +30,21 @@ __all__ = [
     "builtin_name",
 ]
 
-#: The integral types, canonically spelled, and the width in bits each has on Linux x86-64.
-INTEGRAL = {
-    "bool": 8,
-    "char": 8,
-    "signed char": 8,
-    "unsigned char": 8,
-    "short": 16,
-    "unsigned short": 16,
-    "int": 32,
-    "unsigned int": 32,
-    "long": 64,
-    "unsigned long": 64,
-    "long long": 64,
-    "unsigned long long": 64,
-    "wchar_t": 32,
-    "char16_t": 16,
-    "char32_t": 32,
-}
+#: The integral types, canonically spelled, and the width in bits each has on the platform
+#: the engine answers for - :mod:`pycxx.platform` is the authority; these are its answer for
+#: the model in force, rewritten in place when the platform is switched.
+INTEGRAL = on_platform().integral()
 
 #: The floating types, canonically spelled, and their width in bits.
-FLOATING = {"float": 32, "double": 64, "long double": 64}
+FLOATING = on_platform().floating()
 
 #: ``sizeof`` of every arithmetic type, in bytes.
 SIZES = {name: bits // 8 for name, bits in {**INTEGRAL, **FLOATING}.items()}
 
-#: The standard's typedefs and the fixed-width ones, as the types they stand for on Linux x86-64.
-STD_TYPEDEFS = {
-    "size_t": "unsigned long",
-    "ssize_t": "long",
-    "ptrdiff_t": "long",
-    "intptr_t": "long",
-    "uintptr_t": "unsigned long",
-    "intmax_t": "long",
-    "uintmax_t": "unsigned long",
-    "time_t": "long",
-    "std::time_t": "long",
-    "clock_t": "long",
-    "int8_t": "signed char",
-    "uint8_t": "unsigned char",
-    "int16_t": "short",
-    "uint16_t": "unsigned short",
-    "int32_t": "int",
-    "uint32_t": "unsigned int",
-    "int64_t": "long",
-    "uint64_t": "unsigned long",
-    "std::size_t": "unsigned long",
-    "std::int32_t": "int",
-    "std::uint32_t": "unsigned int",
-    "std::int64_t": "long",
-    "std::uint64_t": "unsigned long",
-    "std::uint8_t": "unsigned char",
-    "std::int8_t": "signed char",
-    "std::int16_t": "short",
-    "std::uint16_t": "unsigned short",
-    "std::ptrdiff_t": "long",
-    "std::intptr_t": "long",
-    "std::uintptr_t": "unsigned long",
-    "std::intmax_t": "long",
-    "std::uintmax_t": "unsigned long",
-    "std::byte": "unsigned char",
-    # POSIX's <sys/types.h>, which a C++ program includes and then names:
-    "pid_t": "int",
-    "uid_t": "unsigned int",
-    "gid_t": "unsigned int",
-    "mode_t": "unsigned int",
-    "off_t": "long",
-    "dev_t": "unsigned long",
-    "ino_t": "unsigned long",
-    "nlink_t": "unsigned long",
-}
+#: The standard's typedefs and the fixed-width ones, as the types they stand for on the
+#: platform in force. The reference platform is LP64 macOS on ARM64, so these are the
+#: spellings they stand for there.
+STD_TYPEDEFS = on_platform().typedefs()
 
 #: The keywords a built-in type is spelled with, in any order C++ allows.
 BUILTIN_WORDS = frozenset(

@@ -19,6 +19,8 @@ from typing import ClassVar as ClassVar
 
 import numpy as np
 
+from pycxx.platform import active as _platform_active
+
 from .strings import npos as _npos
 
 #: Python's own ``hash``, which :class:`hash` - one of ``ROOT.std``'s names - would
@@ -64,32 +66,12 @@ def rand() -> int:
     _RAND_STATE[0] = made
     return made % (RAND_MAX + 1)
 
-#: The NumPy type of each C++ arithmetic type ``numeric_limits`` is asked of, as LP64 macOS
-#: on ARM64 has them: ``char`` signed, ``wchar_t`` a signed 32-bit integer, ``long double``
-#: the same as ``double``.
-_KINDS = {
-    "bool": np.bool_,
-    "char": np.int8,
-    "signed char": np.int8,
-    "unsigned char": np.uint8,
-    "wchar_t": np.int32,
-    "char8_t": np.uint8,
-    "char16_t": np.uint16,
-    "char32_t": np.uint32,
-    "short": np.int16,
-    "unsigned short": np.uint16,
-    "int": np.int32,
-    "unsigned int": np.uint32,
-    "unsigned": np.uint32,
-    "long": np.int64,
-    "unsigned long": np.uint64,
-    "long long": np.int64,
-    "unsigned long long": np.uint64,
-    "size_t": np.uint64,
-    "float": np.float32,
-    "double": np.float64,
-    "long double": np.float64,
-}
+#: The NumPy type of each C++ arithmetic type ``numeric_limits`` is asked of, as the
+#: platform in force has them - :mod:`pycxx.platform` is the authority. On the reference
+#: platform, LP64 macOS on ARM64, ``char`` is signed, ``wchar_t`` a signed 32-bit integer
+#: and ``long double`` the same as ``double``; a 32-bit platform's ``long`` and
+#: ``size_t``, and an ILP16 machine's ``int``, are that platform's.
+_KINDS = _platform_active().dtypes()
 
 #: The members of ``numeric_limits<T>`` that are functions, ``epsilon()``; the rest are
 #: constants, ``digits``.
