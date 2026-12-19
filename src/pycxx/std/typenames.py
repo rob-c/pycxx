@@ -132,7 +132,8 @@ def _converted(node: TypeName, inside_std: bool) -> TypeName:
                  node.arguments]  # fmt: skip
     if node.name.split("::")[-1] == "unique_ptr" and node.arguments and inside_std:
         held = arguments[0]
-        return TypeName(f"{held.name}{held.modifiers}*", held.arguments)
+        return TypeName(held.name.removeprefix("const "), held.arguments,
+                        f"{held.modifiers}*{node.modifiers}")
     return TypeName(node.name, arguments, node.modifiers)
 
 
@@ -140,8 +141,8 @@ def _is_standard(node: TypeName) -> bool:
     """Is this one of the standard library's containers, through which a member's own type
     reaches its ``unique_ptr``s?"""
     short = node.name.removeprefix("std::")
-    return short in ("vector", "list", "deque", "map", "multimap", "set", "multiset", "pair",
-                     "array", "tuple", "unordered_map", "unordered_set", "forward_list")
+    return short in ("unique_ptr", "vector", "list", "deque", "map", "multimap", "set", "multiset",
+                     "pair", "array", "tuple", "unordered_map", "unordered_set", "forward_list")
 
 
 def name_for_io(text: str) -> str:

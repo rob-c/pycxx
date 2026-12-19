@@ -229,6 +229,9 @@ def _templated(text: str) -> Any:
     outer, _, inner = text.partition("<")
     if (not inner and re.fullmatch(r"[A-Za-z_][\w:]*\s*\**", text)) or outer in SMART_POINTERS:
         return _opaque(text)
+    # A pointer to a template specialisation has its star after the closing bracket.
+    if inner.endswith(">*") and text.count("<") == text.count(">"):
+        return _opaque(text)
     if not inner.endswith(">"):
         return _undeclared(text)
     if outer == "array":
@@ -353,6 +356,8 @@ def _class_type(given: type) -> Any:
         return np.dtype(PYTHON_TYPES[given])
     if issubclass(given, np.generic):
         return np.dtype(given)
+    if _OPAQUE.get(given.__name__) is given:
+        return given
     if issubclass(given, (string, _CharPointer, _Container)):
         return given
     if issubclass(given, str):
@@ -1196,6 +1201,10 @@ class _VectorIterator:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
             raise AttributeError(name)
+        # Smart pointers are held as their pointees. Resolve get() before forwarding
+        # to the element, whose own get() may be an unrelated application method.
+        if name == "get" and _smart_pointer(getattr(self._owner, "value_type", "")):
+            return self.__deref__
         return getattr(self.__deref__(), name)
 
     def __float__(self) -> float:
@@ -1317,6 +1326,10 @@ def _element(kind: Any, value: Any) -> Any:
     return _converted(kind, value)
 
 
+def _smart_pointer(name: str) -> bool:
+    return name.partition("<")[0] in SMART_POINTERS
+
+
 def _held(kind: Any, value: Any) -> Any:
     """``value`` as a set or a map keeps it: C++ stores a *copy* of what ``insert`` and
     ``m[k] = v`` are given, so a caller that goes on changing its own object - the
@@ -1325,8 +1338,10 @@ def _held(kind: Any, value: Any) -> Any:
     themselves; a class held by value and a container are copied."""
     if isinstance(kind, np.dtype) or value is None or kind is string:
         return value
-    if getattr(kind, "opaque", False) and str(kind.__cpp_name__).rstrip().endswith("*"):
-        return value  # a pointer is copied as the pointer, and the pointer here is the object
+    if getattr(kind, "opaque", False):
+        name = str(kind.__cpp_name__).rstrip()
+        if name.endswith("*") or _smart_pointer(name):
+            return value  # moving or sharing a pointer preserves the identity of its pointee
     return copy.deepcopy(value)
 
 

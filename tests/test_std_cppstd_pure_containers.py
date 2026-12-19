@@ -292,3 +292,27 @@ def test_a_std_algorithm_refuses_a_range_it_cannot_follow_back_to_one_container(
         std.shuffle(left, right)
     with pytest.raises(TypeError, match=r"cannot follow back to its container"):
         std.generate(3, 4, lambda: 0)
+
+
+def test_iterators_access_smart_pointer_storage_before_the_pointees_methods() -> None:
+    class Item:
+        def get(self) -> int:
+            return 42
+
+    held = Item()
+    pointers = containers.std.list["std::unique_ptr<Item>"]([held, None])
+    assert pointers.begin().get() is held
+    assert (pointers.begin() + 1).get() is None
+    assert containers.std.vector["Item"]([held]).begin().get() == 42
+    target = containers.std.vector["std::list<double>*"]()
+    assert references.assign_into(target, [held, None]) is target
+    assert target[0] is held and target[1] is None
+    assert containers.element_type(target.element) is target.element
+
+
+def test_nested_pointees_keep_the_pointer_after_the_template_arguments() -> None:
+    from pycxx.std.typenames import name_for_io
+
+    assert name_for_io("unique_ptr<unique_ptr<Item>>") == "Item**"
+    assert name_for_io("vector<unique_ptr<const list<int>>>") == "vector<list<int>*>"
+    assert name_for_io("A<unique_ptr<int>>") == "A<unique_ptr<int> >"
