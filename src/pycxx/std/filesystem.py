@@ -95,8 +95,14 @@ class path:
             yield path(part)
 
     def begin(self) -> Any:
-        """``begin()``: an iterator over the components, which the range-for is."""
-        return iter(self)
+        """``begin()``: an iterator over the components, at the first of them - the
+        object a ``++it`` steps and an ``*it`` reads a component of, which the
+        explicit loop a range-for is spelled with."""
+        return _PathIterator(list(self._pure().parts))
+
+    def end(self) -> Any:
+        """``end()``: the iterator past the last component, the one the loop stops at."""
+        return _PathIterator(list(self._pure().parts), len(self._pure().parts))
 
     def __eq__(self, other: Any) -> bool:
         return self.text == (other.text if isinstance(other, path) else str(other))
@@ -112,6 +118,41 @@ class path:
 
     def __repr__(self) -> str:
         return f'<std::filesystem::path "{self.text}">'
+
+
+class _PathIterator:
+    """``std::filesystem::path::iterator``: a component of the path at a time - ``*it``
+    the path of the component, ``++it`` on to the next, and the end one the loop stops
+    at, compared by the component each is at."""
+
+    __slots__ = ("_parts", "_at")
+
+    def __init__(self, parts: list[str], at: int = 0) -> None:
+        self._parts = parts
+        self._at = at
+
+    def __deref__(self) -> path:
+        """``*it``: the component it is at, as a path of its own."""
+        return path(self._parts[self._at])
+
+    def __getattr__(self, name: str) -> Any:
+        """``(*it).member`` - which the translation reads as ``it.member``, the iterator
+        itself being the element it is at, as the vector's iterator is."""
+        return getattr(path(self._parts[self._at]), name)
+
+    def __iadd__(self, steps: Any) -> _PathIterator:
+        """``++it``: on to the next component."""
+        self._at += int(steps)
+        return self
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _PathIterator) and other._at == self._at
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __repr__(self) -> str:
+        return f"<std::filesystem::path::iterator at {self._at} of {len(self._parts)}>"
 
 
 def temp_directory_path() -> path:

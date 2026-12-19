@@ -31,7 +31,8 @@ __all__ = ["numeric_limits", "remove", "rename", "getenv", "smart_pointer", "ran
            "regex_match", "regex_search", "regex_replace", "bad_any_cast", "smatch",
            "regex_iterator", "sregex_iterator", "optional", "bad_optional_access",
            "variant", "bad_variant_access", "holds_alternative", "get_if", "forward",
-           "labs", "llabs", "div", "div_t", "ldiv", "ldiv_t", "lldiv", "lldiv_t"]
+           "labs", "llabs", "div", "div_t", "ldiv", "ldiv_t", "lldiv", "lldiv_t",
+           "byte", "to_integer"]
 
 #: ``RAND_MAX``: the largest number ``rand`` gives.
 RAND_MAX = 0x7FFFFFFF
@@ -1739,10 +1740,6 @@ class optional:
         """``*o`` of a floating-point-holding optional, as a float read converts to."""
         return float(self.value())
 
-    def __index__(self) -> int:
-        """``*o`` where an index is wanted: the held value, as a number gives."""
-        return int(self.value())
-
     def __getattr__(self, name: str) -> Any:
         """``o->member``: the held value's member, which the arrow reaches - a held
         string's C++ members among them, as the emitter would have answered them."""
@@ -1887,10 +1884,6 @@ class variant:
         """``*v`` as a float: the held value, converted as its kind converts."""
         return float(self.held)
 
-    def __index__(self) -> int:
-        """``*v`` where an index is wanted: the held value, as a number gives."""
-        return int(self.held)
-
 
 class _HoldsAlternative:
     """``std::holds_alternative<T>(v)``: ``std.holds_alternative['T'](v)``.
@@ -1930,6 +1923,84 @@ class _GetIf:
 
 #: ``std::get_if<T>``: the subscript names ``T``.
 get_if = _GetIf()
+
+
+class byte:
+    """``std::byte``: a byte, the arithmetic C++ spells on one - or, and, shifted,
+    complemented - the integer it holds, which ``to_integer`` reads."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: Any = 0) -> None:
+        self._value = int(value) & 0xFF
+
+    def __or__(self, other: Any) -> Any:
+        return byte(self._value | int(other))
+
+    def __and__(self, other: Any) -> Any:
+        return byte(self._value & int(other))
+
+    def __xor__(self, other: Any) -> Any:
+        return byte(self._value ^ int(other))
+
+    def __lshift__(self, other: Any) -> Any:
+        return byte(self._value << int(other))
+
+    def __rshift__(self, other: Any) -> Any:
+        return byte(self._value >> int(other))
+
+    def __invert__(self) -> Any:
+        return byte(~self._value)
+
+    def __ior__(self, other: Any) -> Any:
+        self._value |= int(other)
+        return self
+
+    def __iand__(self, other: Any) -> Any:
+        self._value &= int(other)
+        return self
+
+    def __ixor__(self, other: Any) -> Any:
+        self._value ^= int(other)
+        return self
+
+    def __int__(self) -> int:
+        return self._value
+
+    def __index__(self) -> int:
+        return self._value
+
+    def __eq__(self, other: object) -> bool:
+        return self._value == int(other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __hash__(self) -> int:
+        return hash(self._value)
+
+    def __repr__(self) -> str:
+        return f"<std::byte {self._value}>"
+
+
+class _ToInteger:
+    """``std::to_integer<T>(b)``: the integer a byte holds, in the type asked."""
+
+    def __getitem__(self, kind: Any) -> Any:
+        def read(given: Any) -> int:
+            return int(given)
+
+        return read
+
+    def __call__(self, given: Any) -> int:
+        return int(given)
+
+    def __repr__(self) -> str:
+        return "<std.to_integer template>"
+
+
+#: ``std::to_integer<T>``: the subscript names the type; the call reads the byte.
+to_integer = _ToInteger()
 
 
 def labs(value: Any) -> Any:

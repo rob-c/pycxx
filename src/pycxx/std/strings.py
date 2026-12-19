@@ -51,6 +51,7 @@ __all__ = [
     "find_first_not_of",
     "find_last_not_of",
     "resize",
+    "capacity",
     "tolower",
     "toupper",
     "isalnum",
@@ -318,6 +319,14 @@ def find_last_of(text: Any, chars: Any, start: Any = npos) -> int:
 
 def find_last_not_of(text: Any, chars: Any, start: Any = npos) -> int:
     return _last(text, chars, start, False)
+
+
+def capacity(text: Any) -> int:
+    """``s.capacity()``: the characters the string can hold without allocating, as
+    libc++'s does - the 22 its small buffer keeps, or the size its growth rounds a
+    longer one to, measured of the machine's own library."""
+    count = len(str(text))
+    return 22 if count <= 22 else (count // 16 + 1) * 16 - 1
 
 
 def resize(text: Any, count: Any, fill: Any = 0) -> str:

@@ -1059,6 +1059,15 @@ class StmtEmitter(CallEmitter):
         args = ", ".join(self.value(arg) for arg in expr.args[2:4])
         self._written(expr, 4, f"formatted_time({args})[: {size} - 1]")
 
+    def _advanced(self, expr: Call) -> None:
+        """``std::advance(it, n)``: the iterator the variable keeps, moved ``n`` along -
+        the rebind C++ does to its own, which a bare call statement would drop."""
+        if not expr.args:
+            return
+        moved = self.value(expr.args[1]) if len(expr.args) > 1 else "1"
+        self.out.line(f"{self.value(expr.args[0])} = advance({self.value(expr.args[0])}, {moved})",
+                      expr.where)
+
     def _memset(self, expr: Call) -> None:
         """``memset(buf, c, n)``: the first ``n`` characters ``c``, the rest of the
         buffer kept - at the offset a moved destination gives, which C++'s pointer
@@ -1176,6 +1185,7 @@ class StmtEmitter(CallEmitter):
         "snprintf": _snprintf,
         "strcpy": _strcpy,
         "strncpy": _strcpy,
+        "advance": _advanced,
         "memset": _memset,
         "memcpy": _memcpy,
         "memmove": _memcpy,
@@ -1289,6 +1299,19 @@ def _cleared(target: str, args: list[str], exprs: Any, refuse: Refuser,
     return f"{target} = ''"
 
 
+def _removed_prefix(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
+    """``sv.remove_prefix(n)``: the view moved on by ``n``, which the string it views
+    is untouched by - the view alone, as C++'s is."""
+    return f"{target} = {target}[{args[0]}:]"
+
+
+def _removed_suffix(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
+    """``sv.remove_suffix(n)``: the view shortened by ``n``, its string untouched."""
+    return f"{target} = {target}[:len({target}) - {args[0]}]"
+
+
 def _popped(target: str, args: list[str], exprs: Any, refuse: Refuser,
           typed: Any = None) -> str:
     """``s.pop_back()``: the last character dropped."""
@@ -1379,6 +1402,8 @@ _STRING_STATEMENTS: dict[str, Callable[[str, list[str], Refuser], str | None]] =
     "operator+=": _appended,
     "push_back": _appended,
     "clear": _cleared,
+    "remove_prefix": _removed_prefix,
+    "remove_suffix": _removed_suffix,
     "pop_back": _popped,
     "assign": _assigned,
     "resize": _resized,

@@ -156,6 +156,20 @@ def _plain(node: Expr) -> bool:
 PUSHES = frozenset({"push_back", "push_front"})
 
 
+def _piecewise(args: list[Expr]) -> bool:
+    """Does a constructor call open with ``std::piecewise_construct``?"""
+    return (bool(args) and isinstance(args[0], Name)
+            and args[0].parts == ["std", "piecewise_construct"])
+
+
+def _tuple_pieces(given: Call) -> list[Expr] | None:
+    """The pieces a ``forward_as_tuple`` or ``make_tuple`` call gathers, if it is one."""
+    if (isinstance(given.func, Name) and given.func.parts[0] == "std"
+            and given.func.parts[-1] in ("forward_as_tuple", "make_tuple")):
+        return list(given.args)
+    return None
+
+
 class CallEmitter(ExprEmitter):
     """The emitter's layer for calls and converting stores."""
 
@@ -173,9 +187,25 @@ class CallEmitter(ExprEmitter):
         text = self._text_of_characters(ctype, args)
         if text is not None:
             return text
+        if _piecewise(args):
+            return self._piecewise_arguments(ctype, args)
         positions = self.program.constructor_positions(ctype.name, len(args))
         types = self.program.braced_types(self.own_class(ctype) or "", len(args))
         return self.argument_list(args, positions, self._braced_arguments(args, types))
+
+    def _piecewise_arguments(self, ctype: CType, args: list[Expr]) -> str:
+        """``pair<A, B> p(piecewise_construct, forward_as_tuple(x), forward_as_tuple(y, z))``:
+        each element built of its own tuple's pieces - the types known here, which a
+        runtime call handed the pieces alone would not be."""
+        built = []
+        for given, kind in zip(args[1:], ctype.args, strict=False):
+            pieces = _tuple_pieces(given) if isinstance(given, Call) else None
+            if pieces is None:
+                built.append(self.value(given))
+            else:
+                spelled = ", ".join(self.value(each) for each in pieces)
+                built.append(f"{self.class_expr(kind)}({spelled})")
+        return ", ".join(built)
 
     def _text_of_characters(self, ctype: CType, args: list[Expr]) -> str | None:
         """``TString s('a')`` and ``s('a', 3)`` of one of the dialect's string classes: the text
@@ -605,12 +635,19 @@ class CallEmitter(ExprEmitter):
         return self.value(node)
 
     def _find_if(self, func: Name, node: Call) -> Out | None:
-        """``std::find_if(first, last, pred)`` over library iterators: what it finds, or None."""
-        if len(node.args) != 3 or self._container_end(node.args[0]) is not None:
-            why = "std::find_if over a container, whose iterator Python has none of"
-            raise self.refuse(why, node)
-        args = ", ".join(self.value(arg) for arg in node.args)
-        return f"find_if({args})", P.POSTFIX
+        """``std::find_if(first, last, pred)`` - and ``find_if_not``, its test turned -
+        over library iterators: what it finds, or None; over a container's range: the
+        Position at the first element the test answers for."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::{func.last} with {len(node.args)} arguments", node)
+        try:
+            container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        except Refusal:
+            args = ", ".join(self.value(arg) for arg in node.args)
+            return f"find_if({args})", P.POSTFIX
+        expect = "True" if func.last == "find_if" else "False"
+        return (f"find_if_range({container}, {start}, {stop}, "
+                f"{self.value(node.args[2])}, {expect})"), P.POSTFIX
 
     def _regex_iterator(self, func: Name, node: Call) -> Out | None:
         """``std::sregex_iterator(text.begin(), text.end(), re)``: the iterator over the
@@ -638,7 +675,8 @@ class CallEmitter(ExprEmitter):
         if len(operand.args) != 2:
             raise self.refuse(f"std::{func.last} with a comparison of its own", operand)
         container, start, stop = self.iterator_range(operand.args[0], operand.args[1], operand)
-        return f"{EXTREMES[func.last]}({container}[{start}:{'' if stop == 'None' else stop}])"
+        which = "min" if func.last == "min_element" else "max"
+        return f"extreme_range({container}, {start}, {stop}, {which!r})"
 
     def _sort(self, func: Name, node: Call) -> Out | None:
         helper = "sort_range" if func.last in ("sort", "stable_sort") else "reverse_range"
@@ -828,15 +866,66 @@ class CallEmitter(ExprEmitter):
         return f"forward_as_tuple({gathered})", P.POSTFIX
 
     def _step(self, func: Name, node: Call) -> Out | None:
-        """``std::next(it, n)``/``std::prev(it, n)``: a container's iterator stepped along -
-        the array-pointer form is the iterator-results design item, and refuses here."""
-        if not node.args or self._container_end(node.args[0]) is None:
+        """``std::next(it, n)``/``std::prev(it, n)``: a container's iterator stepped
+        along - and the array-pointer form the Position it is, at ``n`` from the start
+        the array's own decay gives."""
+        if not node.args:
+            raise self.refuse(f"std::{func.last} of nothing", node)
+        if self._container_end(node.args[0]) is not None:
+            count = self.value(node.args[1]) if len(node.args) > 1 else "1"
+            stepped = f"-{count}" if func.last == "prev" else count
+            return f"stepped_iterator({self.value(node.args[0])}, {stepped})", P.POSTFIX
+        try:
+            container, at = self._iterator(node.args[0], node, "begin")
+        except Refusal:
             raise self.refuse(
                 f"std::{func.last} of an iterator this translator cannot step", node
-            )
+            ) from None
         count = self.value(node.args[1]) if len(node.args) > 1 else "1"
-        stepped = f"-{count}" if func.last == "prev" else count
-        return f"stepped_iterator({self.value(node.args[0])}, {stepped})", P.POSTFIX
+        moved = f"{at} - {count}" if func.last == "prev" else f"{at} + {count}"
+        return f"Position({container}, {moved})", P.POSTFIX
+
+    def _extreme(self, func: Name, node: Call) -> Out | None:
+        """``std::min_element``/``max_element(first, last)``: the Position at the least
+        or the greatest of the range."""
+        if len(node.args) < 2:
+            raise self.refuse(f"std::{func.last} without a range", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        which = "min" if func.last == "min_element" else "max"
+        return f"extreme_range({container}, {start}, {stop}, {which!r})", P.POSTFIX
+
+    def _count(self, func: Name, node: Call) -> Out | None:
+        """``std::count(first, last, value)``: how many elements of the range equal it."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::count with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return f"count_range({container}, {start}, {stop}, {self.value(node.args[2])})", P.POSTFIX
+
+    def _distance(self, func: Name, node: Call) -> Out | None:
+        """``std::distance(first, last)``: how far the two iterators are apart."""
+        if len(node.args) != 2:
+            raise self.refuse(f"std::distance with {len(node.args)} arguments", node)
+        _held, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return f"({stop} - {start})", P.POSTFIX
+
+    def _begin_or_end(self, func: Name, node: Call) -> Out | None:
+        """``std::begin(c)``/``std::end(c)``: the Position at the container's front, or
+        past its back."""
+        if len(node.args) != 1 or not isinstance(node.args[0], (Name, Member)):
+            raise self.refuse(f"std::{func.last} of what is not a container", node)
+        one = self.value(node.args[0])
+        if func.last == "begin":
+            return f"Position({one}, 0)", P.POSTFIX
+        return f"Position({one}, len({one}))", P.POSTFIX
+
+    def _replace_if(self, func: Name, node: Call) -> Out | None:
+        """``std::replace_if(first, last, pred, value)``: each element the predicate
+        answers for, made the value."""
+        if len(node.args) != 4:
+            raise self.refuse(f"std::replace_if with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return (f"replace_if_range({container}, {start}, {stop}, "
+                f"{self.value(node.args[2])}, {self.value(node.args[3])})"), P.POSTFIX
 
     def _clamp(self, func: Name, node: Call) -> Out | None:
         """``std::clamp(v, lo, hi)``: the value, or the nearer bound."""
@@ -989,6 +1078,11 @@ class CallEmitter(ExprEmitter):
         "for_each": _for_each,
         "count_if": _count_if,
         "find": _find,
+        "find_if_not": _find_if,
+        "count": _count,
+        "distance": _distance,
+        "begin": _begin_or_end,
+        "end": _begin_or_end,
         "sregex_iterator": _regex_iterator,
         "regex_iterator": _regex_iterator,
         "fill": _fill,
@@ -999,8 +1093,9 @@ class CallEmitter(ExprEmitter):
         "strcpy": _unsupported,
         "strcat": _unsupported,
         "swap": _unsupported,
-        "max_element": _unsupported,
-        "min_element": _unsupported,
+        "replace_if": _replace_if,
+        "min_element": _extreme,
+        "max_element": _extreme,
         "find_if": _find_if,
         "all_of": _quantifier,
         "any_of": _quantifier,
@@ -1151,6 +1246,8 @@ class CallEmitter(ExprEmitter):
             holder = self.local_name(func.obj)
             if holder is not None:
                 return f"written_after({holder}, ({holder} := None))", P.POSTFIX
+        if func.name == "use_count":
+            return f"getattr({self.value(func.obj)}, '_cxx_use_count', 1)", P.POSTFIX
         if func.name in ("get", "release", "operator->"):
             return self.expr(func.obj)
         raise self.refuse(f"the smart pointer's {func.name}() where its result is used", node)
@@ -1520,6 +1617,7 @@ STRING_METHODS: dict[str, Callable[[str, list[str]], str]] = {
     "c_str": lambda obj, args: obj,
     "data": lambda obj, args: obj,
     "size": lambda obj, args: f"len({obj})",
+    "capacity": lambda obj, args: f"capacity({obj})",
     "length": lambda obj, args: f"len({obj})",
     "empty": lambda obj, args: f"(len({obj}) == 0)",
     "substr": lambda obj, args: f"substr({', '.join([obj, *args])})",

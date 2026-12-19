@@ -3115,6 +3115,8 @@ class _Namespace:
     ldiv_t = _stdlib.ldiv_t
     lldiv = staticmethod(_stdlib.lldiv)
     lldiv_t = _stdlib.lldiv_t
+    byte = _stdlib.byte
+    to_integer = _stdlib.to_integer
     bad_typeid = _typeinfo.bad_typeid
     iostream = _streams.iostream
     fstream = _streams.fstream

@@ -36,6 +36,8 @@ __all__ = [
     "AN_OBJECT",
     "array",
     "moved_in",
+    "shared_from",
+    "shared_released",
     "convertible",
     "function_template",
     "UNGIVEN",
@@ -59,6 +61,11 @@ __all__ = [
     "for_each_range",
     "count_if_range",
     "find_range",
+    "Position",
+    "find_if_range",
+    "extreme_range",
+    "count_range",
+    "replace_if_range",
     "all_of_range",
     "any_of_range",
     "none_of_range",
@@ -1131,24 +1138,24 @@ def none_of_range(container: Any, start: Any, stop: Any, predicate: Callable[[An
     return _quantifier(lambda held: not any(held), container, start, stop, predicate)
 
 
-def lower_bound_range(container: Any, start: Any, stop: Any, value: Any) -> int:
+def lower_bound_range(container: Any, start: Any, stop: Any, value: Any) -> Position:
     """``std::lower_bound(begin, end, value)``: where the first element not less than
     ``value`` is - the index form ``find_range`` answers, of a range C++ requires sorted."""
     end = len(container) if stop is None else int(stop)
     for index in range(int(start), end):
         if not container[index] < value:
-            return index
-    return end
+            return Position(container, index)
+    return Position(container, end)
 
 
-def upper_bound_range(container: Any, start: Any, stop: Any, value: Any) -> int:
+def upper_bound_range(container: Any, start: Any, stop: Any, value: Any) -> Position:
     """``std::upper_bound(begin, end, value)``: where the first element greater than
     ``value`` is - the index form, of the same sorted range."""
     end = len(container) if stop is None else int(stop)
     for index in range(int(start), end):
         if value < container[index]:
-            return index
-    return end
+            return Position(container, index)
+    return Position(container, end)
 
 
 def binary_search_range(container: Any, start: Any, stop: Any, value: Any) -> bool:
@@ -1193,17 +1200,82 @@ def clamp(value: Any, low: Any, high: Any) -> Any:
     return min(max(value, low), high)
 
 
-def find_range(container: Any, start: Any, stop: Any, value: Any) -> int:
-    """``std::find(begin, end, value)``: where the first equal element is, or ``last``.
+class Position:
+    """An iterator into an array or a container: the container and where it is at -
+    what ``std::find`` and its kin answer, and ``std::next`` steps, in the C++ that
+    dereferences the result and compares it with ``end()``.
 
-    C++ answers the iterator it stopped at, and a spare iterator here is the index
-    past the range, which is what ``end()`` is.
+    It compares with an integer - a spare iterator is the index past the range - and
+    with another Position, by the place each is at; subtracting a Position gives the
+    distance, subtracting an integer moves; and its whole value, where a number was
+    wanted, is the index it is at.
     """
+
+    __slots__ = ("container", "at")
+
+    def __init__(self, container: Any, at: Any) -> None:
+        self.container = container
+        self.at = at
+
+    def __deref__(self) -> Any:
+        """``*it``: the element it is at."""
+        return self.container[self.at]
+
+    def __getitem__(self, index: int) -> Any:
+        """``it[i]``: the element ``i`` past where it is, as a pointer indexes."""
+        return self.container[self.at + int(index)]
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, Position):
+            return self.container is other.container and self.at == other.at
+        return self.at == other
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+    def __add__(self, steps: Any) -> Any:
+        return Position(self.container, self.at + int(steps))
+
+    __radd__ = __add__
+
+    def __sub__(self, other: Any) -> Any:
+        if isinstance(other, Position):
+            return self.at - other.at
+        return Position(self.container, self.at - int(other))
+
+    def __rsub__(self, other: Any) -> Any:
+        raise TypeError("an index cannot be subtracted from a position a container holds")
+
+    def __iadd__(self, steps: Any) -> Any:
+        self.at += int(steps)
+        return self
+
+    def __isub__(self, steps: Any) -> Any:
+        self.at -= int(steps)
+        return self
+
+    def __int__(self) -> int:
+        return int(self.at)
+
+    def __index__(self) -> int:
+        return int(self.at)
+
+    def __hash__(self) -> int:
+        return hash(self.at)
+
+    def __repr__(self) -> str:
+        return f"<position {self.at} of {len(self.container)}>"
+
+
+def find_range(container: Any, start: Any, stop: Any, value: Any) -> Position:
+    """``std::find(begin, end, value)``: the iterator at the first equal element, or
+    ``last`` - the container and the index, which ``*it`` reads and ``!= end()``
+    compares, as C++'s iterator does."""
     end = len(container) if stop is None else int(stop)
     for index in range(int(start), end):
         if container[index] == value:
-            return index
-    return end
+            return Position(container, index)
+    return Position(container, end)
 
 
 def fill_n_at(container: Any, start: Any, count: Any, value: Any) -> int:
@@ -1221,19 +1293,63 @@ def fill_range(container: Any, start: Any, stop: Any, value: Any) -> None:
         fill_n_at(container, start, end - int(start), value)
 
 
-def advance(iterator: Any, count: Any) -> None:
-    """``std::advance(it, n)``: the iterator moved ``n`` elements along, in place.
+def advance(iterator: Any, count: Any) -> Any:
+    """``std::advance(it, n)``: the iterator ``n`` elements along - a Position moved
+    in place, an array the pointer held advanced as the slice it now is, and a
+    negative ``n`` going back, which is what a random-access iterator's does."""
+    if isinstance(iterator, Position):
+        iterator.at += int(count)
+        return iterator
+    if hasattr(iterator, "__getitem__") and not isinstance(iterator, str):
+        count = int(count)
+        return iterator[count:] if count >= 0 else iterator[:count]
+    raise TypeError("std::advance over an iterator this runtime cannot move")
 
-    Every iterator here is a container and a position, so moving it is the position
-    that moves - and a negative ``n`` goes back, which is what a random-access
-    iterator's ``it -= n`` does.
-    """
-    if not hasattr(iterator, "_position"):
-        raise TypeError(
-            "std::advance over an iterator, which here is a container and a position; this "
-            "is not one"
-        )
-    iterator._position = iterator._position + int(count)
+
+def find_if_range(container: Any, start: Any, stop: Any, test: Any,
+                  expect: bool = True) -> Position:
+    """``std::find_if`` - and ``find_if_not``, its ``expect`` turned - over a range:
+    the iterator at the first element the test answers for, or ``last``."""
+    end = len(container) if stop is None else int(stop)
+    for index in range(int(start), end):
+        if bool(test(container[index])) is expect:
+            return Position(container, index)
+    return Position(container, end)
+
+
+def extreme_range(container: Any, start: Any, stop: Any, which: str = "min") -> Position:
+    """``std::min_element``/``max_element`` over a range: the iterator at the least or
+    the greatest - the first of the equals, as C++'s answers."""
+    end = len(container) if stop is None else int(stop)
+    if int(start) >= end:
+        return Position(container, end)
+    pick = int(start)
+    for index in range(int(start) + 1, end):
+        if which == "min":
+            if container[index] < container[pick]:
+                pick = index
+        elif container[index] > container[pick]:
+            pick = index
+    return Position(container, pick)
+
+
+def count_range(container: Any, start: Any, stop: Any, value: Any) -> int:
+    """``std::count(begin, end, value)``: how many elements equal it."""
+    end = len(container) if stop is None else int(stop)
+    total = 0
+    for index in range(int(start), end):
+        if container[index] == value:
+            total += 1
+    return total
+
+
+def replace_if_range(container: Any, start: Any, stop: Any, test: Any, value: Any) -> None:
+    """``std::replace_if(begin, end, pred, value)``: each element the predicate answers
+    for, made the value."""
+    end = len(container) if stop is None else int(stop)
+    for index in range(int(start), end):
+        if bool(test(container[index])):
+            container[index] = value
 
 
 
@@ -1247,3 +1363,26 @@ def moved_in(*arguments: Any) -> Any:
     its semantics there reconcile with the caller's at the pin bump.
     """
     return arguments[-1] if arguments else None
+
+
+def shared_from(held: Any) -> Any:
+    """One more holder of the object a ``shared_ptr`` is - the assignment a copy is,
+    which the program's ``use_count`` answers.  The count starts at one, the holder
+    ``make_shared`` made."""
+    count = getattr(held, "_cxx_use_count", 1) + 1
+    try:
+        held._cxx_use_count = count
+    except AttributeError:
+        pass
+    return held
+
+
+def shared_released(held: Any) -> Any:
+    """One holder fewer, as a smart pointer's scope ends - the count the remaining
+    holders keep, floored at the one the holder itself is."""
+    count = getattr(held, "_cxx_use_count", 1) - 1
+    try:
+        held._cxx_use_count = max(count, 1)
+    except AttributeError:
+        pass
+    return held

@@ -26,6 +26,7 @@ from pycxx.std.objects import Candidate as Candidate
 from pycxx.std.objects import CppException as CppException
 from pycxx.std.objects import Overloaded as Overloaded
 from pycxx.std.objects import Pair as Pair
+from pycxx.std.objects import Position as Position
 from pycxx.std.objects import _comparison as _comparison
 from pycxx.std.objects import _fill as _fill
 from pycxx.std.objects import _filled as _filled
@@ -43,10 +44,13 @@ from pycxx.std.objects import clamp as clamp
 from pycxx.std.objects import convertible as convertible
 from pycxx.std.objects import copy_sharing as copy_sharing
 from pycxx.std.objects import count_if_range as count_if_range
+from pycxx.std.objects import count_range as count_range
 from pycxx.std.objects import dynamic_cast as dynamic_cast
 from pycxx.std.objects import equal_ranges as equal_ranges
+from pycxx.std.objects import extreme_range as extreme_range
 from pycxx.std.objects import fill_n_at as fill_n_at
 from pycxx.std.objects import fill_range as fill_range
+from pycxx.std.objects import find_if_range as find_if_range
 from pycxx.std.objects import find_range as find_range
 from pycxx.std.objects import for_each_range as for_each_range
 from pycxx.std.objects import function_template as function_template
@@ -61,10 +65,13 @@ from pycxx.std.objects import pointee as pointee
 from pycxx.std.objects import postinc as postinc
 from pycxx.std.objects import preinc as preinc
 from pycxx.std.objects import remove_range as remove_range
+from pycxx.std.objects import replace_if_range as replace_if_range
 from pycxx.std.objects import replace_range as replace_range
 from pycxx.std.objects import reverse_range as reverse_range
 from pycxx.std.objects import set_attr as set_attr
 from pycxx.std.objects import set_item as set_item
+from pycxx.std.objects import shared_from as shared_from
+from pycxx.std.objects import shared_released as shared_released
 from pycxx.std.objects import size_of as size_of
 from pycxx.std.objects import sort_range as sort_range
 from pycxx.std.objects import sorted_range as sorted_range
@@ -80,6 +87,13 @@ __all__ = [
     "moved_in",
     "filled",
     "copied",
+    "shared_from",
+    "shared_released",
+    "Position",
+    "count_range",
+    "extreme_range",
+    "find_if_range",
+    "replace_if_range",
     "array",
     "char_array",
     "convertible",

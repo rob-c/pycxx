@@ -74,6 +74,12 @@ class Duration:
         real = self.real or (isinstance(other, Duration) and other.real)
         return Duration(seconds / period, period, real)
 
+    def __ge__(self, other: Any) -> bool:
+        """``d >= other``: whether this duration is at least the other one - which a
+        time point's difference is asked of the zero its clock keeps."""
+        return self.seconds >= (other.seconds if isinstance(other, Duration)
+                                else _seconds(other))
+
     def zero(self) -> Duration:
         """``d.zero()``: the duration of no time at all, in this one's own tick."""
         return Duration(0, self.period, self.real)
@@ -161,6 +167,13 @@ class _Kind:
 
     def __call__(self, count: Any = 0) -> Duration:
         return Duration(count, self.period, self.real)
+
+    #: ``duration::rep``: the type it counts in - the integer ticks, as libc++'s do.
+    rep = int
+
+    def zero(self) -> Duration:
+        """``duration::zero()``: the duration of no ticks, as every duration's zero is."""
+        return Duration(0, self.period, self.real)
 
 
 def _kind(spelled: Any) -> _Kind:

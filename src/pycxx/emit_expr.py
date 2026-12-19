@@ -795,7 +795,8 @@ class ExprEmitter(NameEmitter):
             return "self", P.ATOM
         extreme = self.extreme_element(operand)
         if extreme is not None:
-            return extreme, P.POSTFIX
+            # The extreme is the Position at it; the deref reads the element it is at.
+            return f"{extreme}.__deref__()", P.POSTFIX
         found = self.typeof(operand)
         if found is None:
             return f"deref({self.value(operand)})", P.POSTFIX
@@ -1408,6 +1409,13 @@ class ExprEmitter(NameEmitter):
         if node.pack:
             return f"len({self._pack_of(node)})", P.POSTFIX
         ctype = node.ctype if node.ctype is not None else self.typeof(node.operand)
+        if ctype is None and not node.alignment:
+            spelled = getattr(node.operand, "text", "")
+            if "chrono" in spelled and spelled.endswith("::rep"):
+                # A duration's ``rep``, the type-id the strict parse of a nested
+                # non-template name does not build: the integer it counts ticks in,
+                # a 64-bit one, measured of the machine's own library.
+                return "8", P.ATOM
         found = layout(ctype.value(), self.program) if ctype is not None else None
         if found is None:
             untyped = ctype is None or ctype.name == "auto"

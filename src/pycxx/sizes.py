@@ -45,6 +45,12 @@ STANDARD: dict[str, Layout] = {
         (24, 8),
     ),
     **dict.fromkeys(["std::string_view", "std::shared_ptr", "std::weak_ptr"], (16, 8)),
+    # ``std::chrono``'s ``rep``: the integer a duration counts its ticks in, as libc++'s
+    # clocks and durations keep theirs - a 64-bit one, measured of the machine's library.
+    **dict.fromkeys(["std::chrono::milliseconds::rep", "std::chrono::nanoseconds::rep",
+                     "std::chrono::seconds::rep", "std::chrono::minutes::rep",
+                     "std::chrono::hours::rep", "std::chrono::microseconds::rep",
+                     "std::chrono::steady_clock::duration::rep"], (8, 8)),
     # ``std::type_info``: a pointer to the type's name and its flags, as libc++ lays it
     # out on this reference machine, measured of the machine's own library.
     **dict.fromkeys(["std::type_info", "std::type_index",
@@ -151,6 +157,9 @@ def _standard(ctype: CType, program: Any) -> Layout | None:
     fixed = STANDARD.get(ctype.name)
     if fixed is not None:
         return fixed
+    if ctype.name.endswith("::rep") and "chrono" in ctype.name:
+        # A duration's ``rep``: the integer it counts ticks in, a 64-bit one.
+        return 8, 8
     kinds = [arg for arg in ctype.args if isinstance(arg, CType)]
     if kinds and len(kinds) == len(ctype.args):
         return _composed(ctype.name, kinds, program)

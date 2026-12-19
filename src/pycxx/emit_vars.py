@@ -216,7 +216,7 @@ class VariableEmitter(StmtEmitter):
         source defines is run where there is one: a program of this source alone has none."""
         assert ctype is not None
         if ctype.is_smart and not ctype.dims:  # a smart pointer may hold nothing to destroy
-            return f"if {py} is not None: {py}._destruct()"
+            return f"if {py} is not None: shared_released({py}); {py}._destruct()"
         destructors = self._destructors(self._owned(ctype).name)
         if destructors and all(func.body is None for func in destructors):
             return f"delete({py})"
@@ -453,6 +453,11 @@ class VariableEmitter(StmtEmitter):
             return self._braced_initial(ctype, init)
         if self._converted_by_constructor(ctype, init):
             return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, [init])})"
+        if ctype.is_smart and isinstance(init, Name):
+            held = self.typeof(init)
+            if held is not None and held.is_smart:
+                # ``shared_ptr<T> other = one``: one more holder, which use_count answers.
+                return f"shared_from({self.value(init)})"
         return self.store(ctype, init)
 
     def _braced_initial(self, ctype: CType, init: InitList) -> str:
