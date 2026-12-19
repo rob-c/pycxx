@@ -38,6 +38,7 @@ from .symbols import Symbol as Symbol
 from .symbols import member_name as member_name
 from .symbols import python_name as python_name
 from .traits import is_trait as is_trait
+from .traits import resolved as resolved
 from .traits import trait as trait
 
 __all__ = ["NameEmitter", "STD", "type_text"]
@@ -417,9 +418,14 @@ class NameEmitter(Inference):
 
     def limit(self, name: Name, node: Node, called: str) -> str:
         """``std::numeric_limits<T>::member``, the constant it is - or refused, when ``T`` is
-        no arithmetic type or not one known yet."""
+        no arithmetic type or not one known yet.
+
+        A ``T`` written as one of the standard's aliases is the type the alias stands for,
+        as C++ answered before ``numeric_limits`` saw the spelling:
+        ``numeric_limits<std::underlying_type_t<E>>`` is the range of the enum's own type.
+        """
         assert name.targs
-        kind = name.targs[0]
+        kind = resolved(name.targs[0], self.program)
         found = limit_text(kind, name.last)
         if found is None:
             why = f"std::numeric_limits<{type_text(kind)}>::{name.last}{called}"

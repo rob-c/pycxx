@@ -143,3 +143,35 @@ def test_a_conditional_whose_condition_is_a_trait_answers_by_it(capsys) -> None:
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "1 2.5 3\n"
+
+
+#: An enum's own type, named through the standard's alias - ``std::underlying_type_t<E>`` is
+#: the integer type written after the enum's ``:``, and C++'s ``int`` where none is.
+UNDERLYING = r"""
+#include <type_traits>
+#include <limits>
+#include <cstdio>
+
+enum class Narrow : signed char { one };
+enum class Wide : unsigned int { one };
+enum Plain { one };
+
+void p() {
+   using A = std::underlying_type_t<Narrow>;
+   using B = std::underlying_type_t<Wide>;
+   using C = std::underlying_type_t<Plain>;
+   printf("%d %d\n", std::is_signed_v<A>, std::is_signed_v<B>);
+   printf("%d %u %d\n", (int)std::numeric_limits<A>::max(), (unsigned)std::numeric_limits<B>::max(),
+          (int)std::numeric_limits<C>::min());
+}
+"""
+
+
+def test_the_underlying_type_of_an_enum_is_the_type_its_declaration_gives(capsys) -> None:
+    """``underlying_type_t<E>`` is what an enum is held in, so its range is that type's:
+    ``signed char`` for ``enum class Narrow : signed char``, ``unsigned int`` for a ``Wide``
+    declaring one, and ``int`` for an enum that writes none - which is the range a root test
+    fills an enum field to and from (``gtest/tree/ntuple/ntuple_types.cxx``). The signedness
+    a trait answers of the alias is the underlying type's too."""
+    run_source(UNDERLYING, "p.C")
+    assert capsys.readouterr().out == "1 0\n127 4294967295 -2147483648\n"

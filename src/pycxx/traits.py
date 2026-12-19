@@ -182,6 +182,26 @@ def _decayed(arg: Any) -> Any:
     return _without_const(plain)
 
 
+def _underlying(args: list[Any], program: Any = None) -> Any:
+    """``underlying_type_t<E>``: the integer type an enum of the program's is held in.
+
+    C++ makes that the type written after the enum's ``:``, and ``int`` where none is
+    written - which is also the type this engine gives an enum's values, so the range
+    a program asks of the underlying type is the range of the values it takes. An
+    ``E`` that is no enum, or an enum whose declaration is not at hand, is not guessed
+    at: ``underlying_type`` of anything else is ill-formed in C++.
+    """
+    if len(args) != 1 or not isinstance(args[0], CType):
+        return None
+    arg = args[0]
+    if arg.enum is None or arg.pointer or arg.dims or arg.reference:
+        return None
+    decl = program.enums.get(arg.enum) if program is not None else None
+    if decl is None:
+        return None
+    return CType(decl.underlying.name) if decl.underlying is not None else CType("int")
+
+
 def _chosen(args: list[Any], program: Any = None) -> Any:
     """``conditional_t<C, A, B>``: ``A`` when the constant condition ``C`` is true,
     ``B`` when it is not - a condition that is not a constant this engine can read
@@ -264,6 +284,7 @@ ALIASES: dict[str, Callable[[list[Any], Any], Any]] = {
     "remove_reference": lambda args, p: _without_reference(args[0]) if len(args) == 1 else None,
     "decay": lambda args, p: _decayed(args[0]) if len(args) == 1 else None,
     "conditional": _chosen,
+    "underlying_type": _underlying,
     "common_type": lambda args, p: _common(args),
 }
 

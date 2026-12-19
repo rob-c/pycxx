@@ -79,6 +79,7 @@ from .nodes import (
 )
 from .symbols import Symbol as Symbol
 from .traits import is_trait as is_trait
+from .traits import resolved as resolved
 
 __all__ = ["Inference", "DOUBLE", "INT", "BOOL", "arithmetic_result"]
 
@@ -306,7 +307,8 @@ class Inference(EmitterBase):
         """A name that is none of the macro's variables: a limit, a trait, or a class's data
         member named through its class - ``decltype(Event::id)`` is the member's type."""
         if is_limit(node.parts, node.targs):
-            return limit_type(node.targs[0] if node.targs else None, node.last)
+            kind = resolved(node.targs[0], self.program) if node.targs else None
+            return limit_type(kind, node.last)
         if is_trait(node):
             return BOOL
         info = self.program.classes.get(node.parts[-2]) if len(node.parts) > 1 else None
