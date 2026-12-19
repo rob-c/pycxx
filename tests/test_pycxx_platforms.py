@@ -129,6 +129,83 @@ def test_a_switched_from_platform_leaves_nothing_of_it_behind():
         assert limit_text(CType("long"), "max") == repr(2 ** (MODELS[name].long_bits - 1) - 1)
 
 
+def test_a_vector_stores_its_elements_at_the_platforms_width():
+    """A container's storage follows the platform: a 32-bit ``long`` wraps a wider store."""
+    source = ("#include <vector>\n"
+              "int main() { std::vector<long> v; v.push_back(3000000000);"
+              " return v[0] == W ? 0 : 1; }\n")
+    for name, _width, wrapped in [("lp64", 64, 3000000000), ("ilp32", 32, 3000000000 - 2**32),
+                                 ("ilp16", 32, 3000000000 - 2**32),
+                                 ("llp64", 32, 3000000000 - 2**32)]:
+        activate(name)
+        from pycxx.std import containers
+
+        assert containers.NUMBERS["long"] == f"int{MODELS[name].long_bits}"
+        _assert_runs(source.replace("W", str(wrapped)))
+
+
+def test_bytes_reinterpreted_are_the_platforms_numbers():
+    """``reinterpret_cast<T*>`` reads a block of bytes as this platform's ``T`` - a
+    16-bit platform's ``long`` is 32 bits and its ``int`` 16, so the same bytes read
+    differently than a 64-bit platform's."""
+    source = ("#include <vector>\n"
+              "int main() { std::vector<char> pool(64, 1);"
+              " long* as_long = reinterpret_cast<long*>(pool.data());"
+              " int* as_int = reinterpret_cast<int*>(pool.data());"
+              " return as_long[0] == LW && as_int[0] == IW ? 0 : 1; }\n")
+    ones = {"lp64": ("0x" + "01" * 8, "0x" + "01" * 4),
+            "llp64": ("0x" + "01" * 4, "0x" + "01" * 4),
+            "ilp32": ("0x" + "01" * 4, "0x" + "01" * 4),
+            "ilp16": ("0x" + "01" * 4, "0x0101")}
+    for name, (long, one) in ones.items():
+        activate(name)
+        _assert_runs(source.replace("LW", str(int(long, 16))).replace("IW", str(int(one, 16))))
+
+
+def test_a_strings_npos_is_the_platforms_size_t():
+    """``std::string::npos`` is ``size_t``'s maximum, and its arithmetic wraps at the word."""
+    source = ('#include <string>\n'
+              'int main() { return std::string::npos == W && std::string::npos + 1 == 0'
+              ' ? 0 : 1; }\n')
+    for name in ("lp64", "ilp32", "ilp16", "llp64"):
+        activate(name)
+        from pycxx.std import strings
+
+        assert strings.npos == 2**MODELS[name].pointer_bits - 1
+        _assert_runs(source.replace("W", str(2**MODELS[name].pointer_bits - 1)))
+
+
+def test_a_translation_kept_under_one_platform_loads_for_no_other():
+    """The cache files a translation under the platform it answered for: one folded under
+    a 64-bit platform is never loaded for a 32-bit one, however alike the program."""
+    import os
+    import tempfile
+
+    from pycxx import cache
+
+    activate("lp64")
+    where = tempfile.mkdtemp() + "/platform_cache_probe.cpp"
+    source = ('#include <limits>\n'
+              'int main() { return std::numeric_limits<long>::max() == 9223372036854775807L'
+              ' ? 0 : 1; }\n')
+    os.environ[cache.ENVIRONMENT] = tempfile.mkdtemp()
+    made = pycxx.translation(source, where, [], None)
+    cache.save(source, where, made, None)
+    assert cache.load(source, where, None) is not None
+    activate("ilp32")
+    assert cache.load(source, where, None) is None
+    activate("lp64")
+    assert cache.load(source, where, None) is not None
+
+
+def _assert_runs(source: str) -> None:
+    """A translated program that checks its own platform's numbers runs and agrees."""
+    emitted = pycxx.translate(source, "platform_probe.cpp")
+    namespace: dict = {}
+    exec(compile(emitted, "platform_probe.py", "exec"), namespace)
+    assert namespace["main"]() == 0
+
+
 def _assert_translated(long: int, pointer: int, string: int, longmax: int, sizemax: int) -> None:
     """A translated program that checks its own platform's numbers runs and agrees."""
     source = f"""
@@ -143,7 +220,4 @@ def _assert_translated(long: int, pointer: int, string: int, longmax: int, sizem
         return 0;
     }}
     """
-    emitted = pycxx.translate(source, "platform_probe.cpp")
-    namespace: dict = {}
-    exec(compile(emitted, "platform_probe.py", "exec"), namespace)
-    assert namespace["main"]() == 0
+    _assert_runs(source)

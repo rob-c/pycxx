@@ -47,6 +47,8 @@ from typing import cast as cast
 
 import numpy as np
 
+from pycxx.platform import active as _platform_active
+
 from . import bitset as _bitset
 from . import cells as _cells
 from . import filesystem as _filesystem
@@ -74,40 +76,12 @@ _ARRAY_TYPE = np.ndarray
 #: What ``find`` gives back when there is nothing to find: ``std::string::npos``.
 NPOS = 2**64 - 1
 
-#: Standard C++ numeric names and their NumPy storage.
-NUMBERS: dict[str, str] = {
-    "float": "float32",
-    "double": "float64",
-    "long double": "float64",
-    "char": "int8",
-    "signed char": "int8",
-    "int8_t": "int8",
-    "unsigned char": "uint8",
-    "uint8_t": "uint8",
-    "short": "int16",
-    "int16_t": "int16",
-    "unsigned short": "uint16",
-    "uint16_t": "uint16",
-    "int": "int32",
-    "int32_t": "int32",
-    "unsigned int": "uint32",
-    "unsigned": "uint32",
-    "uint32_t": "uint32",
-    "long": "int64",
-    "long long": "int64",
-    "int64_t": "int64",
-    "unsigned long": "uint64",
-    "unsigned long long": "uint64",
-    "uint64_t": "uint64",
-    "size_t": "uint64",
-    "ssize_t": "int64",
-    "ptrdiff_t": "int64",
-    "intptr_t": "int64",
-    "uintptr_t": "uint64",
-    "intmax_t": "int64",
-    "uintmax_t": "uint64",
-    "bool": "bool",
-}
+#: Standard C++ numeric names and their NumPy storage, as the platform in force has them -
+#: :mod:`pycxx.platform` is the authority, and a switch rewrites this table in place, so a
+#: container built after it stores its elements at the new platform's widths. On the
+#: reference platform a ``long`` is 64 bits; the fixed-width aliases are their widths on
+#: every platform, as they are spelled to be.
+NUMBERS: dict[str, str] = _platform_active().storages()
 
 #: The C++ name each NumPy type is printed with, as ROOT prints a vector's class.
 CPP_NAMES: dict[str, str] = {
@@ -749,10 +723,19 @@ def _ranged_vector(template: _Template, first: Any, last: Any) -> Any:
     return template[deduced(values) if plain else type(values[0]).__name__](values)
 
 
+def _bounds(dtype: Any) -> tuple[int, int, int] | None:
+    """An integer storage's wrap bounds - least, greatest and its width in bits - or ``None``
+    for a floating one, which NumPy keeps however wide the value (too large an infinity)."""
+    if dtype.kind not in "iu":
+        return None
+    info = np.iinfo(dtype)
+    return info.min, info.max, dtype.itemsize * 8
+
+
 class _Vector(_Container):
     """``std::vector`` of numbers: a NumPy array that grows by doubling, as C++'s does."""
 
-    __slots__ = ("_data", "_size")
+    __slots__ = ("_bounds", "_data", "_size")
     #: The element type, as NumPy calls it.
     dtype: np.dtype[Any] = np.dtype("float64")
     value_type = "double"
@@ -762,6 +745,7 @@ class _Vector(_Container):
 
     def __init__(self, *arguments: Any) -> None:
         self._data = np.zeros(0, dtype=self.dtype)
+        self._bounds = _bounds(self.dtype)
         self._size = 0
         if arguments:
             self._construct(*arguments)
@@ -775,10 +759,22 @@ class _Vector(_Container):
             self.assign(_ranged(first, rest))
 
     def _stored(self, value: Any) -> Any:
-        """A value as this vector keeps it: for a ``char``, the byte of the character it is."""
+        """A value as this vector keeps it: for a ``char``, the byte of the character it is;
+        a number wider than the platform's element wraps, as a C++ store to it does - a
+        64-bit Python int into a 32-bit platform's ``long``."""
         if self.chars and isinstance(value, str):
             return ord(value[0]) if value else 0
-        return value
+        bounds = self._bounds
+        if bounds is None or not isinstance(value, (int, float, np.integer, np.floating)):
+            return value
+        try:
+            plain = int(value)  # a float truncates toward zero, as C++ converts it
+        except (ValueError, OverflowError):
+            return value
+        if bounds[0] <= plain <= bounds[1]:
+            return value
+        bits = bounds[2]
+        return ((plain + 2 ** (bits - 1)) % 2**bits) - 2 ** (bits - 1)
 
     def _shown(self, value: Any) -> Any:
         """A stored element as a read of it gives it: a ``char``'s character, else the value."""
@@ -915,7 +911,7 @@ class _Vector(_Container):
         size = self._size
         if size >= len(self._data):
             self._room(size + 1)
-        self._data[size] = self._stored(value) if self.chars else value
+        self._data[size] = self._stored(value)
         self._size = size + 1
 
     def __iadd__(self, values: Any) -> Any:

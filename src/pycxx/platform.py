@@ -147,7 +147,10 @@ class Model:
 
         ``numeric_limits`` of every arithmetic type is known when the program
         is translated, and the numbers come from the width: the platform, not
-        the host machine, decides what ``numeric_limits<long>::max()`` is.
+        the host machine, decides what ``numeric_limits<long>::max()`` is. The
+        fixed-width aliases (``int8_t``, …) are the widths they name on every
+        platform, and a container's storage is the same table: a
+        ``std::vector<long>`` holds 32-bit numbers on an ILP32 platform.
         """
         return {
             "bool": np.bool_,
@@ -167,13 +170,30 @@ class Model:
             "unsigned long": getattr(np, f"uint{self.long_bits}"),
             "long long": np.int64,
             "unsigned long long": np.uint64,
+            "int8_t": np.int8,
+            "uint8_t": np.uint8,
+            "int16_t": np.int16,
+            "uint16_t": np.uint16,
+            "int32_t": np.int32,
+            "uint32_t": np.uint32,
+            "int64_t": np.int64,
+            "uint64_t": np.uint64,
             "size_t": getattr(np, f"uint{self.pointer_bits}"),
             "ssize_t": getattr(np, f"int{self.pointer_bits}"),
             "ptrdiff_t": getattr(np, f"int{self.pointer_bits}"),
+            "intptr_t": getattr(np, f"int{self.pointer_bits}"),
+            "uintptr_t": getattr(np, f"uint{self.pointer_bits}"),
+            "intmax_t": np.int64,
+            "uintmax_t": np.uint64,
             "float": np.float32,
             "double": np.float64,
             "long double": getattr(np, f"float{self.long_double_bits}"),
         }
+
+    def storages(self) -> dict[str, str]:
+        """The NumPy storage name of each arithmetic type: a container's elements and a
+        ``reinterpret_cast``'s view of bytes are laid out as this platform has them."""
+        return {name: np.dtype(kind).name for name, kind in self.dtypes().items()}
 
 
 def _word_of(int_bits: int, long_bits: int, bits: int) -> str:
@@ -248,6 +268,23 @@ def activate(name: str) -> None:
     _swap(infer.RANKS, {name: bits + (1 if name.startswith("unsigned") else 0)
                         for name, bits in ctype.INTEGRAL.items()})
     _ACTIVE[0] = model
+    # The runtime's objects follow too: a container's storage width, and the string sizes'
+    # arithmetic on this platform's size_t, are read after the switch as before it.
+    from .std import containers as containers
+    from .std import strings as strings
+
+    _swap(containers.NUMBERS, model.storages())
+    strings._SIZE_T = 2**model.pointer_bits
+    strings.npos = strings._SizeType(2**model.pointer_bits - 1)
+    stdlib._npos = strings.npos
+    # The runtime a translated program star-imports bound the same names when the process
+    # started; rebind them too, so one run after a switch sees this platform's, as a program
+    # compiled for a platform does.
+    from . import runtime as runtime
+    from .runtime import strings as runtime_strings
+
+    runtime_strings.npos = strings.npos
+    runtime.npos = strings.npos
     # The dialect in force has the merged spelling table cached from the platform it was
     # last asked in; drop it, so the next translation resolves aliases to this platform's.
     dialect.active().__dict__.pop("all_typedefs", None)

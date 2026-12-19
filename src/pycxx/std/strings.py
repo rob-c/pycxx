@@ -15,6 +15,8 @@ import string as characters_of
 from collections.abc import Callable as Callable
 from typing import Any as Any
 
+from pycxx.platform import active as _platform_active
+
 from .buffers import CharBuffer as CharBuffer
 from .buffers import pointer_diff as pointer_diff
 from .buffers import put_char as put_char
@@ -70,12 +72,13 @@ __all__ = [
     "char_pointer",
 ]
 
-#: How wide a ``size_t`` is: the standard counts a string's positions modulo 2**64.
-_SIZE_T = 2**64
+#: How wide a ``size_t`` is: the platform's word, whose positions the standard counts
+#: modulo - 64 bits on the reference platform, as :mod:`pycxx.platform` has it.
+_SIZE_T = 2**_platform_active().pointer_bits
 
 
 class _SizeType(int):
-    """A ``size_t``: a count whose arithmetic wraps at 2**64, as C++'s does.
+    """A ``size_t``: a count whose arithmetic wraps at the platform's word, as C++'s does.
 
     ``npos + 1`` is zero - the count a ``size_t`` starts from again - and not 2**64,
     which no position a ``find`` answers or a loop over a string reaches.
@@ -99,8 +102,8 @@ class _SizeType(int):
 
 
 #: ``std::string::npos``: what ``find`` gives back when there is nothing to find - a
-#: ``size_t``, whose arithmetic wraps as the standard's does.
-npos = _SizeType(2**64 - 1)
+#: ``size_t``, whose arithmetic wraps as the standard's does, at the platform's width.
+npos = _SizeType(2**_platform_active().pointer_bits - 1)
 
 
 def cstr(value: Any) -> str:
