@@ -91,8 +91,11 @@ def text_into(buffer: Any, text: Any, passed: bool = False) -> Any:
 
 def pointer_diff(later: Any, earlier: Any) -> int:
     """``q - p`` of two pointers into one array - views of it here: how many elements apart
-    they are. Anything else (text, a cell, an object) is no array to measure in, and is
+    they are. A pointer at one element of an array - ``auto pos = buffer; pos += 3`` - is
+    measured as well: it is the array from its own element on, so the distance is counted from
+    where it points. Anything else (text, a cell, an object) is no array to measure in, and is
     refused."""
+    later, earlier = _from_pointer(later), _from_pointer(earlier)
     if not (isinstance(later, np.ndarray) and isinstance(earlier, np.ndarray)):
         raise TypeError(
             "the distance between two pointers is measured here only within one array of "
@@ -103,6 +106,20 @@ def pointer_diff(later: Any, earlier: Any) -> int:
                          "leaves undefined")  # fmt: skip
     start: int = later.__array_interface__["data"][0] - earlier.__array_interface__["data"][0]
     return int(start // later.itemsize)
+
+
+def _from_pointer(where: Any) -> Any:
+    """The array from ``where`` on, where ``where`` is a pointer at one of its elements.
+
+    ``unsigned char buffer[52]; auto pos = buffer; pos += n`` leaves ``pos`` a pointer at the
+    element ``n`` along, and ``pos - buffer`` is how far along it went: the pointer is the
+    array from its own element on, and no element is copied to measure it.
+    """
+    container = getattr(where, "container", None)
+    key = getattr(where, "key", None)
+    if isinstance(container, np.ndarray) and isinstance(key, int) and 0 <= key <= container.size:
+        return container[key:]
+    return where
 
 
 def _bits_into(holder: Any, source: Any, count: Any) -> int:

@@ -12,7 +12,8 @@ import pytest
 
 from pycxx import run_program
 from pycxx.errors import MacroError, Refusal
-from pycxx.std.buffers import CharBuffer, put_char, text_into
+from pycxx.std.buffers import CharBuffer, pointer_diff, put_char, text_into
+from pycxx.std.cells import ItemRef
 from pycxx.std.objects import array
 from pycxx.std.strings import char_at, cstr, with_char
 from pycxx.translation import translation
@@ -382,3 +383,35 @@ int main() {
 }
 """
     assert run(tmp_path, capsys, body) == "0 -1 0 0\n"
+
+
+def test_an_array_a_declaration_copies_is_the_pointer_at_its_first_element(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``auto pos = buffer`` is no array: C++ converts the array's name to a pointer at its
+    first element, so ``pos += n`` moves along the buffer's own memory instead of adding
+    ``n`` to every element of a copy of it, and ``pos - buffer`` is how far it went."""
+    body = """
+int main() {
+   unsigned char buffer[4] = {1, 2, 3, 4};
+   auto pos = buffer;
+   pos += 2;
+   *pos = 9;
+   int apart = (int)(pos - buffer);
+   printf("%d %d %d %d %d\\n", (int)buffer[0], (int)buffer[1], (int)buffer[2], (int)buffer[3], apart);
+   return 0;
+}
+"""
+    assert run(tmp_path, capsys, body) == "1 2 9 4 2\n"
+
+
+def test_a_pointer_at_an_element_measures_its_way_back_along_the_array() -> None:
+    buffer = np.array([1, 2, 3, 4], dtype=np.uint8)
+    third = ItemRef(buffer, 2)
+    assert pointer_diff(third, buffer) == 2
+    assert pointer_diff(third - 1, buffer) == 1
+    assert int((third + 1).key) == 3 and int((third - 1).key) == 1
+    assert third.key - ItemRef(buffer, 1).key == 1
+    assert third.value == 3
+    with pytest.raises(TypeError, match="within one array"):
+        pointer_diff(third, "text")

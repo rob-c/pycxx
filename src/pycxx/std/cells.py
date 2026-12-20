@@ -138,10 +138,28 @@ class ItemRef:
     def __rmul__(self, other: Any) -> Any:
         return other * self.value
 
+    def _in_memory(self) -> bool:
+        """Is this pointer at an element of an array - a place in memory, not a container's?
+
+        ``unsigned char buffer[52]; auto pos = buffer; pos += n`` moves along the buffer, so a
+        pointer into an array moves by whole elements. A pointer into anything else - a
+        ``std::vector``, a record - is a reference to one element, and arithmetic on it is
+        arithmetic on the element, which is what a lambda taking a value by copy reads.
+        """
+        return isinstance(self.container, np.ndarray) and isinstance(self.key, int)
+
     def __add__(self, other: Any) -> Any:
+        """``p + n``: the address ``n`` elements along, for a pointer into an array."""
+        if self._in_memory():
+            return ItemRef(self.container, self.key + int(other))
         return self.value + other
 
     def __sub__(self, other: Any) -> Any:
+        """``p - n``: the address ``n`` elements back; ``p - q``: how many apart, in memory."""
+        if self._in_memory():
+            if isinstance(other, ItemRef) and other.container is self.container:
+                return self.key - int(other.key)
+            return ItemRef(self.container, self.key - int(other))
         return self.value - other
 
     def __mul__(self, other: Any) -> Any:

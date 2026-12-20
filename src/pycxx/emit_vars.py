@@ -412,6 +412,13 @@ class VariableEmitter(StmtEmitter):
                 # shares, which is how a smart pointer keeps pointing where it did.
                 return f"value_copy({self.value(source)})"
             return self.value(source)
+        if decl.ctype.is_auto and isinstance(decl.init, Name) and self._names_an_array(decl.init):
+            # ``auto p = buffer`` is no array: C++ converts the array's name to a pointer at
+            # its first element, so ``p += n`` moves along the buffer rather than adding ``n``
+            # to every element of a copy of it. ``auto`` deduces the type the name was
+            # declared with, an array, so this is answered here rather than where a name's
+            # own value is read.
+            return f"ItemRef({self.value(decl.init)}, 0)"
         if ctype.dims:
             return self.array_initial(decl, ctype)
         if decl.style in ("()", "{}"):
@@ -419,6 +426,11 @@ class VariableEmitter(StmtEmitter):
         if decl.init is not None:
             return self.assigned_initial(ctype, decl.init)
         return self.default(ctype, decl)
+
+    def _names_an_array(self, source: Name) -> bool:
+        """Does this name stand for an array - the one thing a use of it makes a pointer of?"""
+        named = self.lookup(source.last)
+        return named is not None and named.ctype is not None and bool(named.ctype.dims)
 
     def default(self, ctype: CType, decl: VarDecl) -> str:
         """What a variable declared with no initialiser holds: zero, ``''``, ``None``, ``T()``."""
