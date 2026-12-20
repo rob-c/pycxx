@@ -12,6 +12,7 @@ writes ``float_product``, which the run answers by C++'s rule: an integer factor
 from __future__ import annotations
 
 import re
+from numbers import Integral, Real
 
 import numpy as np
 
@@ -82,3 +83,36 @@ def test_two_typed_factors_are_the_product_written_out() -> None:
     assert "f32(i * f)" in python
     assert "b = d * d" in python
     assert "float_product" not in python
+
+
+def test_the_numbers_a_multiply_add_fuses_are_the_ones_pythons_own_rule_names() -> None:
+    """``fmuladd_any`` fuses a product of numbers whose type it could not name, and only
+    those: three ``Real``s, one of the factors not a whole number. Two integers multiply as
+    integers, and an object multiplies by its own operator. The fast path - Python's own
+    ``float``, ``int`` and ``bool``, decided without asking the ABCs - must answer what the
+    rule answers for every one of them, and for the numbers that are not Python's own."""
+    from fractions import Fraction
+
+    from pycxx.runtime.contraction import _doubles
+
+    def the_rule(a, b, c) -> bool:
+        if not (isinstance(a, Real) and isinstance(b, Real) and isinstance(c, Real)):
+            return False
+        return not (isinstance(a, Integral) and isinstance(b, Integral))
+
+    numbers = [0.5, 2.0, -0.0, 3, True, False, Fraction(1, 3), np.float64(0.25), np.int64(2)]
+    for a in numbers:
+        for b in numbers:
+            for c in numbers:
+                assert _doubles(a, b, c) == the_rule(a, b, c), (a, b, c)
+
+    class Own:
+        """A number with arithmetic of its own, which is no number to C++ either."""
+
+        def __mul__(self, other):
+            return self
+
+        def __add__(self, other):
+            return self
+
+    assert not _doubles(Own(), 2.0, 3.0), "an object's own operators are not fused"
