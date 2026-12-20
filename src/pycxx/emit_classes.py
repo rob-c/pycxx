@@ -104,6 +104,13 @@ class ClassEmitter(FunctionEmitter):
         self.enum_def(decl)
 
     def local_class(self, decl: ClassDecl) -> None:
+        """``struct Point { ... };`` declared in the function being written.
+
+        The bare name answers this declaration while its function is written: a ``sizeof(Point)``
+        or a ``Point p{...}`` after it means this ``Point``, and not the one a later function
+        of the same name declares.
+        """
+        self.program.classes[decl.name] = self.program.info_of(decl)
         self.class_def(decl)
 
     # -- classes -------------------------------------------------------------------
