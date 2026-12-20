@@ -251,3 +251,26 @@ def test_a_distribution_over_a_type_with_no_width_is_refused() -> None:
 
     with pytest.raises(TypeError, match="needs an integer type"):
         random.uniform_int_distribution["std::string"]()
+
+
+def test_shuffle_swaps_the_place_libcxx_draws_for_each_element(capsys) -> None:
+    """``std::shuffle(begin, end, g)``: libc++ walks the range from its start and swaps each
+    element with one of the places from there on, drawing the distance from a
+    ``uniform_int_distribution`` - the standard's shuffle after LWG 2701. Apple clang's
+    ``std::mt19937{7}`` over ten elements is below; scaling a float into the range, which is
+    what this did, drew a different permutation of the same engine."""
+    run_source(
+        HEADERS
+        + """
+        void shuffled() {
+            std::mt19937 g{7};
+            std::vector<int> v(10);
+            std::iota(v.begin(), v.end(), 0);
+            std::shuffle(v.begin(), v.end(), g);
+            for (int i = 0; i < 10; ++i) printf("%d ", v[i]);
+            printf("\\n");
+        }
+        """,
+        "shuffled.C",
+    )
+    assert capsys.readouterr().out.split() == [str(n) for n in (4, 7, 5, 6, 8, 3, 0, 1, 9, 2)]

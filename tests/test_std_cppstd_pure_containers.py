@@ -272,10 +272,11 @@ def test_the_std_algorithms_take_the_range_a_translated_call_hands_them() -> Non
     std = containers.std
     values = std.vector["int"]([3, 1, 2])
     std.shuffle(values.begin(), values.end())
-    assert sorted(values) == [1, 2, 3]
+    # the shuffle is libc++'s, over the default engine this runtime keeps - `minstd_rand0`,
+    # which is libstdc++'s and is pinned by its own test - so the order is this one.
+    assert list(values) == [2, 1, 3]
     std.next_permutation(values.begin(), values.end())
-    ordered = list(values)
-    assert ordered == [1, 3, 2] or ordered == [2, 1, 3]
+    assert list(values) == [2, 3, 1]
     doubles = std.vector["double"]([0.0, 0.0])
     std.generate(doubles.begin(), doubles.end(), lambda: 2.5)
     assert list(doubles) == [2.5, 2.5]

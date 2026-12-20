@@ -927,21 +927,22 @@ def generate_range(container: Any, start: int, stop: Any, generate: Callable[[],
 def shuffle_range(
     container: Any, start: int, stop: Any, engine: Any = None
 ) -> None:
-    """``std::shuffle(begin, end, g)``: each element swapped with one drawn before it.
+    """``std::shuffle(begin, end, g)``: each element swapped with a place from there on.
 
-    The engine is the one the macro named - ``std::default_random_engine`` when it gave
-    none, which C++ has no overload for but a shuffle without one plainly means - and
-    each step draws one word and scales it into ``[0, i]``, as
-    ``std::uniform_int_distribution`` does over that engine's own range.
+    libc++ walks the range from its start - the standard's shuffle after LWG 2701 - and
+    swaps element ``i`` with the one ``i + d`` places on, ``d`` drawn from a
+    ``uniform_int_distribution`` over the places left. The engine is the one the macro
+    named, ``std::default_random_engine`` when it gave none, which C++ has no overload for
+    but a shuffle without one plainly means.
     """
-    from .random import default_random_engine
+    from .random import default_random_engine, uniform_int_distribution
 
     spread = default_random_engine() if engine is None else engine
-    low, span = int(spread.min()), int(spread.max()) - int(spread.min()) + 1
     end = len(container) if stop is None else int(stop)
-    for at in range(end - 1, start, -1):
-        chosen = start + int((float(spread()) - low) / span * (at - start + 1))
-        container[at], container[chosen] = container[chosen], container[at]
+    for at in range(start, end - 1):
+        chosen = at + int(uniform_int_distribution(0, end - 1 - at)(spread))
+        if chosen != at:
+            container[at], container[chosen] = container[chosen], container[at]
 
 
 def next_permutation_range(container: Any, start: int, stop: Any) -> bool:
