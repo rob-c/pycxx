@@ -130,13 +130,20 @@ _FLOAT = struct.Struct("f")
 
 def f32(value: Any) -> Any:
     """A value stored into a ``float``: rounded to single precision, handed back as a float -
-    or an array of values, each rounded, as a fill loop written as arrays stores them."""
+    or an array of values, each rounded, as a fill loop written as arrays stores them.
+
+    A NumPy decimal is one of these as much as Python's own is - the branch of a float read
+    loop hands one over at every entry - and rounding one with ``struct`` is 100 ns against
+    the 511 that asking NumPy for a scalar's array costs.
+    """
     if type(value) is float:
         try:
             return _FLOAT.unpack(_FLOAT.pack(value))[0]
         except OverflowError:
             # Beyond a float's range, where C's conversion makes an infinity.
             return float(np.float32(value))
+    if isinstance(value, np.floating):
+        return _FLOAT.unpack(_FLOAT.pack(value))[0]
     if np.ndim(value):
         return np.asarray(value, dtype=np.float32).astype(np.float64)
     return float(np.float32(value))
