@@ -266,8 +266,6 @@ def activate(name: str) -> None:
     _swap(ctype.STD_TYPEDEFS, model.typedefs())
     _swap(stdlib._KINDS, model.dtypes())
     _swap(stdlib._TYPEDEFS, model.typedefs())
-    _swap(infer.RANKS, {name: bits + (1 if name.startswith("unsigned") else 0)
-                        for name, bits in ctype.INTEGRAL.items()})
     _ACTIVE[0] = model
     # The runtime's objects follow too: a container's storage width, and the string sizes'
     # arithmetic on this platform's size_t, are read after the switch as before it.
