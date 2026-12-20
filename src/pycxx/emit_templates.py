@@ -36,6 +36,7 @@ from .ctype import CType as CType
 from .emit_classes import ClassEmitter as ClassEmitter
 from .emit_funcs import _ordered as _ordered
 from .emit_funcs import kind_of as kind_of
+from .instantiate import Known as Known
 from .instantiate import _specificity as _specificity
 from .instantiate import deduce_call as deduce_call
 from .instantiate import most_specialised as most_specialised
@@ -135,6 +136,66 @@ def _taking_exactly(funcs: list[Function], given: list[CType | None]) -> bool:
     )
 
 
+#: The integral types C++ promotes to ``int`` - or, being already that wide, to
+#: ``unsigned int`` - where a call passes them to such a parameter.
+PROMOTED = {
+    "bool": "int",
+    "char": "int",
+    "signed char": "int",
+    "unsigned char": "int",
+    "short": "int",
+    "short int": "int",
+    "unsigned short": "int",
+    "unsigned short int": "int",
+    "unsigned": "unsigned int",
+}
+
+
+def _conversion(param: CType, arg: CType) -> int | None:
+    """What a call of an argument of type ``arg`` costs for a parameter of type ``param``,
+    as C++ ranks the implicit conversion sequences: 0 when the argument already is the
+    parameter's type, 1 for a promotion - a ``char`` is an ``int``, a ``float`` a
+    ``double`` - and 2 for the other conversions between numbers.
+
+    ``None`` is an argument whose conversion no rank here can speak of: one that is no
+    number for a number, a pointer for anything but a pointer of its own type, or an
+    argument a mutable reference cannot be bound to.  Two ranks are only compared where
+    both are known, since a class or a pointer converts by rules this does not weigh.
+
+    The rank is what tells ``increment(ev, value)`` of ``void increment(long, bool &)``
+    from the template beside it: the template converts the first argument exactly as the
+    ordinary function does, so the two sequences are indistinguishable and C++'s own
+    tie-break - the function that is no template - takes the call.
+    """
+    if param.name == arg.name and param.pointer == arg.pointer and param.dims == arg.dims:
+        return 0
+    if param.pointer or param.dims or arg.pointer or arg.dims:
+        return None
+    if param.reference and not param.const:
+        # A mutable reference is bound to the argument itself, which C++ converts for no
+        # parameter: a ``float`` is no ``bool &``, however readily it is a ``bool``.
+        return None
+    if not (param.arithmetic and arg.arithmetic):
+        return None
+    if PROMOTED.get(arg.name) == param.name or (arg.name == "float" and param.name == "double"):
+        return 1
+    return 2
+
+
+def _costs(params: list[Any], given: list[CType | None]) -> list[int] | None:
+    """The rank of each argument's conversion for the parameters ``params``, or ``None``
+    when one of them does not pass."""
+    costs: list[int] = []
+    for param, arg in zip(params, given, strict=False):
+        if arg is None:
+            return None
+        cost = _conversion(param.ctype if hasattr(param, "ctype") else param, arg)
+        if cost is None:
+            return None
+        costs.append(cost)
+    return costs
+
+
 def _more_specialised(func: Function) -> int:
     """How much of its parameters a template fixes, for the partial ordering that chooses
     among template overloads which all deduce: ``vector<NestedCont>&`` fixes more of its
@@ -198,6 +259,8 @@ class TemplateEmitter(ClassEmitter):
             return _sole_template(funcs[0])
         if func.targs is None and self._taken_by_ordinary(funcs, given):
             return None
+        if func.targs is None and self._no_worse_than_a_template(funcs, given):
+            return None
         fitting = _fitting(funcs, given, True)
         if not fitting:
             return None
@@ -211,6 +274,51 @@ class TemplateEmitter(ClassEmitter):
         if _taking_exactly(funcs, given):
             return True
         return any(one is None for one in given) and bool(_fitting(funcs, given, False))
+
+    def _no_worse_than_a_template(
+        self, funcs: list[Function], given: list[CType | None]
+    ) -> bool:
+        """Is one of the name's ordinary functions a call's no worse than the template that
+        would make it, argument by argument?  C++ ranks each argument's conversion and
+        prefers the ordinary function where the template is better at none of them - the
+        tie-break ``_taking_exactly`` cannot make, since it asks for every type its own,
+        and ``increment(ev, value)`` of ``void increment(long, bool &)`` beside ``template
+        <class T> void increment(long, T &)`` converts its first argument just as the
+        template does.  A template whose parameters do not deduce from the call is no
+        candidate at all, and one that needs a conversion the ordinary function does not
+        leaves the call the template's, as ``name(1)`` of ``name(double)`` beside
+        ``template <class T> name(T)`` is."""
+        known = self.program.templates.arguments
+        ordinary = [
+            func
+            for func in funcs
+            if not _is_template(func) and func.specialises is None and _fits(func, given)
+        ]
+        templates = [func for func in funcs if _is_template(func)]
+        for func in ordinary:
+            mine = _costs(func.params, given)
+            if mine is None:
+                continue
+            if all(self._no_better(mine, known, given, one) for one in templates):
+                return True
+        return False
+
+    def _no_better(
+        self,
+        mine: list[int],
+        known: Known,
+        given: list[CType | None],
+        template: Function,
+    ) -> bool:
+        """Is the template no better a match than the ordinary function's ranks ``mine``?"""
+        bindings = deduce_call(template, [], given, known)
+        if bindings is None:
+            return True
+        params = [substituted(param.ctype, bindings) for param in template.params]
+        costs = _costs(params, given)
+        if costs is None:
+            return True
+        return all(better <= worst for better, worst in zip(costs, mine, strict=False))
 
     def _the_deducing(
         self, func: Name | Member, fitting: list[Function], given: list[CType | None]

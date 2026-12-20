@@ -174,3 +174,48 @@ def test_only_virtual_methods_dispatch_to_the_runtime_class_through_a_base_point
     }
     """
     assert run_source(code, "prog.C") == 343
+
+
+def test_an_ordinary_function_beats_the_template_that_converts_just_as_it_does(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """C++ ranks each argument's conversion and, where a function and the template that
+    would make the call need the same ones, takes the function - which is what
+    ``increment(ev, value)`` of ``void increment(long, bool &)`` beside the template is.
+
+    Neither argument is the parameter's own type, so the function is not the exact match
+    ``_taking_exactly`` looks for, and the template deduces the cell's type exactly: the
+    conversion the template needs for the first argument is the rank the tie-break weighs.
+    """
+    code = r"""
+    #include <cstdio>
+    template <typename T> bool rollover(long, T &) { return false; }
+    bool rollover(long ev, float &value)
+    {
+       if (ev == 3) { value = 1.5f; return true; }
+       return false;
+    }
+    template <typename T> void increment(long ev, T &value)
+    {
+       if (!rollover(ev, value))
+          ++value;
+    }
+    void increment(long, bool &value) { value = !value; }
+    int prog()
+    {
+       bool flag = true;
+       increment(1, flag);
+       float real = 0.0f;
+       increment(3, real);
+       printf("%d %.1f\n", (int)flag, real);
+       return 0;
+    }
+    """
+    run_source(code, "prog.C")
+    assert capsys.readouterr().out == "0 1.5\n"
+    python = translate(code, "prog.C")
+    # A bool cell is the ordinary overload's, through the dispatcher the run chooses with.
+    assert "increment__bool(" not in python
+    # A float binds no ``bool &``, so the template is that call's, and its own call of
+    # ``rollover`` reaches the ordinary float overload past the template beside it.
+    assert "increment__float(3, real)" in python
