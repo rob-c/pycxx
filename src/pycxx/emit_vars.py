@@ -218,9 +218,12 @@ class VariableEmitter(StmtEmitter):
         assert ctype is not None
         if ctype.is_smart and not ctype.dims:  # a smart pointer may hold nothing to destroy
             return f"if {py} is not None: shared_released({py}); {py}._destruct()"
-        destructors = self._destructors(self._owned(ctype).name)
+        owned = self._owned(ctype)
+        destructors = self._destructors(owned.name)
         if destructors and all(func.body is None for func in destructors):
             return f"delete({py})"
+        if owned.name in active().guards:  # a dialect's guard is a kit object, and may be null
+            return f"if {py} is not None: {py}._destruct()"
         return f"{py}._destruct()"
 
     def _owned(self, ctype: CType) -> CType:
