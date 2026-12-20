@@ -251,6 +251,18 @@ def _constant(node: Expr) -> bool:
     return isinstance(node, Literal)
 
 
+def _whole_literal(node: Expr) -> tuple[bool, int] | None:
+    """A whole number written out and whether it is negated, or ``None``: ``-1`` is ``(True, 1)``
+    as much as a literal is ``(False, 1)``."""
+    negated = False
+    while isinstance(node, Unary) and node.op in ("-", "+") and not node.postfix:
+        negated = negated != (node.op == "-")
+        node = node.operand
+    if isinstance(node, Literal) and node.kind == "int":
+        return negated, node.value
+    return None
+
+
 def _is_null(node: Expr) -> bool:
     return isinstance(node, Literal) and (
         node.kind == "null" or (node.kind == "int" and node.value == 0)
@@ -448,7 +460,8 @@ class ExprEmitter(NameEmitter):
         first, second, addend = parts
         found = self.typeof(node)
         call = "fmuladdf" if found is not None and found.name == "float" else "fmuladd"
-        operands = [self._signed(*first), self.value(second), self._signed(*addend)]
+        pick = self._doubled if call == "fmuladd" else self._signed
+        operands = [pick(*first), pick(second, False), pick(*addend)]
         return f"{call}({', '.join(operands)})", P.POSTFIX
 
     def _loosely_contracted(self, node: Binary) -> Out | None:
@@ -549,6 +562,20 @@ class ExprEmitter(NameEmitter):
 
     def _signed(self, node: Expr, negated: bool) -> str:
         return f"-{self.at(node, P.UNARY)}" if negated else self.value(node)
+
+    def _doubled(self, node: Expr, negated: bool) -> str:
+        """An operand of a ``double`` multiply-add: a whole number written out is the ``double``
+        C++ converts it to.
+
+        ``1 + rnd.Rndm() * 1000.`` of a ``double`` sum is three doubles at the fused call, and
+        an ``int`` among them sends that call down its path for operands it cannot add a
+        ``fma`` of - five times the cost of the one the three of them are.
+        """
+        whole = _whole_literal(node)
+        if whole is None:
+            return self._signed(node, negated)
+        sign, value = whole
+        return repr(-float(value) if sign != negated else float(value))
 
     def single(self, node: Expr) -> bool:
         """Is ``node`` an operation C does in ``float``, whose result the Python rounds?"""
