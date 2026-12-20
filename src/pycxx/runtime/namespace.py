@@ -25,7 +25,32 @@ from collections.abc import Mapping as Mapping
 from contextlib import contextmanager as contextmanager
 from typing import Any as Any
 
-__all__ = ["HostNamespace", "CXX", "DECLARED", "open_namespace", "use_namespace"]
+from ..errors import Unsupported
+
+__all__ = [
+    "HostNamespace",
+    "CXX",
+    "DECLARED",
+    "REFUSED",
+    "open_namespace",
+    "refused_by",
+    "use_namespace",
+]
+
+#: What a library's namespace answers a name it has not got with: this runtime's
+#: :class:`~pycxx.errors.Unsupported`, and whatever kind the library's own layer registers
+#: with :func:`refused_by`. A namespace that refuses a name, as :mod:`xrdroot.pyroot`'s
+#: ``ROOT::Experimental`` does, names the part of the library it is missing - an answer
+#: about *that* namespace. It is not the answer to whether another namespace has the
+#: name, so a search for one goes on past it and a name nothing has is refused with it.
+REFUSED: list[type[BaseException]] = [Unsupported]
+
+
+def refused_by(kind: type[BaseException]) -> None:
+    """A library layer's refusal of a name its namespace has not got: caught as
+    :data:`REFUSED` and raised again only if no namespace has the name."""
+    if kind not in REFUSED:
+        REFUSED.append(kind)
 
 #: What the programs run so far declared at their top - functions and classes - by name, as
 #: an interpreter keeps them: a line run later finds them.
@@ -131,8 +156,13 @@ class HostNamespace:
         What a program declares is not remembered, since the next program may
         declare it again.
         """
+        refused: BaseException | None = None
         for used in self._namespaces:
-            found = getattr(_member(namespace, used), name, None)
+            try:
+                found = getattr(_member(namespace, used), name, None)
+            except tuple(REFUSED) as why:  # a namespace that says why it has no such name
+                refused = refused or why
+                continue
             if found is not None:
                 if inspect.ismodule(found) or callable(found):
                     self._resolved[(id(namespace), name)] = found
@@ -147,6 +177,8 @@ class HostNamespace:
             # a loop is then a dictionary lookup and not this method at all.
             self.__dict__.setdefault(name, provided)
             return provided
+        if refused is not None:  # nothing has it: the namespace that knew says why
+            raise refused
         return getattr(namespace, name)
 
     def __setattr__(self, name: str, value: Any) -> None:

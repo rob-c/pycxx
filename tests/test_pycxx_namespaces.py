@@ -196,3 +196,28 @@ def test_a_namespace_a_program_uses_comes_before_those_the_host_has_by_itself():
     assert host.join() == "usual"  # and remembered
     host.use("Asked")
     assert host.join() == "asked" and host.only() == "only"
+
+
+def test_a_used_namespace_that_refuses_a_name_does_not_stop_the_search_for_it() -> None:
+    """A library's namespace may answer a name it has not got by saying so - it knows the
+    part of the library that is missing, and that answer is about that namespace only. The
+    program's ``using namespace`` puts it first, so a name the runtime itself provides
+    (``testing``, ``TestSupport``) is still found after it, and a name nothing has is
+    refused with the sentence the namespace that knew gave."""
+    from types import SimpleNamespace
+
+    from pycxx.errors import Unsupported
+    from pycxx.runtime.namespace import REFUSED, HostNamespace
+
+    class Refusing(SimpleNamespace):
+        def __getattr__(self, name: str) -> object:
+            raise Unsupported(f"Lib::Asked has no {name}")
+
+    library = SimpleNamespace(Asked=Refusing(), join=lambda: "usual")
+    host = HostNamespace(lambda: library, used=(), provided={"answer": lambda: 42})
+    host.use("Asked")
+    assert host.answer == 42
+    assert host.join() == "usual"
+    with pytest.raises(Unsupported, match=r"Lib::Asked has no missing"):
+        assert host.missing is not None
+    assert Unsupported in REFUSED
