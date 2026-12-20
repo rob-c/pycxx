@@ -509,7 +509,7 @@ def _negated(value: Unary, program: Any) -> int | None:
 
 
 def _named_constant(value: Name, program: Any) -> int | None:
-    """A ``const`` integral global given a constant, or an unscoped enumerator.
+    """A ``const`` integral global given a constant, or an enumerator.
 
     A macro writes an enumerator where C++ needs a number - ``int a[kSize]``, or a template's
     value argument ``Proxy<T, ROOT::kSTLvector>`` - and the enumeration's items in order give
@@ -522,7 +522,7 @@ def _named_constant(value: Name, program: Any) -> int | None:
         return constant(found.init, program)
     # A macro names an enumerator bare or through the namespace it is declared in -
     # ``kSTLvector`` inside ``ROOT``, ``ROOT::kSTLvector`` outside it - and both are it.
-    enumeration = program.enumerator_enum.get(value.last)
+    enumeration = _enumeration_of(value, program)
     if enumeration is None:
         return None
     running: int | None = None
@@ -532,6 +532,22 @@ def _named_constant(value: Name, program: Any) -> int | None:
         if item == value.last:
             return running
     return None
+
+
+def _enumeration_of(value: Name, program: Any) -> Any:
+    """The enumeration whose item ``value`` names: the one the qualifier names for a scoped
+    ``Kind::kUnknown``, whose names belong to no scope around it, or, for a bare name, the
+    enumeration declared with that item.
+
+    A scoped enumerator is what a class template's value parameter is often given -
+    ``RColumnElement<bool, ENTupleColumnType::kUnknown>`` - and without it the specialisation
+    is one for arguments the translator cannot work out.
+    """
+    if len(value.parts) > 1:
+        found = program.enums.get(value.parts[-2])
+        if found is not None:
+            return found
+    return program.enumerator_enum.get(value.last)
 
 
 def _operated(value: Binary, program: Any) -> int | None:

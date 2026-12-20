@@ -51,3 +51,26 @@ def test_an_enumerator_as_an_array_size_gives_the_array_its_extent() -> None:
     ).python
     assert "array('int', kSize, [1, 2, 3])" in made
     assert "printf('%lu', 12)" in made
+
+
+def test_a_scoped_enumerator_is_the_value_a_specialisation_is_keyed_by() -> None:
+    """``Kind::kUnknown`` is an ``enum class``'s name, so no scope around it holds it: the
+    enumeration the qualifier names is the one that gives the number, and a specialisation
+    keyed by it is the class an instance with that default is.
+
+    ROOT's ``RColumnElement<bool, ENTupleColumnType::kUnknown>`` is such a specialisation,
+    and without the number it is one for arguments the translator cannot work out.
+    """
+    made = translation(
+        """
+        enum class Kind { kUnknown = 0, kReal = 1 };
+        template <typename T, Kind K = Kind::kUnknown> class Box {
+           public: int which() { return 0; } };
+        template <> class Box<bool, Kind::kUnknown> {
+           public: int which() { return 7; } };
+        int p() { Box<bool> b; Box<int> i; return 10 * b.which() + i.which(); }
+        """
+    ).python
+    assert "class Box__bool_0" in made
+    assert "Box__bool_0()" in made
+    assert "Box__int_0()" in made
