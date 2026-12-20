@@ -50,3 +50,49 @@ def test_a_number_the_type_holds_is_answered_as_the_number_it_is() -> None:
 
     held = 10**15
     assert u64(held) is held
+
+
+def test_a_c_remainder_keeps_the_sign_of_its_dividend_wherever_pythons_differs() -> None:
+    """C's ``%`` takes its quotient from ``trunc(a/b)``, Python's from ``floor(a/b)``: the two
+    agree except where they rounded differently, and the in-range path answers a pair of
+    integers without asking what they are, so the corners - a negative divisor, a dividend
+    of the other sign, an exact multiple - are what say the answer is still C's."""
+    from pycxx.std.arith import idiv, imod
+
+    values = [-10**7, -7, -3, -1, 0, 1, 2, 3, 7, 10**7, 2**63, -(2**63), 2**70]
+    for a in values:
+        for b in values:
+            if b == 0:
+                continue
+            magnitude = abs(a) // abs(b)
+            quotient = magnitude if (a < 0) == (b < 0) else -magnitude
+            assert idiv(a, b) == quotient, (a, b)
+            assert imod(a, b) == a - b * quotient, (a, b)
+            assert abs(imod(a, b)) < abs(b), (a, b)
+    with pytest.raises(ZeroDivisionError, match="integer division by zero"):
+        idiv(1, 0)
+    with pytest.raises(ZeroDivisionError, match="integer division by zero"):
+        imod(1, 0)
+
+
+def test_a_single_precision_round_is_the_nearest_float_even_past_the_types_end() -> None:
+    """A ``float`` store rounds to the nearest 24-bit mantissa and, beyond the type's range,
+    is an infinity as C's conversion makes it - the case the fast path hands back to NumPy
+    rather than asking ``struct`` to pack a number no ``float`` holds."""
+    import struct
+
+    import numpy as np
+
+    from pycxx.std.arith import f32
+
+    for value in (
+        0.0, -0.0, 0.1, 1.0, 2.0**-149, 1e-46, 16777217.0, 3.4028235e38, 3.4028236e38,
+        -3.4028236e38, 1e308, float("inf"), float("-inf"),
+    ):
+        assert repr(f32(value)) == repr(struct.unpack("f", struct.pack("f", value))[0]), value
+    assert f32(1e308) == float("inf")
+    assert f32(-1e308) == float("-inf")
+    assert repr(f32(-0.0)) == "-0.0"
+    assert f32(float("nan")) != f32(float("nan"))
+    # A whole array of them is still rounded element by element, as a fill loop stores it.
+    assert list(f32(np.array([0.1, 1.5]))) == [float(np.float32(0.1)), 1.5]

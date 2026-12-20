@@ -142,6 +142,10 @@ class HostNamespace:
         if name in self._provided:  # remembered: every assertion of a test looks it up
             provided = self._provided[name]()
             self._resolved[(id(namespace), name)] = provided
+            # What the runtime provides is the same whichever namespace the program is in,
+            # so it is held as the host's own name: ``ROOT.testing`` of an assertion inside
+            # a loop is then a dictionary lookup and not this method at all.
+            self.__dict__.setdefault(name, provided)
             return provided
         return getattr(namespace, name)
 

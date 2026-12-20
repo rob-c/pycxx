@@ -11,6 +11,7 @@ and :func:`div` where it cannot tell: that one decides by what it is given.
 from __future__ import annotations
 
 import math
+import struct
 from typing import Any as Any
 
 import numpy as np
@@ -44,7 +45,20 @@ def _integer(value: Any) -> bool:
 
 
 def idiv(a: Any, b: Any) -> int:
-    """``a / b`` for two integers, truncated toward zero as C does."""
+    """``a / b`` for two integers, truncated toward zero as C does.
+
+    Two plain ``int``s - what a loop's counter and its stride nearly always are - take
+    Python's floor division and, where that rounded away from zero with a remainder left
+    over, one step back: ``int(a)`` per call and the sign juggling that follows cost more
+    than the division the helper exists for.
+    """
+    if type(a) is int and type(b) is int:
+        if b == 0:
+            raise ZeroDivisionError("integer division by zero, which C++ leaves undefined")
+        quotient = a // b
+        if quotient < 0 and quotient * b != a:
+            quotient += 1
+        return quotient
     a, b = int(a), int(b)
     if b == 0:
         raise ZeroDivisionError("integer division by zero, which C++ leaves undefined")
@@ -53,7 +67,16 @@ def idiv(a: Any, b: Any) -> int:
 
 
 def imod(a: Any, b: Any) -> int:
-    """``a % b`` for two integers, with the sign of ``a`` as C gives it."""
+    """``a % b`` for two integers, with the sign of ``a`` as C gives it.
+
+    Python's remainder carries the sign of the divisor, so where the two signs disagree the
+    C remainder is the divisor away; two ``int``s are answered without asking what they are.
+    """
+    if type(a) is int and type(b) is int:
+        if b == 0:
+            raise ZeroDivisionError("integer division by zero, which C++ leaves undefined")
+        remainder = a % b
+        return remainder if remainder == 0 or (remainder < 0) == (a < 0) else remainder - b
     a, b = int(a), int(b)
     return int(a - b * idiv(a, b))
 
@@ -99,10 +122,22 @@ def to_int(value: Any) -> int:
     return int(number)
 
 
+#: ``struct``'s single-precision member, which rounds a ``double`` to the nearest ``float``
+#: in the C library's own rounding: asking NumPy for the same rounding costs nearly three
+#: times as much, and a fill loop asks on every entry.
+_FLOAT = struct.Struct("f")
+
+
 def f32(value: Any) -> Any:
     """A value stored into a ``float``: rounded to single precision, handed back as a float -
     or an array of values, each rounded, as a fill loop written as arrays stores them."""
-    if type(value) is not float and np.ndim(value):
+    if type(value) is float:
+        try:
+            return _FLOAT.unpack(_FLOAT.pack(value))[0]
+        except OverflowError:
+            # Beyond a float's range, where C's conversion makes an infinity.
+            return float(np.float32(value))
+    if np.ndim(value):
         return np.asarray(value, dtype=np.float32).astype(np.float64)
     return float(np.float32(value))
 
@@ -138,35 +173,58 @@ def wrap(value: Any, bits: int, signed: bool) -> int:
     return number
 
 
+# The typed conversions below each ask their own bounds as literals and answer the number
+# they were handed where it is in range, which is what a translated loop does on nearly
+# every entry; anything else - a float, a NumPy scalar, a number past the type's end - goes
+# to `wrap`, which knows every question such a value raises. The bounds are baked in rather
+# than looked up, since the lookup alone was a third of the call.
+
+
 def u8(value: Any) -> int:
+    if type(value) is int and 0 <= value < 256:
+        return value
     return wrap(value, 8, False)
 
 
 def u16(value: Any) -> int:
+    if type(value) is int and 0 <= value < 65536:
+        return value
     return wrap(value, 16, False)
 
 
 def u32(value: Any) -> int:
+    if type(value) is int and 0 <= value < 4294967296:
+        return value
     return wrap(value, 32, False)
 
 
 def u64(value: Any) -> int:
+    if type(value) is int and 0 <= value < 18446744073709551616:
+        return value
     return wrap(value, 64, False)
 
 
 def i8(value: Any) -> int:
+    if type(value) is int and -128 <= value < 128:
+        return value
     return wrap(value, 8, True)
 
 
 def i16(value: Any) -> int:
+    if type(value) is int and -32768 <= value < 32768:
+        return value
     return wrap(value, 16, True)
 
 
 def i32(value: Any) -> int:
+    if type(value) is int and -2147483648 <= value < 2147483648:
+        return value
     return wrap(value, 32, True)
 
 
 def i64(value: Any) -> int:
+    if type(value) is int and -9223372036854775808 <= value < 9223372036854775808:
+        return value
     return wrap(value, 64, True)
 
 
