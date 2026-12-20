@@ -22,6 +22,7 @@ from typing import IO as IO
 from typing import Any as Any
 
 from .buffers import text_into as text_into
+from .cells import Cell as Cell
 from .cformat import EOF as EOF
 from .cformat import sscanf as sscanf
 
@@ -90,10 +91,21 @@ def fwrite(data: Any, size: Any, count: Any, file: FILE) -> int:
 
 
 def fread(buffer: Any, size: Any, count: Any, file: FILE) -> int:
-    """``fread``: up to ``size * count`` bytes into a ``bytearray`` or array; items read."""
+    """``fread``: up to ``size * count`` bytes into a ``bytearray``, an array, or the cell a
+    ``std::string``'s characters were given in its place; items read.
+
+    A ``std::string`` is a ``str`` here, which Python cannot write into, so its ``data()`` -
+    a place C writes bytes into - is handed to this call as a :class:`~.cells.Cell` and the
+    string takes the cell's characters afterwards, as it does for ``fgets``. What was not
+    read stays what the ``resize`` left in it, C having written only its own bytes.
+    """
     data = file.stream.read(int(size) * int(count))
     file.eof = len(data) < int(size) * int(count)
-    buffer[: len(data)] = data if isinstance(buffer, bytearray) else list(data)
+    if isinstance(buffer, Cell):
+        left = str(buffer.value)
+        buffer.value = left[:0] + data.decode("latin-1") + left[len(data) :]
+    else:
+        buffer[: len(data)] = data if isinstance(buffer, bytearray) else list(data)
     return len(data) // int(size) if int(size) else 0
 
 

@@ -332,3 +332,33 @@ def test_a_writable_char_array_can_hold_a_full_list_of_bytes() -> None:
 
     namespace["f"](SimpleNamespace(fill=received.append))
     assert received[0].tolist() == [97, 0, 99, 100]
+
+
+def test_a_string_resized_and_read_into_is_the_bytes_the_file_holds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``std::string str; str.resize(size); fread(str.data(), 1, size, f)`` - ROOT's
+    ``ntuple_exporter``'s own ``ReadFileToString``. The characters a ``std::string`` holds are
+    a ``str`` here, which Python cannot write into, so the callee is handed a cell in the
+    variable's place and the variable takes the cell's characters once the call has run - the
+    bytes as the one-to-one text :mod:`pycxx.std.buffers` keeps binary data in. The rest of
+    the string, past what was read, is what the resize left there.
+    """
+    raw = tmp_path / "raw.bin"
+    raw.write_bytes(b"\x00\x7f\x80\xff")
+    body = f'''
+#include <string>
+int main() {{
+   FILE *f = fopen("{raw}", "rb");
+   std::string str;
+   str.resize(6);
+   size_t read = fread(str.data(), 1, 4, f);
+   fclose(f);
+   printf("%zu %zu", read, str.size());
+   for (size_t i = 0; i < str.size(); ++i)
+      printf(" %d", (unsigned char)str[i]);
+   printf("\\n");
+   return 0;
+}}
+'''
+    assert run(tmp_path, capsys, body) == "4 6 0 127 128 255 0 0\n"

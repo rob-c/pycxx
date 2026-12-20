@@ -108,8 +108,9 @@ WHOLE_BY = {
 EXTREMES = {"max_element": "max", "min_element": "min"}
 
 #: C's functions that write text into character arrays, and the index their first such
-#: argument has: a scan writes into each of its targets, ``fgets`` into the buffer it fills.
-TEXT_TARGETS = {"fgets": 0, "scanf": 1, "fscanf": 2, "sscanf": 2}
+#: argument has: a scan writes into each of its targets, ``fgets`` into the buffer it fills,
+#: ``fread`` into the ``data()`` of a ``std::string`` whose length its caller resized.
+TEXT_TARGETS = {"fgets": 0, "scanf": 1, "fscanf": 2, "sscanf": 2, "fread": 0}
 
 #: A container's iterator functions, and the index each stands for in a slice.
 ITERATOR_ENDS = {"begin": "0", "cbegin": "0", "end": "None", "cend": "None"}
@@ -462,10 +463,16 @@ class CallEmitter(ExprEmitter):
         return TEXT_TARGETS.get(func.last) if len(func.parts) == 1 else None
 
     def _text_target(self, arg: Expr) -> bool:
-        """Is ``arg`` a ``char[]`` variable the translation holds as a ``str`` - one a callee
-        writing text into it has to give the text back to through the variable? An array
-        handed to a library to write into is memory, which is written in place, and a
-        parameter's array belongs to the caller, who is the one to give it its text."""
+        """Is ``arg`` a ``char[]`` variable the translation holds as a ``str``, or the ``data()``
+        of a ``std::string`` one - a place a callee writing text into it has to give the text
+        back to through the variable? An array handed to a library to write into is memory,
+        which is written in place, and a parameter's array belongs to the caller, who is the
+        one to give it its text. A ``std::string`` is a ``str`` here as a ``char[]`` is, so
+        ``str.resize(n); fread(str.data(), 1, n, f)`` - ROOT's own way of reading a file into
+        a string - is the same question asked of the string's own characters."""
+        if isinstance(arg, Call) and not arg.args and isinstance(arg.func, Member):
+            if arg.func.name == "data" and self._string_variable(arg.func.obj):
+                return True
         if not isinstance(arg, Name):
             return False
         symbol = self.symbol(arg)
@@ -475,6 +482,18 @@ class CallEmitter(ExprEmitter):
         if found is None or found.name != "char" or len(found.dims) != 1:
             return False
         return arg.last not in self.program.buffers
+
+    def _string_variable(self, node: Expr) -> bool:
+        """Is ``node`` a ``std::string`` variable of the program's own - not a buffer a
+        library was handed, whose characters are that library's to write?"""
+        if not isinstance(node, Name) or len(node.parts) != 1:
+            return False
+        symbol = self.symbol(node)
+        if symbol is None or symbol.kind != "local" or symbol.ctype is None:
+            return False
+        found = self.typeof(node)
+        return bool(found is not None and found.is_string and not found.pointer
+                    and not found.dims)
 
     def _instance_call(self, func: Name, node: Call, symbol: Symbol | None) -> str | None:
         """A call of a function template's instance, a member template's handed ``self``."""
