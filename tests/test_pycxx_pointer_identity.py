@@ -86,3 +86,25 @@ def test_an_address_a_stream_wrote_is_the_object_cast_back_from_its_number(capsy
     run_source(f'void go() {{ Thing *p = (Thing *){address}; printf("%d\\n", p->x); }}',
                "go.C")
     assert capsys.readouterr().out == "3\n"
+
+
+def test_a_pointer_member_is_stepped_where_it_is_as_an_expression(capsys) -> None:
+    """``return _iter->ptr++;`` of an iterator's own data - C++'s ``Func_Next`` of a
+    collection proxy walks the characters that way - is a step of the view the member
+    holds, the one before it given back. A step of a name was written out; a member's was
+    refused, so a proxy's ``Func_Next`` could not be translated at all.
+    """
+    source = r"""
+    #include <cstdio>
+    struct IteratorData { char *ptr; };
+    int steps() {
+       char buf[] = "abc";
+       IteratorData it{buf};
+       char *first = it.ptr++;
+       char *second = it.ptr++;
+       printf("%s %s\n", first, second);
+       return (int)*second;
+    }
+    """
+    run_source(source, "steps.cxx")
+    assert capsys.readouterr().out == "abc bc\n"

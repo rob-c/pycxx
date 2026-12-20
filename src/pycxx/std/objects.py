@@ -87,6 +87,8 @@ __all__ = [
     "pointee",
     "preinc",
     "postinc",
+    "poststep",
+    "prestep",
     "INTEGRAL",
     "REAL",
 ]
@@ -1036,6 +1038,20 @@ def postinc(ref: Any, delta: Any) -> Any:
     """``x++`` of something held by reference: add and store, give back the old value."""
     old = ref.value
     ref.value = old + delta
+    return old
+
+
+def prestep(ref: Any) -> Any:
+    """``++p`` of a pointer into an array held by reference: the view one element on."""
+    ref.value = ref.value[1:]
+    return ref.value
+
+
+def poststep(ref: Any) -> Any:
+    """``p++`` of a pointer into an array held by reference: one element on, the old view
+    given back - C++'s iterator over a collection walks its characters that way."""
+    old = ref.value
+    ref.value = old[1:]
     return old
 
 

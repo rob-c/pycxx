@@ -63,7 +63,9 @@ from pycxx.std.objects import moved_in as moved_in
 from pycxx.std.objects import none_of_range as none_of_range
 from pycxx.std.objects import pointee as pointee
 from pycxx.std.objects import postinc as postinc
+from pycxx.std.objects import poststep as poststep
 from pycxx.std.objects import preinc as preinc
+from pycxx.std.objects import prestep as prestep
 from pycxx.std.objects import remove_if_range as remove_if_range
 from pycxx.std.objects import remove_range as remove_range
 from pycxx.std.objects import removed_text as removed_text
@@ -150,6 +152,8 @@ __all__ = [
     "pointee",
     "preinc",
     "postinc",
+    "poststep",
+    "prestep",
     "INTEGRAL",
     "REAL",
     "AN_OBJECT",

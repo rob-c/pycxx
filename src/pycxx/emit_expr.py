@@ -1205,13 +1205,22 @@ class ExprEmitter(NameEmitter):
     def _pointer_step(self, node: Unary) -> Out | None:
         """``p++`` in an expression, of a pointer into an array: the view one element on - not
         Python's ``+``, which adds to every element - and ``p--``, refused, as no view goes
-        back; ``None`` for anything else."""
+        back; ``None`` for anything else.
+
+        The view a member or an element holds - ``_iter->ptr++`` of an iterator's own data - is
+        written through that place, as a variable's is written through its name: C++'s
+        ``Func_Next`` walks the characters of the collection it is a proxy for that way.
+        """
         found = self.typeof(node.operand)
         if found is None or not found.is_pointer or found.is_object_pointer:
             return None
         if node.op == "--":
             raise self.refuse(f"moving a {_spelled(found)} back with --", node)
         name = self.local_name(node.operand)
+        if name is None and isinstance(node.operand, (Member, Index)):
+            reference = self.reference(node.operand)
+            call = "poststep" if node.postfix else "prestep"
+            return f"{call}({reference})", P.POSTFIX if node.postfix else P.ATOM
         if name is None:
             raise self.refuse(f"{_spelled(found)}++ of a pointer that is not a variable", node)
         step = f"({name} := {name}[1:])"
