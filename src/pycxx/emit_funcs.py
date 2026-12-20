@@ -420,9 +420,22 @@ class FunctionEmitter(VariableEmitter):
                 self.out.line(f"def {py}({', '.join(params)}):", node.where)
                 with self.out.indented():
                     self._lambda_body(node, context)
+                self._note_parameters(py, node)
         finally:
             self.contexts.pop()
         return py, P.ATOM
+
+    def _note_parameters(self, py: str, node: Lambda) -> None:
+        """``__cpp_parameters__``: the C++ type each parameter is declared with.
+
+        A lambda is a local ``def``, so nothing but this line says what its parameters'
+        types are - and a caller that must make a value of one (an ``Aggregate``'s ``U()``)
+        has no other way to learn it.
+        """
+        from .emit_classes import _declared_type
+
+        types = tuple(_declared_type(param.ctype, {}) for param in node.params)
+        self.out.line(f"{py}.__cpp_parameters__ = {types!r}")
 
     def _lambda_body(self, node: Lambda, context: Context) -> None:
         """A lambda's statements, with no loop around them for ``break`` to leave."""
