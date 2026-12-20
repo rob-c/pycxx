@@ -56,7 +56,8 @@ from .substitute import bound as bound
 from .substitute import copied as copied
 from .substitute import substituted as substituted
 
-__all__ = ["ClassTemplate", "Templates", "argument_text", "mangled", "deduce_call"]
+__all__ = ["ClassTemplate", "Templates", "argument_text", "mangled", "deduce_call",
+           "sequence_ints"]  # fmt: skip
 
 
 @dataclass(eq=False)
@@ -845,6 +846,10 @@ def _match_args(
     """The argument's own head and slots against the pattern's, the spare trailing
     parameters settled, and each remaining pair matched recursively."""
     name, args = _sequence_args(name, args)
+    # A sequence of integers is one type whichever of its names either side was written
+    # with - ``std::index_sequence<N...>`` and ``std::make_index_sequence<3>`` are the
+    # ``std::integer_sequence<size_t, ...>`` the standard aliases them to.
+    pattern = _canonical_sequence(pattern)
     # The spare trailing parameters go unmatched: the argument carries no slot for them.
     spare = _vacuous_tail(pattern, args, params, vacuous)
     packed = _packed_slot(pattern.args)
@@ -884,28 +889,53 @@ def _packed_slot(slots: list[Any]) -> int | None:
 
 def _match_pack(pattern: Any, values: list[Any], params: set[str], found: Bindings) -> bool:
     """``N...`` against the arguments a pack's tail stands for: ``N`` is all of them, which
-    is what a fold or an expansion writes out one at a time."""
+    is what a fold or an expansion writes out one at a time.
+
+    A pack the call wrote no ``<...>`` argument for is bound empty before the arguments are
+    matched - nothing was written, so nothing is fixed - and the arguments then fill it:
+    ``f(model, 0, std::make_integer_sequence<int, 4>{})`` of ``template <int... N> f(T&,
+    int, std::integer_sequence<int, N...>)`` is ``N`` being ``0, 1, 2, 3``, not none of them.
+    """
     item = pattern.item
     name = item.name if isinstance(item, CType) and not item.args else None
     if isinstance(item, Name) and len(item.parts) == 1:
         name = item.last
     if name is not None and name in params:
+        if found.get(name) == []:
+            found[name] = list(values)
+            return True
         return _settle(name, list(values), found)
     return False
 
 
 #: The standard's sequences of integers: ``make_integer_sequence<int, 3>`` *is*
-#: ``integer_sequence<int, 0, 1, 2>``, and ``make_index_sequence`` the same over ``size_t``.
+#: ``integer_sequence<int, 0, 1, 2>``, and both of the ``size_t`` ones - ``index_sequence``
+#: and ``make_index_sequence`` - are ``integer_sequence<size_t, ...>``, which is the alias
+#: the standard spells them as.
 SEQUENCE_OF = {
     "std::make_integer_sequence": None,
     "std::make_index_sequence": CType("unsigned long"),
 }
+#: The ``size_t`` sequences, written: each is an ``integer_sequence`` of one more arguments.
+INDEX_SEQUENCE = "std::index_sequence"
+#: What a ``size_t`` sequence's element is, as the makers' own element is spelled here.
+SIZE_SEQUENCE_ELEMENT = CType("unsigned long")
+
+
+def _canonical_sequence(pattern: CType) -> CType:
+    """``pattern`` with a ``size_t`` sequence spelled as the ``integer_sequence`` it is."""
+    name, args = _sequence_args(pattern.name, list(pattern.args))
+    if name == pattern.name:
+        return pattern
+    return dataclasses.replace(pattern, name=name, args=args)
 
 
 def _sequence_args(name: str, args: list[Any]) -> tuple[str, list[Any]]:
     """An argument's head and slots, a ``make_integer_sequence`` written out as the
     ``integer_sequence`` it is - which is how a parameter spelled ``integer_sequence<int,
     N...>`` reads the tail it must fill."""
+    if name == INDEX_SEQUENCE:
+        return "std::integer_sequence", [SIZE_SEQUENCE_ELEMENT, *args]
     if name not in SEQUENCE_OF or len(args) != (1 if SEQUENCE_OF[name] is not None else 2):
         return name, args
     element = SEQUENCE_OF[name] or args[0]
@@ -914,6 +944,23 @@ def _sequence_args(name: str, args: list[Any]) -> tuple[str, list[Any]]:
     if not isinstance(length, int) or length < 0:
         return name, args
     return "std::integer_sequence", [element, *range(length)]
+
+
+def sequence_ints(ctype: CType) -> list[int] | None:
+    """The integers a value of a standard sequence type stands for, or ``None``.
+
+    ``std::make_integer_sequence<int, 3>{}`` is ``std::integer_sequence<int, 0, 1, 2>{}``,
+    and what such a value is *for* is the pack its type carries: a template that takes one
+    fills ``int... N`` from the type and never reads the object. So the value is the
+    integers themselves - a tuple here - rather than a class the runtime would need to keep
+    a shape it can only ever be asked for by its type.
+    """
+    name, args = _sequence_args(ctype.name, list(ctype.args))
+    if name != "std::integer_sequence" or not args:
+        return None
+    values = [constant(arg, None) if not isinstance(arg, int) else arg for arg in args[1:]]
+    whole = [one for one in values if isinstance(one, int) and not isinstance(one, bool)]
+    return whole if len(whole) == len(values) else None
 
 
 # -- folds -----------------------------------------------------------------------
@@ -1091,6 +1138,16 @@ def _settle(name: str, value: Any, found: Bindings) -> bool:
 
 
 def _same_value(one: Any, other: Any) -> bool:
+    """Is ``other`` the value ``one`` is - the same type by its spelling, or the same number?
+
+    A pack's own arguments are compared one by one: a call's written ``<7, 8>`` and the
+    sequence its argument is, ``std::integer_sequence<int, 7, 8>``, are the same pack even
+    though each was parsed into its own literal nodes.
+    """
+    if isinstance(one, list) or isinstance(other, list):
+        if not (isinstance(one, list) and isinstance(other, list)) or len(one) != len(other):
+            return False
+        return all(_same_value(mine, theirs) for mine, theirs in zip(one, other, strict=True))
     if isinstance(one, CType) or isinstance(other, CType):
         kinds = isinstance(one, CType) and isinstance(other, CType)
         return kinds and type_spelling(one, {}, None) == type_spelling(other, {}, None)

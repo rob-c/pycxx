@@ -41,6 +41,7 @@ from .emit_names import NameEmitter as NameEmitter
 from .errors import Refusal as Refusal
 from .freeops import UNARY as FREE_UNARY
 from .infer import is_elementwise as is_elementwise
+from .instantiate import sequence_ints as sequence_ints
 from .nodes import (
     Assign as Assign,
 )
@@ -1713,6 +1714,10 @@ class ExprEmitter(NameEmitter):
         if node.ctype is not None:
             if node.ctype.scalar:
                 return self.store(node.ctype, node.items[0]) if node.items else "0", P.POSTFIX
+            ints = sequence_ints(node.ctype)
+            if ints is not None:
+                written = ", ".join(str(one) for one in ints)
+                return f"({written}{',' if len(ints) == 1 else ''})", P.ATOM
             if is_container(node.ctype):
                 return f"{self.class_expr(node.ctype)}([{items}])", P.POSTFIX
             return f"{self.class_expr(node.ctype)}({items})", P.POSTFIX
