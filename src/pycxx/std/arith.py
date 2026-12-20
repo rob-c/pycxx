@@ -88,10 +88,13 @@ def to_int(value: Any) -> int:
     """A value stored into an integer: truncated toward zero, as C converts."""
     if isinstance(value, str):
         return ord(value[:1] or "\0")
-    if hasattr(value, "__index__") and not _integer(value):  # a class's ``operator int()``
+    if isinstance(value, (int, np.integer)):
+        # What a translated loop stores, nearly every time: no float() to ask about it.
         return int(value)
-    number = float(value) if not _integer(value) else value
-    if isinstance(number, float) and not math.isfinite(number):
+    if hasattr(value, "__index__"):  # a class's ``operator int()``
+        return int(value)
+    number = float(value)
+    if not math.isfinite(number):
         raise OverflowError(f"{number} does not fit in an integer, which C++ leaves undefined")
     return int(number)
 
@@ -120,9 +123,16 @@ def wrap(value: Any, bits: int, signed: bool) -> int:
     """``value`` reduced to an integer ``bits`` wide, two's complement if ``signed``.
 
     A plain ``int`` - what a translated loop's running sum almost always is - skips
-    :func:`to_int`'s questions, which cost more than the masking itself.
+    :func:`to_int`'s questions, which cost more than the masking itself, and a number
+    already in the type's range skips the masking, which leaves it as it is.
     """
-    number = (value if type(value) is int else to_int(value)) & ((1 << bits) - 1)
+    number = value if isinstance(value, (int, np.integer)) else to_int(value)
+    if type(number) is not int:
+        number = int(number)
+    low = -(1 << (bits - 1)) if signed else 0
+    if low <= number < (1 << bits) + low:
+        return number
+    number &= (1 << bits) - 1
     if signed and number >> (bits - 1):
         return number - (1 << bits)
     return number
