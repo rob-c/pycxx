@@ -1147,7 +1147,11 @@ def _partial(node: Node) -> bool:
 
 
 def deduce_call(
-    func: Function, explicit: list[Any], given: list[CType | None], known: Known
+    func: Function,
+    explicit: list[Any],
+    given: list[CType | None],
+    known: Known,
+    run_typed: bool = False,
 ) -> Bindings | None:
     """The arguments of the function template ``func`` for a call that writes ``explicit`` in
     its ``<...>`` and passes arguments of the types ``given``: those written, those deduced
@@ -1156,7 +1160,12 @@ def deduce_call(
 
     A parameter that names an argument the call wrote is matched still: C++ fixes the
     value and requires the parameter to take the argument as it then is, so a written
-    ``f<double>`` whose parameter is ``const T&`` takes a double and refuses a set."""
+    ``f<double>`` whose parameter is ``const T&`` takes a double and refuses a set.
+
+    ``run_typed`` binds a parameter whose argument has no type here to ``auto`` - the type
+    the run carries - which is what a closure's type is: C++ deduces one no program can
+    name, so ``F &&test`` of a call with a lambda is a parameter only the run can type.
+    """
     names = list(func.template or [])
     params = set(names)
     if len(explicit) > len(names) and not _packs_arguments(func):
@@ -1166,7 +1175,11 @@ def deduce_call(
     found: Bindings = fixed.copy()
     for param, kind in zip(func.params, given, strict=False):
         pattern = _parameter_pattern(param.ctype)
-        if kind is None or not _mentions(pattern, params):
+        if kind is None:
+            if run_typed and _its_own_name(pattern, params):
+                found.setdefault(pattern.name, CType("auto"))
+            continue
+        if not _mentions(pattern, params):
             continue
         if _fixed_number(fixed.get(pattern.name), param.ctype, kind):
             # Explicitly fixed arithmetic types use the usual conversions at the call.
@@ -1175,6 +1188,18 @@ def deduce_call(
         if not match(pattern, arg, params, found, known, vacuous):
             return None
     return _defaulted(names, func.defaults, found)
+
+
+def _its_own_name(pattern: CType, params: set[str]) -> bool:
+    """Is a parameter's type the parameter itself - ``F`` of ``F &&test``, which an argument
+    of a type no program can name fills - and not ``F *`` or ``std::vector<F>``, which the
+    body works from the type and so needs it named?"""
+    return (
+        pattern.name in params
+        and not pattern.pointer
+        and not pattern.dims
+        and not pattern.args
+    )
 
 
 def _packs_arguments(func: Function) -> bool:

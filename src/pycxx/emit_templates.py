@@ -57,6 +57,32 @@ from .writer import Writer as Writer
 __all__ = ["TemplateEmitter"]
 
 
+def _typed_in_body(func: Function) -> set[str]:
+    """Every name a type written in ``func``'s body mentions - ``sizeof(F)``'s ``F``, the
+    ``F`` of ``F value;`` - whose meaning only an instance's argument gives."""
+    names: set[str] = set()
+    for node in walk(func.body) if func.body is not None else ():
+        ctype = getattr(node, "ctype", None)
+        if isinstance(ctype, CType):
+            names |= _type_names(ctype)
+    return names
+
+
+def _type_names(ctype: CType) -> set[str]:
+    """A type's own name and every argument's, at any depth."""
+    found = {ctype.name, ctype.name.split("::")[0]}
+    for arg in ctype.args:
+        if isinstance(arg, CType):
+            found |= _type_names(arg)
+    return found
+
+
+def _run_typed(value: Any) -> bool:
+    """Is this argument of a template the type the run carries - ``auto``, which a callable's
+    own argument's type is bound to? It names nothing, so it is no type to check."""
+    return isinstance(value, CType) and value.name == "auto" and not value.args
+
+
 def _takes(func: Function, count: int) -> bool:
     """Can ``func`` be called with ``count`` arguments: as many as its parameters, or fewer
     where the ones left out have defaults."""
@@ -387,12 +413,23 @@ class TemplateEmitter(ClassEmitter):
     def _bindings(
         self, func: Name | Member, node: Call, template: Function
     ) -> dict[str, Any] | None:
-        """The template's arguments for this call, if they can all be worked out here."""
+        """The template's arguments for this call, if they can all be worked out here.
+
+        One that only the run can type - the ``F`` of ``F &&test``, where the argument is a
+        lambda or a function's own name - is no reason to keep the dispatcher: the rest of
+        the arguments name the instance, and the parameter the run types is written as any
+        other parameter is.
+        """
         given = [self.typeof(arg) for arg in node.args]
         known = self.program.templates.arguments
-        found = deduce_call(template, list(func.targs or []), given, known)
-        if found is None or not all(self._concrete(value) for value in found.values()):
+        found = deduce_call(template, list(func.targs or []), given, known, run_typed=True)
+        if found is None:
             return None
+        if not all(self._concrete(value) for value in found.values() if not _run_typed(value)):
+            return None
+        run_typed = {name for name, value in found.items() if _run_typed(value)}
+        if run_typed & _typed_in_body(template):
+            return None  # the body works from the type, which only an instance can name
         return found
 
     def _concrete(self, value: Any) -> bool:

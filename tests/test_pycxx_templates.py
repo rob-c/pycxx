@@ -705,3 +705,46 @@ def test_a_template_id_written_where_a_value_stands_is_the_instance_it_names(cap
     assert "show(Helper)" not in python
     run_source(A_TEMPLATE_ID_GIVEN_AS_A_VALUE, "p.C")
     assert capsys.readouterr().out == "4.0\n"
+
+
+#: A template whose last parameter is the type of a callable no program can name: a lambda, a
+#: function of the program's own. C++ deduces the closure's type; here the run carries it.
+CALLABLE = r"""
+#include <cstdio>
+template <typename X_t, typename Y_t, typename F>
+void checked(X_t seed, F &&test)
+{
+   X_t x;
+   Y_t y;
+   x = seed;
+   y = 2;
+   printf("%d %d %d\n", int(x), int(y), int(test(x, y)));
+}
+bool less(int a, int b) { return a < b; }
+void run()
+{
+   auto smaller = [](double a, double b) { return a < b; };
+   checked<int, long>(3, less);
+   checked<float, double>(4, smaller);
+}
+"""
+
+
+def test_a_template_deduces_the_type_the_run_carries_for_a_callable_it_cannot_name(capsys) -> None:
+    python = translate(CALLABLE, "callable.C")
+    assert "def checked__int_long_auto(seed, test):" in python
+    assert "checked__int_long_auto(3, less)" in python
+    run_source(CALLABLE, "run.C")
+    assert capsys.readouterr().out == "3 2 0\n4 2 0\n"
+
+
+def test_a_body_that_asks_the_type_of_its_callable_keeps_the_dispatcher() -> None:
+    source = """
+    template <typename T, typename F> int bytes(F &&f) { T x; return int(sizeof(F)); }
+    int asked() { auto f = [](int a, int b) { return a < b; }; return bytes<int>(f); }
+    """
+    python = translate(source, "asked.C")
+    assert "uninstantiated('the function template bytes', " in python
+    assert "__auto" not in python
+    with pytest.raises(Refusal, match="the function template bytes, used where"):
+        run_source(source, "asked.C")
