@@ -109,10 +109,16 @@ def mod(a: Any, b: Any) -> Any:
 
 def to_int(value: Any) -> int:
     """A value stored into an integer: truncated toward zero, as C converts."""
+    kind = type(value)
+    if kind is int:
+        return value
+    if kind in _WHOLE_TYPES:
+        # What a translated loop stores, nearly every time: a decoded buffer's element, whose
+        # own type has already said it is a whole number, so no float() to ask about it.
+        return int(value)
     if isinstance(value, str):
         return ord(value[:1] or "\0")
     if isinstance(value, (int, np.integer)):
-        # What a translated loop stores, nearly every time: no float() to ask about it.
         return int(value)
     if hasattr(value, "__index__"):  # a class's ``operator int()``
         return int(value)
@@ -136,12 +142,15 @@ def f32(value: Any) -> Any:
     loop hands one over at every entry - and rounding one with ``struct`` is 100 ns against
     the 511 that asking NumPy for a scalar's array costs.
     """
-    if type(value) is float:
+    kind = type(value)
+    if kind is float or kind is np.float64:
         try:
             return _FLOAT.unpack(_FLOAT.pack(value))[0]
         except OverflowError:
             # Beyond a float's range, where C's conversion makes an infinity.
             return float(np.float32(value))
+    if kind in _DECIMAL_TYPES:
+        return _FLOAT.unpack(_FLOAT.pack(value))[0]
     if isinstance(value, np.floating):
         return _FLOAT.unpack(_FLOAT.pack(value))[0]
     if np.ndim(value):
@@ -168,9 +177,15 @@ def wrap(value: Any, bits: int, signed: bool) -> int:
     :func:`to_int`'s questions, which cost more than the masking itself, and a number
     already in the type's range skips the masking, which leaves it as it is.
     """
-    number = value if isinstance(value, (int, np.integer)) else to_int(value)
-    if type(number) is not int:
-        number = int(number)
+    kind = type(value)
+    if kind is int:
+        number = value
+    elif kind in _WHOLE_TYPES:
+        number = int(value)
+    else:
+        number = to_int(value)
+        if type(number) is not int:
+            number = int(number)
     low = -(1 << (bits - 1)) if signed else 0
     if low <= number < (1 << bits) + low:
         return number
@@ -198,20 +213,51 @@ def _from_decimal(value: Any, low: int, high: int, bits: int, signed: bool) -> i
 
 # The typed conversions below each ask their own bounds as literals and answer the number
 # they were handed where it is in range, which is what a translated loop does on nearly
-# every entry; anything else goes to `wrap`, which knows every question such a value raises.
-# The bounds are baked in rather than looked up, since the lookup alone was a third of the
-# call.
+# every entry; anything else goes to `_elsewhere`, which knows every question a rarer kind
+# of value raises. The bounds are baked in rather than looked up, since the lookup alone was
+# a third of the call.
+#
+# Which kind a value is, is asked of its own type and not of NumPy's abstract classes: an
+# `isinstance` against `np.integer` is 34 ns and against `(float, np.floating)` 95, where a
+# set of the scalar types holds a type object's hash - the types are interned, so the hash is
+# already the address - in 8 ns. A decoded buffer's element - what a bulk read hands a
+# translated loop at every entry, and what a NumPy array's element is - is one of a dozen
+# types in all, and they are named here by the type itself.
 #
 # Three kinds of number reach them. A plain `int` is the first, and answers without a call.
-# The element of a decoded buffer or of a NumPy array - what a bulk read hands a translated
-# loop at every entry - is a NumPy scalar, which `wrap` answers in 177 ns and `int()` asks
-# in 85: `wrap` has to ask what kind of number it was given, and the type has already said.
-# A NumPy `float` is not one of these at all - C converts it by truncation - and a type that
-# says of itself that it is a whole number (`__index__`) is one without NumPy's help.
+# A NumPy scalar of a whole number is asked for `int()` and then for its bounds, which is
+# what the type has already said. A NumPy `float` is not one of these at all - C converts it
+# by truncation - and a type that says of itself that it is a whole number (`__index__`) is
+# one without NumPy's help.
 #
-# The questions are asked in the order a read loop meets them: an integer branch's scalar,
-# a float branch's, and everything else - a `bool`, a class's own conversion, a string -
-# last, where an exception costs nothing that a loop pays at every entry.
+# The questions are asked in the order a read loop meets them: an integer branch's scalar, a
+# float branch's, and everything else - a `bool`, a class's own conversion, a string - last,
+# where an exception costs nothing that a loop pays at every entry.
+
+#: The NumPy scalar types that are a whole number, `bool` included, since `int()` of one is
+#: the number and the bounds are then the typed conversion's own question.
+_WHOLE_TYPES = frozenset({
+    bool, np.bool_, np.int8, np.int16, np.int32, np.int64,
+    np.uint8, np.uint16, np.uint32, np.uint64,
+})
+
+#: The NumPy scalar types that are a decimal, which C truncates toward zero. `longdouble` is
+#: not one of them: it is 80 or 128 bits wide, which no branch of a ROOT file is.
+_DECIMAL_TYPES = frozenset({np.float16, np.float32, np.float64})
+
+
+def _elsewhere(value: Any, low: int, high: int, bits: int, signed: bool) -> int:
+    """A value of a kind a read loop does not meet: a decimal, a class's ``operator int()``,
+    a string's first character, an array - or one that does not fit, which wraps."""
+    if isinstance(value, (float, np.floating)):
+        return _from_decimal(value, low, high, bits, signed)
+    try:
+        index = value.__index__()
+    except AttributeError:
+        return wrap(value, bits, signed)
+    if low <= index < high:
+        return index
+    return wrap(index, bits, signed)
 
 
 def u8(value: Any) -> int:
@@ -219,21 +265,14 @@ def u8(value: Any) -> int:
     if kind is int:
         if 0 <= value < 256:
             return value
-    elif isinstance(value, np.integer):
+    elif kind in _WHOLE_TYPES:
         number = int(value)
         if 0 <= number < 256:
             return number
-    elif isinstance(value, (float, np.floating)):
+    elif kind is float or kind in _DECIMAL_TYPES:
         return _from_decimal(value, 0, 256, 8, False)
     else:
-        try:
-            index = value.__index__()
-        except AttributeError:
-            pass
-        else:
-            if 0 <= index < 256:
-                return index
-            return wrap(index, 8, False)
+        return _elsewhere(value, 0, 256, 8, False)
     return wrap(value, 8, False)
 
 
@@ -242,21 +281,14 @@ def u16(value: Any) -> int:
     if kind is int:
         if 0 <= value < 65536:
             return value
-    elif isinstance(value, np.integer):
+    elif kind in _WHOLE_TYPES:
         number = int(value)
         if 0 <= number < 65536:
             return number
-    elif isinstance(value, (float, np.floating)):
+    elif kind is float or kind in _DECIMAL_TYPES:
         return _from_decimal(value, 0, 65536, 16, False)
     else:
-        try:
-            index = value.__index__()
-        except AttributeError:
-            pass
-        else:
-            if 0 <= index < 65536:
-                return index
-            return wrap(index, 16, False)
+        return _elsewhere(value, 0, 65536, 16, False)
     return wrap(value, 16, False)
 
 
@@ -265,21 +297,14 @@ def u32(value: Any) -> int:
     if kind is int:
         if 0 <= value < 4294967296:
             return value
-    elif isinstance(value, np.integer):
+    elif kind in _WHOLE_TYPES:
         number = int(value)
         if 0 <= number < 4294967296:
             return number
-    elif isinstance(value, (float, np.floating)):
+    elif kind is float or kind in _DECIMAL_TYPES:
         return _from_decimal(value, 0, 4294967296, 32, False)
     else:
-        try:
-            index = value.__index__()
-        except AttributeError:
-            pass
-        else:
-            if 0 <= index < 4294967296:
-                return index
-            return wrap(index, 32, False)
+        return _elsewhere(value, 0, 4294967296, 32, False)
     return wrap(value, 32, False)
 
 
@@ -288,21 +313,14 @@ def u64(value: Any) -> int:
     if kind is int:
         if 0 <= value < 18446744073709551616:
             return value
-    elif isinstance(value, np.integer):
+    elif kind in _WHOLE_TYPES:
         number = int(value)
         if 0 <= number < 18446744073709551616:
             return number
-    elif isinstance(value, (float, np.floating)):
+    elif kind is float or kind in _DECIMAL_TYPES:
         return _from_decimal(value, 0, 18446744073709551616, 64, False)
     else:
-        try:
-            index = value.__index__()
-        except AttributeError:
-            pass
-        else:
-            if 0 <= index < 18446744073709551616:
-                return index
-            return wrap(index, 64, False)
+        return _elsewhere(value, 0, 18446744073709551616, 64, False)
     return wrap(value, 64, False)
 
 
@@ -311,21 +329,14 @@ def i8(value: Any) -> int:
     if kind is int:
         if -128 <= value < 128:
             return value
-    elif isinstance(value, np.integer):
+    elif kind in _WHOLE_TYPES:
         number = int(value)
         if -128 <= number < 128:
             return number
-    elif isinstance(value, (float, np.floating)):
+    elif kind is float or kind in _DECIMAL_TYPES:
         return _from_decimal(value, -128, 128, 8, True)
     else:
-        try:
-            index = value.__index__()
-        except AttributeError:
-            pass
-        else:
-            if -128 <= index < 128:
-                return index
-            return wrap(index, 8, True)
+        return _elsewhere(value, -128, 128, 8, True)
     return wrap(value, 8, True)
 
 
@@ -334,21 +345,14 @@ def i16(value: Any) -> int:
     if kind is int:
         if -32768 <= value < 32768:
             return value
-    elif isinstance(value, np.integer):
+    elif kind in _WHOLE_TYPES:
         number = int(value)
         if -32768 <= number < 32768:
             return number
-    elif isinstance(value, (float, np.floating)):
+    elif kind is float or kind in _DECIMAL_TYPES:
         return _from_decimal(value, -32768, 32768, 16, True)
     else:
-        try:
-            index = value.__index__()
-        except AttributeError:
-            pass
-        else:
-            if -32768 <= index < 32768:
-                return index
-            return wrap(index, 16, True)
+        return _elsewhere(value, -32768, 32768, 16, True)
     return wrap(value, 16, True)
 
 
@@ -357,21 +361,14 @@ def i32(value: Any) -> int:
     if kind is int:
         if -2147483648 <= value < 2147483648:
             return value
-    elif isinstance(value, np.integer):
+    elif kind in _WHOLE_TYPES:
         number = int(value)
         if -2147483648 <= number < 2147483648:
             return number
-    elif isinstance(value, (float, np.floating)):
+    elif kind is float or kind in _DECIMAL_TYPES:
         return _from_decimal(value, -2147483648, 2147483648, 32, True)
     else:
-        try:
-            index = value.__index__()
-        except AttributeError:
-            pass
-        else:
-            if -2147483648 <= index < 2147483648:
-                return index
-            return wrap(index, 32, True)
+        return _elsewhere(value, -2147483648, 2147483648, 32, True)
     return wrap(value, 32, True)
 
 
@@ -380,21 +377,14 @@ def i64(value: Any) -> int:
     if kind is int:
         if -9223372036854775808 <= value < 9223372036854775808:
             return value
-    elif isinstance(value, np.integer):
+    elif kind in _WHOLE_TYPES:
         number = int(value)
         if -9223372036854775808 <= number < 9223372036854775808:
             return number
-    elif isinstance(value, (float, np.floating)):
+    elif kind is float or kind in _DECIMAL_TYPES:
         return _from_decimal(value, -9223372036854775808, 9223372036854775808, 64, True)
     else:
-        try:
-            index = value.__index__()
-        except AttributeError:
-            pass
-        else:
-            if -9223372036854775808 <= index < 9223372036854775808:
-                return index
-            return wrap(index, 64, True)
+        return _elsewhere(value, -9223372036854775808, 9223372036854775808, 64, True)
     return wrap(value, 64, True)
 
 
