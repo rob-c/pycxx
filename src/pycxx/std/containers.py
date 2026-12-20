@@ -1915,14 +1915,158 @@ class _Set(_Container):
         return hash(frozenset(self._items))
 
 
+class _ObjectSet(_Set):
+    """``std::set`` of a class's objects: a list, keyed by the class's own ``==`` and ``<``.
+
+    C++ asks an ordered set for no hash - it is the ``operator<`` the class declares, and an
+    element already held is the one ``==`` calls equal - where a Python set hashes its
+    elements and a translated ``operator==`` leaves the class unhashable, as Python's own
+    rule has it.  The elements are kept in an order of that ``<``, so iteration is the
+    order a ``std::set`` promises, and no hash is asked of any of them.
+    """
+
+    __slots__ = ()
+
+    def __init__(self, items: Any = None) -> None:
+        self._items: list[Any] = []
+        for item in items if items is not None else ():
+            self.insert(item)
+
+    def _at(self, value: Any) -> int | None:
+        """Where the element equal to ``value`` is, or ``None`` - what a set's lookup asks."""
+        held = self._value(value)
+        return next((at for at, other in enumerate(self._items) if other == held), None)
+
+    def __contains__(self, value: Any) -> bool:
+        return self._at(value) is not None
+
+    def insert(self, value: Any) -> None:
+        held = _held(self.kind, self._value(value))
+        if self._at(held) is None:
+            self._items.append(held)
+
+    def erase(self, value: Any) -> int:
+        """``erase(value)``: whether it was there, taken out - one entry, as a set holds one."""
+        at = self._at(value)
+        if at is None:
+            return 0
+        del self._items[at]
+        return 1
+
+    def count(self, value: Any) -> int:
+        return int(self._at(value) is not None)
+
+    def _ordered(self) -> list[Any]:
+        """The elements in the ``<`` order the class declares."""
+        return sorted(self._items)
+
+    def _tally(self) -> dict[Any, int]:
+        return dict.fromkeys(range(len(self._items)), 1)
+
+    def __eq__(self, other: object) -> bool:
+        """``a == b``: the same elements, compared by the class's own ``==`` - an order the
+        ``<`` gives is compared by walking the two, since one may be ``<``-equal and not
+        ``==``-equal, as C++ allows."""
+        if not isinstance(other, _Set):
+            return NotImplemented
+        mine = self._ordered()
+        theirs = other._ordered()
+        if len(mine) != len(theirs):
+            return False
+        pairs = zip(mine, theirs, strict=False)
+        return all(one == two or not (one < two or two < one) for one, two in pairs)
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _ObjectMultiset(_ObjectSet):
+    """``std::multiset`` of a class's objects: every insertion kept, and counted by ``==``."""
+
+    __slots__ = ("_counts",)
+
+    def __init__(self, items: Any = None) -> None:
+        self._items: list[Any] = []
+        self._counts: list[int] = []
+        for item in items if items is not None else ():
+            self.insert(item)
+
+    def __len__(self) -> int:
+        return sum(self._counts)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._flat())
+
+    def __bool__(self) -> bool:
+        return bool(self._items)
+
+    def size(self) -> int:
+        return len(self)
+
+    def empty(self) -> bool:
+        return not self._items
+
+    def clear(self) -> None:
+        self._items.clear()
+        self._counts.clear()
+
+    def _flat(self) -> list[Any]:
+        return [value for value, count in zip(self._items, self._counts, strict=True)
+                for _ in range(count)]
+
+    def _ordered(self) -> list[Any]:
+        """The copies in order, as many as there are of each - what an iterator steps over."""
+        pairs = sorted(zip(self._items, self._counts, strict=True), key=lambda pair: pair[0])
+        return [value for value, count in pairs for _ in range(count)]
+
+    def insert(self, value: Any) -> None:
+        held = _held(self.kind, self._value(value))
+        at = self._at(held)
+        if at is None:
+            self._items.append(held)
+            self._counts.append(1)
+            return
+        self._counts[at] += 1
+
+    def count(self, value: Any) -> int:
+        at = self._at(value)
+        return 0 if at is None else self._counts[at]
+
+    def erase(self, value: Any) -> int:
+        """``erase(value)``: how many copies were taken out - every one of them, as C++ does."""
+        at = self._at(value)
+        if at is None:
+            return 0
+        found = self._counts.pop(at)
+        del self._items[at]
+        return found
+
+    def _tally(self) -> dict[Any, int]:
+        return dict(enumerate(self._counts))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _Set):
+            return NotImplemented
+        mine, theirs = self._flat(), other._ordered()
+        if len(mine) != len(theirs):
+            return False
+        pairs = zip(mine, theirs, strict=False)
+        return all(one == two or not (one < two or two < one) for one, two in pairs)
+
+    __hash__ = None  # type: ignore[assignment]
+
+
 def _set_class(kind: Any) -> type:
     name = f"set<{cpp_name(kind)}>"
     members: dict[str, Any] = {"kind": kind, "value_type": cpp_name(kind), "__cpp_name__": name}
+    base: type = _Set
     if not isinstance(kind, np.dtype):
         #: The element a class-valued set holds, as a vector's class holds one - what a
         #: complex of it is read from, and what a branch of it writes the records of.
         members["element"] = kind
-    return type(name, (_Set,), {"__slots__": (), **members})
+        #: A class's objects are keyed by the class's own ``==``: a translated
+        #: ``operator==`` leaves the class unhashable, and C++ asks an ordered set for none.
+        base = _ObjectSet
+    return type(name, (base,), {"__slots__": (), **members})
 
 
 class _Multiset(_Set):
@@ -1991,9 +2135,11 @@ class _Multiset(_Set):
 def _multiset_class(kind: Any) -> type:
     name = f"multiset<{cpp_name(kind)}>"
     members: dict[str, Any] = {"kind": kind, "value_type": cpp_name(kind), "__cpp_name__": name}
+    base: type = _Multiset
     if not isinstance(kind, np.dtype):
         members["element"] = kind
-    return type(name, (_Multiset,), {"__slots__": (), **members})
+        base = _ObjectMultiset
+    return type(name, (base,), {"__slots__": (), **members})
 
 
 #: The templates, by the name C++ gives each.
