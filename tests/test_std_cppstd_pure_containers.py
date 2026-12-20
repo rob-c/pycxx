@@ -478,3 +478,4 @@ def test_std_addressof_hands_back_what_a_dereference_reads() -> None:
     assert pointer.value == 5
     held = std.vector["int"]([1])
     assert std.addressof(held) is held
+

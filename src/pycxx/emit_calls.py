@@ -697,6 +697,15 @@ class CallEmitter(ExprEmitter):
         helper = "sort_range" if func.last in ("sort", "stable_sort") else "reverse_range"
         if len(node.args) < 2:
             raise self.refuse(f"std::{func.last} without a range", node)
+        own = self._begun_name(node.args[0])
+        if own is not None:
+            text = self.value(own)
+            # A name a walrus can assign to: an attribute is no assignment target in Python.
+            if (text.isidentifier()
+                    and self._container_end(node.args[0]) == (text, "0")
+                    and self._container_end(node.args[1]) == (text, "None")):
+                extra = "".join(f", {self.value(arg)}" for arg in node.args[2:3])
+                return f"({text} := {helper}({text}, 0, None{extra}))", P.POSTFIX
         container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
         extra = "".join(f", {self.value(arg)}" for arg in node.args[2:3])
         return f"{helper}({container}, {start}, {stop}{extra})", P.POSTFIX
@@ -739,6 +748,15 @@ class CallEmitter(ExprEmitter):
         if self._container_end(first) != (text, "0") or self._container_end(last) != (text, "None"):
             raise self.refuse("a range of a std::string that is not the whole of it", node)
         return text
+
+    def _begun_name(self, first: Expr) -> Expr | None:
+        """The name a ``.begin()`` is called on, whatever its type."""
+        while isinstance(first, Binary) and first.op in ("+", "-"):
+            first = first.left
+        if not isinstance(first, Call) or not isinstance(first.func, Member):
+            return None
+        own = first.func.obj
+        return own if isinstance(own, Name) else None
 
     def _string_owner(self, first: Expr) -> Expr | None:
         """The ``std::string`` variable a ``.begin()`` is called on, when that is what it is.

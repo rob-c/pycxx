@@ -796,8 +796,12 @@ def _walked(container: Any) -> Iterator[Any]:
 
 def sort_range(
     container: Any, start: int, stop: Any, less: Callable[..., Any] | None = None
-) -> None:
-    """``std::sort(begin, end[, less])`` over ``container[start:stop]``, in place."""
+) -> Any:
+    """``std::sort(begin, end[, less])`` over ``container[start:stop]``, in place.
+
+    A ``std::string`` is Python's ``str``, which no write reaches in place, so the
+    sorted text is given back for the variable to keep instead.
+    """
     end = len(container) if stop is None else int(stop)
     values = list(container[start:end])
     if less is None:
@@ -806,7 +810,10 @@ def sort_range(
         import functools
 
         values.sort(key=functools.cmp_to_key(_comparison(less)))
+    if isinstance(container, str):
+        return container[:start] + "".join(values) + container[end:]
     container[start:end] = values
+    return container
 
 
 def replace_range(
@@ -877,10 +884,15 @@ def sorted_range(
     return all(not less(later, earlier) for earlier, later in itertools.pairwise(values))
 
 
-def reverse_range(container: Any, start: int, stop: Any) -> None:
-    """``std::reverse(begin, end)``, in place."""
+def reverse_range(container: Any, start: int, stop: Any) -> Any:
+    """``std::reverse(begin, end)``, in place - and given back, as :func:`sort_range` is,
+    since a ``std::string`` is Python's ``str`` and no write reaches one in place."""
     end = len(container) if stop is None else int(stop)
-    container[start:end] = list(container[start:end])[::-1]
+    values = list(container[start:end])[::-1]
+    if isinstance(container, str):
+        return container[:start] + "".join(values) + container[end:]
+    container[start:end] = values
+    return container
 
 
 def equal_ranges(
