@@ -85,7 +85,8 @@ STD_TYPES = frozenset(
     runtime_error exception optional variant atomic bitset valarray initializer_list
     type_info type_index div_t ldiv_t lldiv_t
     int32_t uint32_t int64_t uint64_t uint8_t ptrdiff_t mutex thread chrono mt19937
-    default_random_engine uniform_real_distribution normal_distribution nano micro milli ratio
+    random_device default_random_engine uniform_real_distribution uniform_int_distribution
+    normal_distribution exponential_distribution poisson_distribution nano micro milli ratio
     duration time_point integer_sequence index_sequence make_integer_sequence
     make_index_sequence""".split()
 )

@@ -396,6 +396,19 @@ def test_a_map_bounds_its_keys_below_and_above_and_as_one_range() -> None:
     assert (spanned.first.first, spanned.second.first) == (3, 5)
 
 
+def test_a_map_insert_answers_the_iterator_and_whether_the_key_was_new() -> None:
+    """``insert`` gives back ``pair<iterator, bool>``: the element's place and whether the
+    key was not there - the question ROOT's ``treeprocessors`` asks as
+    ``if (!nEntriesCountsMap.insert({nentries, 1U}).second)``, counting the tasks that
+    reached a cluster count already counted."""
+    mapping = containers.std.map["int", "int"]([(1, 10)])
+    fresh = mapping.insert((2, 20))
+    assert (fresh.first.first, fresh.first.second, fresh.second) == (2, 20, True)
+    held = mapping.insert((2, 99))
+    assert (held.first.first, held.first.second, held.second) == (2, 20, False)
+    assert mapping[2] == 20
+
+
 def test_a_map_inserts_or_assigns_and_tries_to_emplace() -> None:
     """``insert_or_assign`` overwrites a key that is held and ``try_emplace`` leaves it
     alone: the two insertions C++17 gave a map beside ``operator[]``, which a loop that

@@ -14,6 +14,7 @@ compared on, so those steps are rounded once here too wherever the machine fuses
 from __future__ import annotations
 
 import math
+import os as os
 import sys as sys
 from typing import Any as Any
 
@@ -22,7 +23,7 @@ import numpy as np
 from .contraction import fmuladd as fmuladd
 from .contraction import fmuladdf as fmuladdf
 
-__all__ = ["default_random_engine", "mt19937", "normal_distribution",
+__all__ = ["default_random_engine", "mt19937", "normal_distribution", "random_device",
            "uniform_real_distribution", "uniform_int_distribution", "exponential_distribution",
            "poisson_distribution"]
 
@@ -372,3 +373,40 @@ class poisson_distribution:
 def _clamped(count: float) -> int:
     """A count as libc++'s ``__clamp_to_integral`` makes an ``int`` of it: cut at its range."""
     return int(max(-(2**31), min(count, 2**31 - 1)))
+
+
+class random_device:
+    """``std::random_device``: the standard's source of numbers nothing seeds.
+
+    A macro draws a seed from it - ``std::default_random_engine eng(seed())`` - so what the
+    numbers are cannot be compared with anything; the standard promises only that each is
+    in ``[min(), max()]``, that two devices need not agree, and that ``entropy()`` says
+    whether this one leaves a macro's stream to chance.  The system's own entropy is
+    where the draws come from, as libc++'s are, so a program that seeds from one behaves
+    as ROOT's does: each run starts somewhere else.
+    """
+
+    #: ``mt19937``'s own span, which a ``default_random_engine`` narrows: a seed drawn here
+    #: is reduced modulo the engine's modulus when it is given to one, as C++ reduces it.
+    _BITS = 32
+
+    def __init__(self, token: Any = "") -> None:
+        #: The token a macro may name - ``"/dev/urandom"`` - which a stand-in cannot honour
+        #: and does not need to: the system's entropy is the same stream.
+        self.token = str(token)
+
+    def __call__(self) -> int:
+        return int.from_bytes(os.urandom(self._BITS // 8), "little")
+
+    def entropy(self) -> float:
+        """How much of the draw is left to chance - all of it, the system's source being
+        yet another of the standard's allowed answers."""
+        return float(self._BITS)
+
+    @staticmethod
+    def min() -> int:
+        return 0
+
+    @staticmethod
+    def max() -> int:
+        return 2**32 - 1

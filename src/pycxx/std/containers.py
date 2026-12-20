@@ -1658,10 +1658,15 @@ class _Map(_Container):
         answers with an iterator and this one with what a program writes an ``if`` on."""
         return key in self
 
-    def insert(self, pair: Any) -> None:
+    def insert(self, pair: Any) -> _MapRange:
+        """``insert(pair)``: the element put in where its key belongs, or the one already
+        there left as it is - and the ``pair<iterator, bool>`` C++ answers with, the place
+        it is at and whether the key was new, which a loop counting what it inserted asks."""
         key, value = pair
-        if key not in self:
+        fresh = key not in self
+        if fresh:
             self[key] = value
+        return _MapRange(self.find(key), fresh)
 
     def insert_or_assign(self, key: Any, value: Any) -> None:
         """``insert_or_assign(key, value)``: the value put in whether or not the key was
@@ -1753,8 +1758,9 @@ class _Map(_Container):
 
 
 class _MapRange:
-    """``std::pair<map::iterator, map::iterator>``: what ``equal_range`` gives back - two
-    iterators, read by the members a pair's are, ``first`` and ``second``."""
+    """``std::pair`` of two things a map answers with: the two iterators of ``equal_range``,
+    or ``insert``'s iterator and whether its key was new - read by the members a pair's are,
+    ``first`` and ``second``."""
 
     __slots__ = ("first", "second")
 
@@ -3057,6 +3063,7 @@ class _Namespace:
     #: ``std::span<T>``: a view of what it was handed, indexed in place.
     span = _Span
     mt19937 = _random.mt19937
+    random_device = _random.random_device
     default_random_engine = _random.default_random_engine
     normal_distribution = _random.normal_distribution
     uniform_real_distribution = _random.uniform_real_distribution
