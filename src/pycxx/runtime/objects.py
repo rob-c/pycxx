@@ -40,6 +40,7 @@ from pycxx.std.objects import all_of_range as all_of_range
 from pycxx.std.objects import any_of_range as any_of_range
 from pycxx.std.objects import array as array
 from pycxx.std.objects import binary_search_range as binary_search_range
+from pycxx.std.objects import c_text as c_text
 from pycxx.std.objects import clamp as clamp
 from pycxx.std.objects import convertible as convertible
 from pycxx.std.objects import copy_sharing as copy_sharing
@@ -101,6 +102,7 @@ __all__ = [
     "replace_if_range",
     "array",
     "char_array",
+    "c_text",
     "convertible",
     "function_template",
     "UNGIVEN",

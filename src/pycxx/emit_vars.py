@@ -632,12 +632,23 @@ class VariableEmitter(StmtEmitter):
         if isinstance(init, InitList):
             codes = _codes(init, decl, self.refuse)
             if _spells_text(codes):
-                return repr(_characters(init, decl, self.refuse))
+                # C++ appends the NUL its extent counts, and ``std::size`` of the array is
+                # one more than the characters: ``c_text`` keeps the extent beside the text.
+                text = _characters(init, decl, self.refuse)
+                extent = _extent(ctype)
+                return f"c_text({text!r}, {extent})" if extent else f"c_text({text!r})"
             # A braced list that is no C string - ``const char bits[] = {0, 1, 3, 7}`` -
             # is an array of bytes, which C++ indexes and does arithmetic with; a ``str``
             # truncated at its first NUL would have nothing to index.
             return f"array('char', {self._dimensions(decl, ctype, init)}, {codes})"
-        return self.value(init)
+        value = self.value(init)
+        extent = _extent(ctype)
+        if isinstance(init, Literal) and init.kind == "str":
+            # C++ sizes a character array by its extent, and the extent of one initialised
+            # from a string literal is the literal's length and the NUL it ends with - one
+            # character more than the text a ``str`` holds. ``c_text`` keeps it beside it.
+            return f"c_text({value}, {extent})" if extent else f"c_text({value})"
+        return value
 
     def static_local(self, decl: VarDecl) -> None:
         """A ``static`` local: one :class:`Static` for the program's life, made at module level.
@@ -699,6 +710,13 @@ def _codes(init: InitList, decl: VarDecl, refuse: Any) -> list[int]:
         why = f"the character array {decl.name} initialised one char at a time from variables"
         raise refuse(why, decl)
     return [int(item.value) for item in init.items]  # type: ignore[attr-defined]
+
+
+def _extent(ctype: CType) -> int | None:
+    """The ``n`` of ``char x[n]``, or ``None`` when the initialiser is what sizes the array."""
+    if len(ctype.dims) != 1 or not isinstance(ctype.dims[0], int):
+        return None
+    return int(ctype.dims[0])
 
 
 def _spells_text(codes: list[int]) -> bool:

@@ -307,13 +307,13 @@ def test_a_char_array_of_bytes_is_a_buffer_where_an_array_of_text_is_a_string() 
     bytes_array = translation("void f() { const char bits[] = {0, 1, 3, 127}; }", "t.cxx").python
     assert "bits = array('char', 4, [0, 1, 3, 127])" in bytes_array
     text = translation("void f() { char name[8] = {'a', 'b', 0}; }", "t.cxx").python
-    assert "name = 'ab'" in text
+    assert "name = c_text('ab', 8)" in text
     padded = translation("void f() { char name[4] = {'a', 0, 0, 0}; }", "t.cxx").python
-    assert "name = 'a'" in padded
+    assert "name = c_text('a', 4)" in padded
     control = translation("void f() { char odd[2] = {'a', 1}; }", "t.cxx").python
     assert "odd = array('char', 2, [97, 1])" in control
     spaces = translation("void f() { char line[3] = {'a', '\\n', 0}; }", "t.cxx").python
-    assert "line = 'a\\n'" in spaces
+    assert "line = c_text('a\\n', 3)" in spaces
 
 
 def test_a_writable_char_array_can_hold_a_full_list_of_bytes() -> None:

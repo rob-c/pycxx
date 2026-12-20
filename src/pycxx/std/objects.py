@@ -34,6 +34,8 @@ from .valuecopy import value_copy as value_copy
 
 __all__ = [
     "AN_OBJECT",
+    "CTextArray",
+    "c_text",
     "array",
     "moved_in",
     "shared_from",
@@ -916,9 +918,37 @@ def equal_ranges(
     return all(equal(one, two) for one, two in zip(left, right, strict=False))
 
 
+class CTextArray(str):
+    """A ``const char x[] = "..."``: the characters, and the array C++ made of them.
+
+    C++ sizes an array by its extent, and the extent of a character array initialised from a
+    string literal is the literal's length **and its terminating NUL** - which a Python
+    ``str`` does not carry, so ``std::size(kBytes) - 1`` is one short of the bytes a file of
+    that array holds. The extent is kept beside the text, and the text stays the text: it is
+    what every concatenation, comparison and stream of it already was.
+    """
+
+    __slots__ = ("extent",)
+
+    def __new__(cls, text: str, extent: int | None = None) -> CTextArray:
+        made: CTextArray = super().__new__(cls, text)
+        made.extent = len(text) + 1 if extent is None else int(extent)
+        return made
+
+
+def c_text(text: str, extent: int | None = None) -> CTextArray:
+    """A character array's literal: the text, and the extent of the array it initialises."""
+    return CTextArray(text, extent)
+
+
 def size_of(container: Any) -> int:
-    """``std::size(x)``: how many elements a container, an array or a string holds."""
-    return len(container)
+    """``std::size(x)``: how many elements a container, an array or a string holds.
+
+    An array of characters counts the NUL that ends it, since that is an element of it;
+    a string counts its characters, which is what ``std::size(std::string)`` answers.
+    """
+    extent = getattr(container, "extent", None)
+    return len(container) if extent is None else int(extent)
 
 
 def generate_range(container: Any, start: int, stop: Any, generate: Callable[[], Any]) -> None:
@@ -1310,6 +1340,11 @@ class Position:
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Position):
             return self.container is other.container and self.at == other.at
+        owner = getattr(other, "_owner", None)
+        if owner is not None:
+            # A container's own iterator - ``c.begin()``, ``c.end()``, and what ``++it``
+            # gives - names the same place this way: the container, and the index into it.
+            return self.container is owner and self.at == getattr(other, "_position", None)
         return self.at == other
 
     def __ne__(self, other: object) -> bool:
