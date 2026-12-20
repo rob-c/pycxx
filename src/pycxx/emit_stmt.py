@@ -350,6 +350,9 @@ class StmtEmitter(CallEmitter):
                 continue
             if ctype.is_smart and not self._given_by_reference(expr, name):
                 self.out.line(f"{symbol.py} = None", expr.where)
+                # The emptied holder is written as an assignment, so a lambda that gave one
+                # away says ``nonlocal`` for it, as it does for any name its body assigns.
+                self.assigned(symbol)
 
     def _given_by_reference(self, expr: Expr, name: Name) -> bool:
         """Is the moved holder given to a reference parameter, which binds to the holder itself?

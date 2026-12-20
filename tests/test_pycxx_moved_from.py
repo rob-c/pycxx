@@ -156,3 +156,24 @@ def test_a_float_literal_is_a_float_in_the_arithmetic_it_is_part_of(capsys) -> N
     assert capsys.readouterr().out == "1\\n"
     python = translate("void q(float *i) { double d = *i * 0.1f; }", "q.C")
     assert "f32(0.1)" in python
+
+
+def test_a_lambda_that_gives_a_holder_away_says_nonlocal():
+    """The emptied holder is an assignment, so a ``[&]`` lambda's body says ``nonlocal``.
+
+    Without it Python keeps ``up = None`` to the lambda, the caller's holder still holds
+    the object the callee now owns, and its destructor runs twice.
+    """
+    python = translate(r"""
+    #include <memory>
+    struct S { int v; S(int x): v(x) {} };
+    void take(std::unique_ptr<S> p);
+    void p() {
+      std::unique_ptr<S> up(new S(3));
+      auto f = [&]() { take(std::move(up)); };
+      f();
+    }
+    """, "p.C")
+    lines = [line.strip() for line in python.splitlines()]
+    assert "take(CXX.std.move(up))" in lines
+    assert "nonlocal up" in lines

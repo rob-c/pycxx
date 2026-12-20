@@ -356,3 +356,16 @@ def test_a_standins_static_of_a_parameters_size_refuses_only_when_it_is_read() -
 
     with pytest.raises(Refusal, match="stand-in cannot name"):
         _ = namespace["Sized"].kBytes
+
+
+def test_a_declaration_whose_type_is_unknown_copies_what_it_takes():
+    """``auto t2{t1}`` makes a second object even of a type this translation cannot name.
+
+    C++'s declaration runs a copy constructor; sharing the name instead makes one object
+    with two names, which is what a class counting its pins sees. A ROOT reader's active
+    entry token is such a type - a class the macro never declared - and ``t1.Reset()`` of
+    one name must drop one pin, not the only one.
+    """
+    python = translate("void f() { auto t1 = labFactory(); auto t2{t1}; }", "f.cxx")
+    assert "t1 = CXX.labFactory()" in python
+    assert "t2 = value_copy(t1)" in python

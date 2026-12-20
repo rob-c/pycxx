@@ -373,6 +373,12 @@ class VariableEmitter(StmtEmitter):
             kept = self._reference_tuple(source, decl)
             if kept is not None:
                 return kept
+            if isinstance(source, Name):
+                # A declaration makes a new object, even of a type this translation cannot
+                # name: an lvalue of an unknown class is copied, not shared under a second
+                # name. A class of the program's own `__deepcopy__` decides what the copy
+                # shares, which is how a smart pointer keeps pointing where it did.
+                return f"value_copy({self.value(source)})"
             return self.value(source)
         if ctype.dims:
             return self.array_initial(decl, ctype)
