@@ -68,3 +68,22 @@ int run() {
         "run.C",
     )
     assert capsys.readouterr().out == "1 0 1\n"
+
+
+REFERENCE_AND_MEMBER_PROGRAM = r"""
+typedef unsigned long long U;
+enum Colour { kRed = 1, kBlue = 2 };
+struct S { int v; };
+int byref(int &a, int &b) { return (U)a == (U)b; }
+int member(S s, S t) { return (U)s.v == (U)t.v; }
+int coloured(Colour a, Colour b) { return (U)a == (U)b; }
+int booleans(bool a, bool b) { return (U)a == (U)b; }
+"""
+
+
+def test_a_value_held_by_reference_or_in_a_class_is_the_number_it_holds() -> None:
+    """The comparison is of what the cells and the members hold, as the four casts were."""
+    emitted = translate(REFERENCE_AND_MEMBER_PROGRAM, "compare2.C")
+    assert "return int(int(a.value) == int(b.value))" in emitted
+    assert "return int(int(s.v) == int(t.v))" in emitted
+    assert "return int(int(a) == int(b))" in emitted
