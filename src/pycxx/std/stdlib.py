@@ -577,6 +577,29 @@ class _Atomic:
         old, self._value = self._value, self.value_type(self._value - value)
         return old
 
+    def compare_exchange_strong(self, expected: Any, desired: Any) -> bool:
+        """``std::atomic::compare_exchange_strong``: store ``desired`` if still ``expected``.
+
+        C++ takes ``expected`` by reference and, when the exchange fails, writes the value
+        the atomic was seen to hold into it. The call the translation writes hands the
+        variable over as a cell for exactly that, so a cell's value is compared and written
+        back; a plain value, which is all a hand-written call can pass, is only compared -
+        Python gives the callee no way back to the caller's variable.
+        """
+        cell = hasattr(expected, "value")
+        held = expected.value if cell else expected
+        if self._value != held:
+            if cell:
+                expected.value = self._value
+            return False
+        self._value = self.value_type(desired)
+        return True
+
+    def compare_exchange_weak(self, expected: Any, desired: Any) -> bool:
+        """``std::atomic::compare_exchange_weak``: the strong one's answer. C++ allows a
+        weak exchange to fail for no reason, and nothing here fails for none."""
+        return self.compare_exchange_strong(expected, desired)
+
     def __iadd__(self, value: Any) -> _Atomic:
         self._value = self.value_type(self._value + value)
         return self
