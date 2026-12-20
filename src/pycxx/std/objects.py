@@ -1007,11 +1007,23 @@ def throw(value: Any = None) -> Any:
     raise CppException(value)
 
 
+#: What a ``dict``'s ``get`` is: its own, taking a key with a default - no smart pointer's,
+#: which takes nothing and is the object the pointer holds.
+_OWN_GET = (dict, list, tuple, str, bytes, set, frozenset)
+
+
 def pointee(pointer: Any, name: str) -> Any:
     """``p.release()`` or ``p.get()`` when the type of ``p`` was not known: the object's own
-    method if it has one, else the object - which is what a smart pointer holds here."""
+    method if it has one, else the object - which is what a smart pointer holds here.
+
+    A record a library hands back is Python's own ``dict``, whose ``get(key, default)`` is
+    nothing like the pointer's: what ``GetPtr<void>()`` answers is the object itself, and
+    ``.get()`` of it is that object, as it is for anything with no ``get`` of its own.
+    """
     method = getattr(pointer, name, None)
-    return method() if callable(method) else pointer
+    if callable(method) and not isinstance(pointer, _OWN_GET):
+        return method()
+    return pointer
 
 
 def preinc(ref: Any, delta: Any) -> Any:

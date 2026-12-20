@@ -145,6 +145,14 @@ def test_generic_stores_and_increments_preserve_return_values_and_original_refer
     assert objects.pointee(SimpleNamespace(get=lambda: value), "get") is value
 
 
+def test_a_record_a_library_hands_back_is_no_pointer_to_ask_for_get() -> None:
+    """``GetPtr<void>()`` answers a record, which here is a ``dict``: its own ``get`` takes a
+    key and a default, and the C++ ``p.get()`` of a record is the record itself."""
+    assert objects.pointee({"a": 1}, "get") == {"a": 1}
+    assert objects.pointee([1, 2], "get") == [1, 2]
+    assert objects.pointee(SimpleNamespace(get=lambda: "held"), "get") == "held"
+
+
 def test_the_address_of_a_number_is_an_array_of_that_one_number_to_numpy() -> None:
     held = SimpleNamespace(x=2.5)
     for address in (cells.Cell(2.5, "double"), cells.AttrRef(held, "x")):
