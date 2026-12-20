@@ -175,56 +175,203 @@ def wrap(value: Any, bits: int, signed: bool) -> int:
 
 # The typed conversions below each ask their own bounds as literals and answer the number
 # they were handed where it is in range, which is what a translated loop does on nearly
-# every entry; anything else - a float, a NumPy scalar, a number past the type's end - goes
-# to `wrap`, which knows every question such a value raises. The bounds are baked in rather
-# than looked up, since the lookup alone was a third of the call.
+# every entry; anything else goes to `wrap`, which knows every question such a value raises.
+# The bounds are baked in rather than looked up, since the lookup alone was a third of the
+# call.
+#
+# Three kinds of number reach them. A plain `int` is the first, and answers without a call.
+# The element of a decoded buffer or of a NumPy array - what a bulk read hands a translated
+# loop at every entry - is a NumPy scalar, which `wrap` answers in 177 ns and `int()` asks
+# in 85: `wrap` has to ask what kind of number it was given, and the type has already said.
+# A NumPy `float` is not one of these at all - C converts it by truncation - and a type that
+# says of itself that it is a whole number (`__index__`) is one without NumPy's help.
+#
+# The questions are asked in the order a read loop meets them: an integer branch's scalar,
+# a float branch's, and everything else - a `bool`, a class's own conversion, a string -
+# last, where an exception costs nothing that a loop pays at every entry.
 
 
 def u8(value: Any) -> int:
-    if type(value) is int and 0 <= value < 256:
-        return value
+    kind = type(value)
+    if kind is int:
+        if 0 <= value < 256:
+            return value
+    elif isinstance(value, np.integer):
+        number = int(value)
+        if 0 <= number < 256:
+            return number
+    elif isinstance(value, np.floating):
+        return wrap(value, 8, False)
+    else:
+        try:
+            index = value.__index__()
+        except AttributeError:
+            pass
+        else:
+            if 0 <= index < 256:
+                return index
+            return wrap(index, 8, False)
     return wrap(value, 8, False)
 
 
 def u16(value: Any) -> int:
-    if type(value) is int and 0 <= value < 65536:
-        return value
+    kind = type(value)
+    if kind is int:
+        if 0 <= value < 65536:
+            return value
+    elif isinstance(value, np.integer):
+        number = int(value)
+        if 0 <= number < 65536:
+            return number
+    elif isinstance(value, np.floating):
+        return wrap(value, 16, False)
+    else:
+        try:
+            index = value.__index__()
+        except AttributeError:
+            pass
+        else:
+            if 0 <= index < 65536:
+                return index
+            return wrap(index, 16, False)
     return wrap(value, 16, False)
 
 
 def u32(value: Any) -> int:
-    if type(value) is int and 0 <= value < 4294967296:
-        return value
+    kind = type(value)
+    if kind is int:
+        if 0 <= value < 4294967296:
+            return value
+    elif isinstance(value, np.integer):
+        number = int(value)
+        if 0 <= number < 4294967296:
+            return number
+    elif isinstance(value, np.floating):
+        return wrap(value, 32, False)
+    else:
+        try:
+            index = value.__index__()
+        except AttributeError:
+            pass
+        else:
+            if 0 <= index < 4294967296:
+                return index
+            return wrap(index, 32, False)
     return wrap(value, 32, False)
 
 
 def u64(value: Any) -> int:
-    if type(value) is int and 0 <= value < 18446744073709551616:
-        return value
+    kind = type(value)
+    if kind is int:
+        if 0 <= value < 18446744073709551616:
+            return value
+    elif isinstance(value, np.integer):
+        number = int(value)
+        if 0 <= number < 18446744073709551616:
+            return number
+    elif isinstance(value, np.floating):
+        return wrap(value, 64, False)
+    else:
+        try:
+            index = value.__index__()
+        except AttributeError:
+            pass
+        else:
+            if 0 <= index < 18446744073709551616:
+                return index
+            return wrap(index, 64, False)
     return wrap(value, 64, False)
 
 
 def i8(value: Any) -> int:
-    if type(value) is int and -128 <= value < 128:
-        return value
+    kind = type(value)
+    if kind is int:
+        if -128 <= value < 128:
+            return value
+    elif isinstance(value, np.integer):
+        number = int(value)
+        if -128 <= number < 128:
+            return number
+    elif isinstance(value, np.floating):
+        return wrap(value, 8, True)
+    else:
+        try:
+            index = value.__index__()
+        except AttributeError:
+            pass
+        else:
+            if -128 <= index < 128:
+                return index
+            return wrap(index, 8, True)
     return wrap(value, 8, True)
 
 
 def i16(value: Any) -> int:
-    if type(value) is int and -32768 <= value < 32768:
-        return value
+    kind = type(value)
+    if kind is int:
+        if -32768 <= value < 32768:
+            return value
+    elif isinstance(value, np.integer):
+        number = int(value)
+        if -32768 <= number < 32768:
+            return number
+    elif isinstance(value, np.floating):
+        return wrap(value, 16, True)
+    else:
+        try:
+            index = value.__index__()
+        except AttributeError:
+            pass
+        else:
+            if -32768 <= index < 32768:
+                return index
+            return wrap(index, 16, True)
     return wrap(value, 16, True)
 
 
 def i32(value: Any) -> int:
-    if type(value) is int and -2147483648 <= value < 2147483648:
-        return value
+    kind = type(value)
+    if kind is int:
+        if -2147483648 <= value < 2147483648:
+            return value
+    elif isinstance(value, np.integer):
+        number = int(value)
+        if -2147483648 <= number < 2147483648:
+            return number
+    elif isinstance(value, np.floating):
+        return wrap(value, 32, True)
+    else:
+        try:
+            index = value.__index__()
+        except AttributeError:
+            pass
+        else:
+            if -2147483648 <= index < 2147483648:
+                return index
+            return wrap(index, 32, True)
     return wrap(value, 32, True)
 
 
 def i64(value: Any) -> int:
-    if type(value) is int and -9223372036854775808 <= value < 9223372036854775808:
-        return value
+    kind = type(value)
+    if kind is int:
+        if -9223372036854775808 <= value < 9223372036854775808:
+            return value
+    elif isinstance(value, np.integer):
+        number = int(value)
+        if -9223372036854775808 <= number < 9223372036854775808:
+            return number
+    elif isinstance(value, np.floating):
+        return wrap(value, 64, True)
+    else:
+        try:
+            index = value.__index__()
+        except AttributeError:
+            pass
+        else:
+            if -9223372036854775808 <= index < 9223372036854775808:
+                return index
+            return wrap(index, 64, True)
     return wrap(value, 64, True)
 
 
