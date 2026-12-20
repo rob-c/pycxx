@@ -1104,15 +1104,34 @@ class CallEmitter(ExprEmitter):
 
         The standard's free functions are the same two positions: ``std::begin(v)`` is
         ``v.begin()`` and ``std::end(v)`` is ``v.end()``, which is what ROOT's own
-        ``for_each(std::begin(c), std::end(c), f)`` writes.
+        ``for_each(std::begin(c), std::end(c), f)`` writes. ``std::back_inserter(v)`` is
+        the end too, and the one place an algorithm may write past - which is how the
+        runtime is told to append rather than to overwrite.
         """
         free = self._free_end(it)
         if free is not None:
             return free
+        inserted = self._back_inserter(it)
+        if inserted is not None:
+            return inserted
         if not isinstance(it, Call) or it.args or not isinstance(it.func, Member):
             return None
         position = ITERATOR_ENDS.get(it.func.name)
         return (self.value(it.func.obj), position) if position is not None else None
+
+    def _back_inserter(self, it: Expr) -> tuple[str, str] | None:
+        """``std::back_inserter(v)`` as ``(v, None)``: the container, and its end.
+
+        A range's two ends are where a range is read from and to; this is where an
+        algorithm writes, and ``None`` is the end that a copy grows rather than fills.
+        """
+        if not (isinstance(it, Call) and isinstance(it.func, Name) and len(it.args) == 1):
+            return None
+        if it.func.last != "back_inserter":
+            return None
+        if len(it.func.parts) != 1 and it.func.parts[0] != "std":
+            return None
+        return self.value(it.args[0]), "None"
 
     _LIBRARY: ClassVar[dict[str, Callable[[CallEmitter, Name, Call], Out | None]]] = {
         "unique_ptr": _smart,

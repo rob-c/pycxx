@@ -1,0 +1,204 @@
+"""``std::sample``, ``std::adjacent_difference`` and writing at a container's end.
+
+ROOT's own gtests draw a sample of a chain's event numbers with ``std::sample``
+before they build the files they then join (``dataframe_incomplete_entries``),
+and ``dataframe_snapshot`` differences a ``RVec`` with
+``std::adjacent_difference`` and appends one file-name list to another with
+``std::back_inserter``. The numbers the standard's draws are libc++'s, so the
+expected values below were printed by Apple clang's ``std::sample`` over
+``std::mt19937{7}`` and its ``std::adjacent_difference`` - the same library the
+ROOT oracle is built against.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from pycxx import run_source
+
+HEADERS = (
+    "#include <algorithm>\n#include <cstdio>\n#include <numeric>\n"
+    "#include <random>\n#include <string>\n#include <vector>\n\n"
+)
+
+
+def test_sample_draws_the_four_values_libcxx_draws_from_ten(capsys) -> None:
+    """``std::sample(v.begin(), v.end(), out, 4, g)``: the standard's selection, number for
+    number - libc++ walks the population and keeps an element with probability
+    ``left / unsampled``, drawing the denominator's ``uniform_int_distribution``."""
+    run_source(
+        HEADERS
+        + """
+        void sample() {
+            std::mt19937 g{7};
+            std::vector<unsigned int> population(10);
+            std::iota(population.begin(), population.end(), 0u);
+            std::vector<unsigned int> drawn(4);
+            std::sample(population.begin(), population.end(), drawn.begin(), drawn.size(), g);
+            printf("%u %u %u %u\\n", drawn[0], drawn[1], drawn[2], drawn[3]);
+        }
+        """,
+        "sample.C",
+    )
+    assert capsys.readouterr().out.split() == ["2", "5", "7", "9"]
+
+
+def test_sample_of_more_than_the_population_is_the_population(capsys) -> None:
+    """``n`` larger than the range draws every element once, as libc++'s ``min(n, size)``."""
+    run_source(
+        HEADERS
+        + """
+        void oversample() {
+            std::mt19937 g{7};
+            std::vector<int> population{4, 5, 6};
+            std::vector<int> drawn(5, -1);
+            std::sample(population.begin(), population.end(), drawn.begin(), 5, g);
+            printf("%d %d %d %d\\n", drawn[0], drawn[1], drawn[2], (int)drawn.size());
+        }
+        """,
+        "oversample.C",
+    )
+    assert capsys.readouterr().out.split() == ["4", "5", "6", "5"]
+
+
+def test_adjacent_difference_leaves_the_first_value_and_the_steps_between(capsys) -> None:
+    """``std::adjacent_difference``: the first element as it is, then each difference - the
+    shape a test reads back as ``{entry, 1, 1, 1, 1, 1}``."""
+    run_source(
+        HEADERS
+        + """
+        void differences() {
+            std::vector<float> v{1, 2, 4, 7};
+            std::vector<float> diffs(4);
+            std::adjacent_difference(v.begin(), v.end(), diffs.begin());
+            printf("%g %g %g %g\\n", diffs[0], diffs[1], diffs[2], diffs[3]);
+        }
+        """,
+        "differences.C",
+    )
+    assert capsys.readouterr().out.split() == ["1", "1", "2", "3"]
+
+
+def test_adjacent_difference_onto_its_own_range_reads_every_element_before_writing(
+    capsys,
+) -> None:
+    """``adjacent_difference(v.begin(), v.end(), v.begin())`` is the idiom that differences a
+    vector in place, so each element is read before the one before it is overwritten."""
+    run_source(
+        HEADERS
+        + """
+        void in_place() {
+            std::vector<int> v{1, 2, 4, 7, 11};
+            std::adjacent_difference(v.begin(), v.end(), v.begin());
+            printf("%d %d %d %d %d\\n", v[0], v[1], v[2], v[3], v[4]);
+        }
+        """,
+        "in_place.C",
+    )
+    assert capsys.readouterr().out.split() == ["1", "1", "2", "3", "4"]
+
+
+def test_copy_into_a_back_inserter_appends_rather_than_overwrites(capsys) -> None:
+    """``std::back_inserter`` is the end of the container it names: ROOT's snapshot test
+    appends its file names to a vector that already holds some, so the copy grows it."""
+    run_source(
+        HEADERS
+        + """
+        void appended() {
+            std::vector<std::string> names{"a", "b"};
+            std::vector<std::string> all{"first"};
+            std::copy(names.begin(), names.end(), std::back_inserter(all));
+            printf("%d %s %s %s\\n", (int)all.size(), all[0].c_str(), all[1].c_str(),
+                   all[2].c_str());
+        }
+        """,
+        "appended.C",
+    )
+    assert capsys.readouterr().out.split() == ["3", "first", "a", "b"]
+
+
+def test_transform_into_a_back_inserter_appends_what_the_function_returns(capsys) -> None:
+    """``std::transform`` writes through a back inserter too - each answer put at the end."""
+    run_source(
+        HEADERS
+        + """
+        void doubled() {
+            std::vector<int> v{1, 2, 3};
+            std::vector<int> out{10};
+            std::transform(v.begin(), v.end(), std::back_inserter(out),
+                           [](int x) { return 2 * x; });
+            printf("%d %d %d %d\\n", (int)out.size(), out[0], out[1], out[2]);
+        }
+        """,
+        "doubled.C",
+    )
+    assert capsys.readouterr().out.split() == ["4", "10", "2", "4"]
+
+
+def test_a_bernoulli_distribution_is_the_canonical_draw_below_its_probability(capsys) -> None:
+    """``std::bernoulli_distribution``: libc++ draws one ``uniform_real_distribution<double>``
+    and answers whether it is below ``p``, so the coins of a seed are C++'s coins - which
+    ``ntuple_extended`` swaps two views by, and a stream that drew otherwise would leave
+    another engine in another state."""
+    run_source(
+        HEADERS
+        + """
+        void coins() {
+            std::mt19937 g{9};
+            std::bernoulli_distribution half(0.5);
+            for (int i = 0; i < 20; ++i) printf("%d ", (int)half(g));
+            printf("\\n");
+            std::mt19937 h{11};
+            std::bernoulli_distribution quarter(0.25);
+            for (int i = 0; i < 20; ++i) printf("%d ", (int)quarter(h));
+            printf("\\n");
+        }
+        """,
+        "coins.C",
+    )
+    drawn = capsys.readouterr().out.split()
+    assert drawn[:20] == "1 1 1 1 1 0 1 1 1 1 1 1 0 0 0 1 1 0 0 0".split()
+    assert drawn[20:] == "1 0 1 0 1 1 0 0 1 0 0 0 0 0 0 0 0 0 0 1".split()
+
+
+def test_a_uniform_int_distribution_masks_and_rejects_as_libcxx_does() -> None:
+    """``std::uniform_int_distribution``: libc++ masks as many of a word's low bits as the
+    interval needs and draws again when the value is one the interval cannot hold, so a
+    sample drawn through it is ROOT's own. These are Apple clang's draws of
+    ``std::mt19937{7}``, whose words this runtime already keeps number for number."""
+    from pycxx.std import random
+
+    draws = {}
+    for low, high, count in ((0, 9, 12), (1, 9, 12), (1, 100, 8)):
+        engine = random.mt19937(7)
+        spread = random.uniform_int_distribution(low, high)
+        draws[low, high] = [spread(engine) for _ in range(count)]
+    assert draws[0, 9] == [4, 9, 6, 3, 3, 7, 7, 9, 7, 8, 9, 8]
+    assert draws[1, 9] == [5, 7, 4, 4, 8, 8, 8, 9, 9, 8, 7, 5]
+    assert draws[1, 100] == [48, 69, 26, 68, 84, 24, 93, 58]
+
+
+def test_a_one_value_interval_draws_nothing_and_a_wider_one_is_refused() -> None:
+    """An interval of one value is that value, without a word spent of the engine's stream -
+    libc++ hands it back - and one wider than the engine is refused rather than looping."""
+    from pycxx.std import random
+
+    class Counter:
+        drawn = 0
+
+        def __call__(self) -> int:
+            self.drawn += 1
+            return 1234
+
+        @staticmethod
+        def min() -> int:
+            return 0
+
+        @staticmethod
+        def max() -> int:
+            return 0xFFFFFFFF
+
+    engine = Counter()
+    assert random.uniform_int_distribution(7, 7)(engine) == 7 and engine.drawn == 0
+    with pytest.raises(ValueError, match="wider than the engine"):
+        random.uniform_int_distribution(0, 2**70)(random.default_random_engine())

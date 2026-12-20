@@ -2891,6 +2891,71 @@ def _next_permutation(first: Any, last: Any) -> bool:
     return next_permutation_range(*_range_span(first, last, "next_permutation"))
 
 
+def _write_place(out: Any, name: str) -> tuple[Any, int]:
+    """The container an algorithm writes through the output iterator ``out``, and where.
+
+    C++ hands an algorithm a place in a container to store its answers at, and the
+    container - not a copy of the elements from there on - is what it needs, so that what
+    it stores is what the program then reads.
+    """
+    if isinstance(out, _VectorIterator):
+        return out._owner, out._position
+    raise TypeError(f"std::{name}() writes through an iterator xrdroot cannot follow back to "
+                    "its container; give it the begin() of a vector.")
+
+
+def _sample(first: Any, last: Any, out: Any, wanted: Any, engine: Any) -> Any:
+    """``std::sample(first, last, out, n, g)``: ``n`` of the range's elements, as libc++ draws.
+
+    libc++ walks a forward range - which is what a vector's random-access iterator arrives
+    as, the narrower category converting - keeping each element when a
+    ``uniform_int_distribution`` over what is still unsampled lands below the count left
+    to take. A ``n`` larger than the range keeps every element.
+    """
+    from .random import uniform_int_distribution
+
+    owner, start, stop = _range_span(first, last, "sample")
+    at = int(start)
+    unsampled = (len(owner) if stop is None else int(stop)) - at
+    left = taken = min(int(wanted), unsampled)
+    write, where = _write_place(out, "sample")
+    while left:
+        unsampled -= 1
+        if int(uniform_int_distribution(0, unsampled)(engine)) < left:
+            write[where] = owner[at]
+            where, left = where + 1, left - 1
+        at += 1
+    return out + taken
+
+
+def _adjacent_difference(first: Any, last: Any, out: Any) -> Any:
+    """``std::adjacent_difference(first, last, out)``: the first element, then each step.
+
+    C++'s algorithm reads the element before the one it writes, so an output that is the
+    range itself - ``adjacent_difference(v.begin(), v.end(), v.begin())`` - is the idiom
+    that differences a vector in place, and every element is read before it is overwritten.
+    """
+    owner, start, stop = _range_span(first, last, "adjacent_difference")
+    values = [owner[at] for at in range(int(start), len(owner) if stop is None else int(stop))]
+    write, where = _write_place(out, "adjacent_difference")
+    if values:
+        write[where] = values[0]
+    for offset in range(1, len(values)):
+        write[where + offset] = values[offset] - values[offset - 1]
+    return out + len(values)
+
+
+def _back_inserter(container: Any) -> Any:
+    """``std::back_inserter(v)``: ``v`` itself, which the emitter appends to.
+
+    An insert iterator names the container it grows rather than a place inside it, and the
+    translator writes ``std::copy(..., std::back_inserter(v))`` as a copy into ``v``'s end
+    - see :func:`xrdroot.pycxx.std.strings.transformed` - so the value a macro that hands
+    one on evaluates to is the container.
+    """
+    return container
+
+
 class _Comparator:
     """``std::less<T>`` and its kin: a comparison a container or an algorithm is handed.
 
@@ -3215,6 +3280,7 @@ class _Namespace:
     uniform_real_distribution = _random.uniform_real_distribution
     uniform_int_distribution = _random.uniform_int_distribution
     exponential_distribution = _random.exponential_distribution
+    bernoulli_distribution = _random.bernoulli_distribution
     poisson_distribution = _random.poisson_distribution
     string = string
     wstring = string
@@ -3357,6 +3423,9 @@ class _Namespace:
     fill = staticmethod(_fill)
     generate = staticmethod(_generate)
     next_permutation = staticmethod(_next_permutation)
+    sample = staticmethod(_sample)
+    adjacent_difference = staticmethod(_adjacent_difference)
+    back_inserter = staticmethod(_back_inserter)
 
     def __repr__(self) -> str:
         return "<namespace std>"

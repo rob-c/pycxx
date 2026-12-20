@@ -394,9 +394,27 @@ def transformed(source: Any, start: Any, stop: Any, target: Any, at: Any, op: An
         count = (len(source) if stop is None else int(stop)) - int(start)
         ranges = (source, int(start)), (other, int(begin)), (target, int(at))
         return _combined(ranges, count, op)
+    if at is None:
+        return _appended(source, start, stop, target, op)
     if op is None and copied_at_once(source, int(start), stop, target, int(at)):
         return target
     return _each(source, start, stop, target, at, _same if op is None else op)
+
+
+def _appended(source: Any, start: Any, stop: Any, target: Any, op: Any) -> Any:
+    """``std::copy``/``std::transform`` into a ``std::back_inserter``: each item put at the end.
+
+    An insert iterator is no place in the container but the container itself, which grows
+    as the algorithm walks - so a copy onto a vector that already holds some is that vector
+    longer, not its first elements overwritten.
+    """
+    if isinstance(source, str):
+        items: list[Any] = [ord(letter) for letter in cstr(source)][int(start) : stop]
+    else:
+        items = list(source[int(start) : stop])
+    for item in items:
+        target.push_back(item if op is None else op(item))
+    return target
 
 
 def _each(source: Any, start: Any, stop: Any, target: Any, at: Any, op: Any) -> Any:

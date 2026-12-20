@@ -5,7 +5,8 @@ numbers are libc++'s: the Mersenne Twister of the standard (seeded 5489
 unless told), ``generate_canonical`` of two of its words for a double and of
 one for a float, ``uniform_real_distribution`` scaling that,
 ``normal_distribution`` by Marsaglia's polar method, keeping the second of each
-pair for the next call, and ``poisson_distribution`` as libc++ draws its counts.
+pair for the next call, ``poisson_distribution`` as libc++ draws its counts, and
+``bernoulli_distribution`` the canonical draw compared with its probability.
 Where libc++ writes ``a * b + c`` clang fuses it on arm64, the Mac ROOT's runs are
 compared on, so those steps are rounded once here too wherever the machine fuses
 (:func:`fmuladd`).
@@ -23,9 +24,9 @@ import numpy as np
 from .contraction import fmuladd as fmuladd
 from .contraction import fmuladdf as fmuladdf
 
-__all__ = ["default_random_engine", "mt19937", "normal_distribution", "random_device",
-           "uniform_real_distribution", "uniform_int_distribution", "exponential_distribution",
-           "poisson_distribution"]
+__all__ = ["bernoulli_distribution", "default_random_engine", "mt19937", "normal_distribution",
+           "random_device", "uniform_real_distribution", "uniform_int_distribution",
+           "exponential_distribution", "poisson_distribution"]  # fmt: skip
 
 #: The twister's word count, its shift, and the constants of its recurrence and tempering.
 N, M = 624, 397
@@ -166,9 +167,11 @@ class _FloatUniform(uniform_real_distribution):
 class uniform_int_distribution:
     """``std::uniform_int_distribution<T>(a, b)``: each integer of ``[a, b]`` alike likely.
 
-    The engine's word is scaled into the interval the way libstdc++/libc++ do it - one word
-    per draw, the whole range of the engine mapped onto ``b - a + 1`` values - so a stream of
-    draws is the same as C++'s for the same engine and seed.
+    libc++ masks as many of an engine word's low bits as the interval needs and rejects the
+    words the interval cannot hold, so a stream of draws is the same as C++'s for the same
+    engine and seed - one word per ``w`` bits, ``w`` being the bits ``b - a + 1`` takes. The
+    rejection is what keeps the answers even: an interval of ten out of sixteen cannot be
+    scaled, only refused.
     """
 
     def __init__(self, a: int = 0, b: int | None = None) -> None:
@@ -180,13 +183,18 @@ class uniform_int_distribution:
         return cls
 
     def __call__(self, engine: Any) -> int:
-        span = int(engine.max()) - int(engine.min()) + 1
         width = self._b - self._a + 1
-        if width >= span:  # C++ refuses rather than looping for ever
+        if width == 1:  # libc++ answers the one value without drawing at all
+            return self._a
+        if width > int(engine.max()) - int(engine.min()) + 1:  # C++ refuses rather than looping
             raise ValueError(f"uniform_int_distribution({self._a}, {self._b}) is wider than "
                              "the engine it draws from")
-        drawn = int(engine()) - int(engine.min())
-        return self._a + drawn * width // span
+        draws = _IndependentBits(engine, (width - 1).bit_length())
+        while True:
+            drawn = draws()
+            if drawn < width:
+                break
+        return self._a + drawn
 
     def a(self) -> int:
         return self._a
@@ -202,6 +210,66 @@ class uniform_int_distribution:
 
     def reset(self) -> None:
         """``reset``: nothing is kept between calls."""
+
+
+class _IndependentBits:
+    """libc++'s ``__independent_bits_engine``: ``w`` bits of the engine's words, a draw.
+
+    A word holds more bits than an interval needs, so the low ``w`` of them are masked off
+    - and the words whose masked value the interval cannot hold are drawn again, which is
+    what makes every answer equally likely. ``w`` bits take more than one word only when
+    ``w`` is wider than a word's share, so a narrow interval is one word a draw.
+    """
+
+    def __init__(self, engine: Any, wanted: int) -> None:
+        self._engine = engine
+        self._low = int(engine.min())
+        span = int(engine.max()) - self._low + 1
+        if span > 0x100000000:  # a 64-bit engine's whole span is not masked here
+            raise ValueError(f"a {type(engine).__name__}'s whole span is wider than this "
+                             "runtime's independent-bits engine keeps")
+        self._span = span
+        #: libc++'s ``__m``: the shift at which the span's own bits run out.
+        share = max(span.bit_length() - 1, 1)
+        self._words = wanted // share + (1 if wanted % share else 0)
+        self._w0 = wanted // self._words
+        kept = _multiple(self._span, self._w0)
+        if span - kept > kept // self._words:  # one word fewer would waste too many draws
+            self._words += 1
+            self._w0 = wanted // self._words
+            kept = _multiple(self._span, self._w0)
+        self._kept = kept
+        self._narrow = self._words - wanted % self._words
+        self._kept_wide = _multiple(self._span, self._w0 + 1)
+        self._mask0 = (1 << self._w0) - 1
+        self._mask1 = (1 << (self._w0 + 1)) - 1
+
+    def __call__(self) -> int:
+        drawn = 0
+        for _ in range(self._narrow):
+            drawn = _stacked(drawn, self._w0, self._some(self._kept, self._mask0))
+        for _ in range(self._words - self._narrow):
+            drawn = _stacked(drawn, self._w0 + 1, self._some(self._kept_wide, self._mask1))
+        return drawn
+
+    def _some(self, kept: int, mask: int) -> int:
+        """A word's low bits, drawn again until the value is one ``kept`` holds."""
+        while True:
+            word = int(self._engine()) - self._low
+            if word < kept:
+                return word & mask
+
+
+def _multiple(span: int, bits: int) -> int:
+    """``(span >> bits) << bits``: the largest multiple of ``2**bits`` the span holds."""
+    return 0 if bits >= 64 else (span >> bits) << bits
+
+
+def _stacked(drawn: int, bits: int, word: int) -> int:
+    """``word`` after ``drawn``'s ``bits`` - a value that has taken a whole word starts over."""
+    if bits >= 32:
+        return word
+    return ((drawn << bits) + word) & 0xFFFFFFFF
 
 
 class normal_distribution:
@@ -240,6 +308,37 @@ class normal_distribution:
 
     def reset(self) -> None:
         self._kept = None
+
+
+class bernoulli_distribution:
+    """``std::bernoulli_distribution(p)``: ``true`` with probability ``p``.
+
+    libc++ draws one ``uniform_real_distribution<double>`` of the default ``[0, 1)`` and
+    answers whether it is below ``p``, so this is the same draw of the same engine - which
+    is what a test that swaps two views according to the coin needs, since the same seed
+    must leave the same words for whatever draws next.
+    """
+
+    def __init__(self, probability: float = 0.5) -> None:
+        self._p = float(probability)
+
+    def __class_getitem__(cls, kind: Any) -> type:
+        return cls
+
+    def __call__(self, engine: Any) -> bool:
+        return canonical(engine) < self._p
+
+    def p(self) -> float:
+        return self._p
+
+    def min(self) -> bool:
+        return False
+
+    def max(self) -> bool:
+        return True
+
+    def reset(self) -> None:
+        """``reset``: nothing is kept between calls."""
 
 
 class exponential_distribution:
