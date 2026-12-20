@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import os as os
 import sys as sys
+from collections.abc import Callable as Callable
 from typing import Any as Any
 
 import numpy as np
@@ -178,11 +179,13 @@ class uniform_int_distribution:
         low = int(a)
         high = self._widest if b is None else int(b)
         self._a, self._b = min(low, high), max(low, high)
-        #: The engine this interval last drew from, and the independent-bits engine it draws
-        #: through: what decides how many words a draw takes is the interval and the
-        #: engine's span, and a fill loop makes millions of draws from one distribution.
-        #: Keeping it took a draw from 2.1 us to 0.8 us.
-        self._draws: tuple[Any, _IndependentBits] | None = None
+        #: The engine this interval last drew from, and what a draw from it is: one masked
+        #: word of the engine (a call of nothing, because it closes over the engine), or the
+        #: :class:`_IndependentBits` engine stepping through a draw of several. What decides
+        #: that is the interval and the engine's span, and a fill loop makes millions of
+        #: draws from one distribution: keeping it took a draw from 2.1 us to 0.8 us, and
+        #: writing the whole draw as one call took it to 0.2 us.
+        self._draws: tuple[Any, Callable[[], int] | None, _IndependentBits | None] | None = None
 
     #: The interval's other end when a macro names only one - C++'s ``b`` defaulting to the
     #: widest value of the ``T`` the class was subscripted with, which ``atomic<int>``'s
@@ -193,18 +196,43 @@ class uniform_int_distribution:
         return _spanned(kind)
 
     def __call__(self, engine: Any) -> int:
+        held = self._draws
+        if held is not None and held[0] is engine:
+            word = held[1]
+            if word is not None:
+                return word()
+            draws = held[2]
+            width = self._b - self._a + 1
+            while True:
+                drawn = draws()
+                if drawn < width:
+                    return self._a + drawn
+        return self._cold(engine)
+
+    def _cold(self, engine: Any) -> int:
+        """The first draw from an engine: the one that works out what the later draws are.
+
+        Its shapes are kept beside the engine, so this runs once per engine a distribution is
+        handed - and an interval too wide for the engine is refused here, every time, because
+        nothing is kept of a draw that could not be made.
+        """
+        self._draws = self._shapes(engine)
+        return self(engine)
+
+    def _shapes(self, engine: Any) -> tuple[Any, Callable[[], int] | None, _IndependentBits | None]:
+        """What a draw from this engine is: one masked word, or the bits engine of several.
+
+        C++ makes a draw in three steps - the words it takes, the bits each contributes, and
+        the rejection that keeps the answers even - and almost every draw in a program is one
+        word of an interval no word is refused for. That one is the engine's own word, masked
+        and added, and it is written as that arithmetic; only a draw of several words, or one
+        where a word can be refused, keeps the :class:`_IndependentBits` engine.
+        """
         width = self._b - self._a + 1
         if width == 1:  # libc++ answers the one value without drawing at all
-            return self._a
-        held = self._draws
-        if held is None or held[0] is not engine:
-            held = self._draws = (engine, self._independent(engine, width))
-        draws = held[1]
-        while True:
-            drawn = draws()
-            if drawn < width:
-                break
-        return self._a + drawn
+            return (engine, _constant(self._a), None)
+        bits = self._independent(engine, width)
+        return (engine, bits.single_word(self._a, width), bits)
 
     def _independent(self, engine: Any, width: int) -> _IndependentBits:
         """The independent-bits engine this interval draws through, made once per engine.
@@ -275,6 +303,28 @@ class _IndependentBits:
             drawn = _stacked(drawn, self._w0 + 1, self._some(self._kept_wide, self._mask1))
         return drawn
 
+    def single_word(self, base: int, width: int) -> Callable[[], int] | None:
+        """The whole draw as one masked word, or ``None`` when it is not one word.
+
+        A draw is one word of the engine's, with nothing in it ever refused twice, when its
+        ``w`` bits fit in one word, the engine's span is a whole number of ``2**w`` blocks,
+        and ``width`` is exactly the ``2**w`` those bits hold - so no masked value is ever
+        past the interval. A ``uint32_t`` interval over a 32-bit engine is that case, and so
+        is every interval of a power of two: libc++'s answer is then that word's low ``w``
+        bits plus the interval's start, and the whole draw is arithmetic on one call of the
+        engine - the shape a fill loop makes millions of.
+        """
+        if self._words != 1 or self._narrow != 1 or self._kept != self._span:
+            return None
+        if self._mask0 != width - 1:
+            return None
+        engine, low, mask = self._engine, self._low, self._mask0
+        if base == 0 and low == 0 and mask == 0xFFFFFFFF:
+            return engine.__call__  # every bit of the word is the draw, start to finish
+        if base == 0:
+            return lambda: (int(engine()) - low) & mask
+        return lambda: base + ((int(engine()) - low) & mask)
+
     def _some(self, kept: int, mask: int) -> int:
         """A word's low bits, drawn again until the value is one ``kept`` holds."""
         while True:
@@ -286,6 +336,11 @@ class _IndependentBits:
 def _multiple(span: int, bits: int) -> int:
     """``(span >> bits) << bits``: the largest multiple of ``2**bits`` the span holds."""
     return 0 if bits >= 64 else (span >> bits) << bits
+
+
+def _constant(value: int) -> Callable[[], int]:
+    """A draw that is the one value: an interval of one takes no word of the engine's."""
+    return lambda: value
 
 
 def _spanned(kind: Any) -> type:

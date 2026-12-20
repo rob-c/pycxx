@@ -291,3 +291,107 @@ def test_shuffle_swaps_the_place_libcxx_draws_for_each_element(capsys) -> None:
         "shuffled.C",
     )
     assert capsys.readouterr().out.split() == [str(n) for n in (4, 7, 5, 6, 8, 3, 0, 1, 9, 2)]
+
+
+def test_an_unranged_int_distribution_draws_the_engines_word_where_nothing_is_refused() -> None:
+    """A whole ``uint32_t`` interval over a 32-bit engine is the draw libc++ makes of the
+    engine's own word: ``w`` bits of a 32-bit span, every value the interval holds. So it
+    spends one word, and that word, rather than stepping through an engine of its own - the
+    shape ROOT's ``ntuple_extended`` makes fifty million of. A masked interval whose bits
+    hold it exactly is the same one word, masked."""
+    from pycxx.std import random
+
+    class Counter:
+        """An engine of three known words, counting the ones it spends."""
+
+        def __init__(self) -> None:
+            self.words = [0xFFFFFFFF, 0x0000002A, 0x80000000]
+            self.drawn = 0
+
+        def __call__(self) -> int:
+            self.drawn += 1
+            return self.words.pop(0)
+
+        @staticmethod
+        def min() -> int:
+            return 0
+
+        @staticmethod
+        def max() -> int:
+            return 0xFFFFFFFF
+
+    engine = Counter()
+    whole = random.uniform_int_distribution["unsigned int"]()
+    assert [whole(engine) for _ in range(3)] == [0xFFFFFFFF, 0x2A, 0x80000000]
+    assert engine.drawn == 3, "one word a draw, and no word drawn again"
+
+    engine = Counter()
+    eight = random.uniform_int_distribution(0, 7)
+    assert [eight(engine) for _ in range(3)] == [7, 2, 0], "the word's low three bits"
+    assert engine.drawn == 3
+
+
+def test_a_sequence_of_integers_hands_its_pack_to_the_template_that_takes_one(capsys) -> None:
+    """``f(model, 0, std::make_integer_sequence<int, 4>{})`` of ``template <int... N> f(T&,
+    int, std::integer_sequence<int, N...>)``: the pack is the *type* of the third argument,
+    so ``N`` is ``0, 1, 2, 3`` and the object itself is never read. ``std::index_sequence``
+    and ``std::make_index_sequence`` are the same ``integer_sequence`` over ``size_t``. The
+    numbers are Apple clang's run of this program."""
+    run_source(
+        HEADERS
+        + """
+        template <int... N>
+        static void generated(int first, std::integer_sequence<int, N...>)
+        {
+            printf("%d ", (0 + ... + (N + first)));
+        }
+
+        template <std::size_t... N>
+        static void indexed(int first, std::index_sequence<N...>)
+        {
+            printf("%d ", (0 + ... + (int(N) + first)));
+        }
+
+        void sequences()
+        {
+            generated(0, std::make_integer_sequence<int, 4>{});
+            printf("\\n");
+            generated(10, std::integer_sequence<int, 2, 5, 9>{});
+            printf("\\n");
+            indexed(1, std::make_index_sequence<3>{});
+            printf("\\n");
+            auto kept = std::make_integer_sequence<int, 3>{};
+            generated(100, kept);
+            printf("\\n");
+        }
+        """,
+        "sequences.C",
+    )
+    # The four calls' sums: 0+1+2+3, then 12+15+19, then 1+2+3, then 100+101+102.
+    assert capsys.readouterr().out.split() == ["6", "46", "6", "303"]
+
+
+def test_a_pack_the_call_wrote_no_arguments_for_is_filled_by_the_arguments(capsys) -> None:
+    """A call that writes no ``<...>`` leaves its pack to the arguments: it is not bound to
+    none of them. ``f(3, std::integer_sequence<int, 7, 8>{})`` is ``N`` being ``7, 8``, and
+    a call that writes a pack which the argument then contradicts is still no call."""
+    run_source(
+        HEADERS
+        + """
+        template <int... N>
+        static void counted(std::integer_sequence<int, N...>)
+        {
+            printf("%d ", (0 + ... + N));
+        }
+
+        void packs()
+        {
+            counted<7, 8>(std::integer_sequence<int, 7, 8>{});
+            printf("\\n");
+            counted(std::integer_sequence<int, 1, 2, 3>{});
+            printf("\\n");
+        }
+        """,
+        "packs.C",
+    )
+    assert capsys.readouterr().out.split() == ["15", "6"]
