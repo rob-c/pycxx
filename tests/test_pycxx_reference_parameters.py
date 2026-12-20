@@ -13,9 +13,9 @@ from pycxx import run_source, translate
 
 
 def test_a_template_parameter_passed_on_as_a_reference_reaches_the_callee(capsys) -> None:
-    """``increment__float`` hands ``value`` over, not ``value.value``: ``rollover`` takes
-    ``float &``, and the four cases of ROOT's ``BulkApiMultiple`` that read a ``float`` or a
-    ``double`` branch stopped at ``'float' object has no attribute 'value'`` for it.
+    """``increment__float`` hands ``value`` over, not ``value.value``, and to ``rollover``'s
+    ``float &`` itself: the four cases of ROOT's ``BulkApiMultiple`` that read a ``float``
+    or a ``double`` branch stopped at ``'float' object has no attribute 'value'`` for it.
 
     The template is declared first, as ROOT's own ``BulkApiMultiple.cxx`` declares it: the
     set of declarations a call is measured against then begins with one whose ``T &`` says
@@ -35,7 +35,7 @@ def test_a_template_parameter_passed_on_as_a_reference_reaches_the_callee(capsys
     }
     """
     python = translate(source, "r.C")
-    assert "def increment__float(ev, value):\n    if not rollover(ev, value):" in python
+    assert "def increment__float(ev, value):\n    if not rollover__2(ev, value):" in python
     run_source(source, "r.C")
     assert capsys.readouterr().out == "5.000000\n"
 

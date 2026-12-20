@@ -196,6 +196,19 @@ def _costs(params: list[Any], given: list[CType | None]) -> list[int] | None:
     return costs
 
 
+def _sole_best(ranked: list[tuple[list[int], Function]]) -> Function | None:
+    """The one function whose conversion ranks are as good as every other's, or ``None``
+    where none is or two tie: C++ refuses a call two candidates rank alike for."""
+    best = [
+        func
+        for costs, func in ranked
+        if all(
+            each <= mine for other, _ in ranked for each, mine in zip(costs, other, strict=False)
+        )
+    ]
+    return best[0] if len(best) == 1 else None
+
+
 def _more_specialised(func: Function) -> int:
     """How much of its parameters a template fixes, for the partial ordering that chooses
     among template overloads which all deduce: ``vector<NestedCont>&`` fixes more of its
@@ -288,20 +301,39 @@ class TemplateEmitter(ClassEmitter):
         candidate at all, and one that needs a conversion the ordinary function does not
         leaves the call the template's, as ``name(1)`` of ``name(double)`` beside
         ``template <class T> name(T)`` is."""
-        known = self.program.templates.arguments
-        ordinary = [
-            func
+        return self._ordinary_taking(funcs, given) is not None
+
+    def _ordinary_taking(
+        self, funcs: list[Function], given: list[CType | None]
+    ) -> Function | None:
+        """The ordinary function a call of the arguments ``given`` is C++'s, among a name's
+        templates and its ordinary functions: the one whose conversion of every argument is
+        no worse than any other ordinary function's and than the template's that would make
+        the call - ``None`` where the template is the better match, or where two ordinary
+        functions tie.
+
+        Naming it here is what makes the call its own function's - ``increment__1(ev,
+        value)`` rather than the run's dispatcher, which answers the same function for
+        seven microseconds a call where the call itself costs thirty nanoseconds."""
+        templates = [func for func in funcs if _is_template(func)]
+        if not templates:
+            return None
+        ranked = [
+            (costs, func)
             for func in funcs
             if not _is_template(func) and func.specialises is None and _fits(func, given)
+            if (costs := _costs(func.params, given)) is not None
         ]
-        templates = [func for func in funcs if _is_template(func)]
-        for func in ordinary:
-            mine = _costs(func.params, given)
-            if mine is None:
-                continue
-            if all(self._no_better(mine, known, given, one) for one in templates):
-                return True
-        return False
+        chosen = _sole_best(ranked)
+        if chosen is None:
+            return None
+        mine = _costs(chosen.params, given)
+        if mine is None:
+            return None
+        known = self.program.templates.arguments
+        if all(self._no_better(mine, known, given, one) for one in templates):
+            return chosen
+        return None
 
     def _no_better(
         self,
@@ -382,15 +414,26 @@ class TemplateEmitter(ClassEmitter):
         """Resolve a known arithmetic overload or request a concrete template instance.
 
         The selected body and its parameters together tell the call which conversions
-        to apply. The runtime still chooses calls with unknown argument types.
+        to apply. The runtime still chooses calls with unknown argument types - and a
+        name that declares templates as well as ordinary functions, where C++'s answer
+        is the ordinary one, is written as that function's own call when its conversion
+        ranks say so.
         """
-        if symbol is not None and symbol.kind == "function" and func.targs is None:
-            funcs = self.function_named(symbol)
+        funcs = (
+            self.function_named(symbol)
+            if symbol is not None and symbol.kind == "function" and func.targs is None
+            else []
+        )
+        if funcs:
             chosen = self.arithmetic_overload(symbol, node, funcs)
             if chosen is not None:
                 return dict(_ordered(symbol.py, funcs))[chosen], chosen
         given = [self.typeof(arg) for arg in node.args]
         template = self._template_of(func, symbol, given)
+        if template is None and funcs:
+            chosen = self._ordinary_taking(funcs, given)
+            if chosen is not None:
+                return dict(_ordered(symbol.py, funcs))[chosen], chosen
         bindings = self._bindings(func, node, template) if template is not None else None
         if template is None or bindings is None:
             return None

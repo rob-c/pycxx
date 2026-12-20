@@ -219,3 +219,30 @@ def test_an_ordinary_function_beats_the_template_that_converts_just_as_it_does(
     # A float binds no ``bool &``, so the template is that call's, and its own call of
     # ``rollover`` reaches the ordinary float overload past the template beside it.
     assert "increment__float(3, real)" in python
+
+
+def test_a_call_the_ordinary_function_takes_is_that_functions_own_and_not_the_dispatcher(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The rank that says which function is the call's also says how to write it: as that
+    function's own name, ``increment__1``, not the run's ``increment``, which compares
+    every candidate against the arguments an entry - 7.3 microseconds a call against 33
+    nanoseconds, a fill loop's whole budget.
+    """
+    code = r"""
+    #include <cstdio>
+    template <typename T> void increment(long ev, T &value) { value = value + 2; }
+    void increment(long, bool &value) { value = !value; }
+    void increment(long, float &value) { value = 0.5f; }
+    int prog()
+    {
+       bool flag = true;
+       increment(1, flag);
+       printf("%d\n", (int)flag);
+       return 0;
+    }
+    """
+    python = translate(code, "prog.C")
+    assert "increment__1(1, flag)" in python
+    run_source(code, "prog.C")
+    assert capsys.readouterr().out == "0\n"
