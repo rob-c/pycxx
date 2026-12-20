@@ -1009,13 +1009,24 @@ class StmtEmitter(CallEmitter):
         found = self.typeof(node)
         text = self.value(node)
         if isinstance(node, InitList):
-            return text, None
+            return text, self._one_element(node)
         if found is not None and (found.is_array or found.is_pointer):
             return text, found.element()
         if found is not None and self._library_container(found):
             first = found.args[0]
             return text, first if isinstance(first, CType) else None
         return f"iterate({text})", None
+
+    def _one_element(self, node: InitList) -> CType | None:
+        """The one type every item of a braced list is, which C++ deduces as its elements':
+        ``for (auto &&r : {a, b, c})`` of three of one class is three of that class. ``None``
+        where they differ, or where one of them is of a type the translation does not know."""
+        found = [self.typeof(item) for item in node.items]
+        if not found or any(each is None for each in found):
+            return None
+        one = found[0]
+        assert one is not None
+        return one if all(each is not None and each.name == one.name for each in found) else None
 
     def _library_container(self, found: CType) -> bool:
         """A ``std::vector<T>`` and its like, which Python iterates - not a map, whose entries
