@@ -178,6 +178,23 @@ def test_a_uniform_int_distribution_masks_and_rejects_as_libcxx_does() -> None:
     assert draws[1, 100] == [48, 69, 26, 68, 84, 24, 93, 58]
 
 
+def test_a_distribution_draws_from_whichever_engine_it_is_handed() -> None:
+    """The words a draw takes are worked out once, from the interval and the engine's own
+    span, and kept beside the engine they were worked out for. A distribution handed a
+    second engine therefore draws the second's words - each stream unchanged, and unchanged
+    by being interleaved with the other."""
+    from pycxx.std import random
+
+    alone = {}
+    for seed in (7, 9):
+        alone[seed] = [random.uniform_int_distribution(0, 9)(random.mt19937(seed))]
+    engine_a, engine_b = random.mt19937(7), random.mt19937(9)
+    spread = random.uniform_int_distribution(0, 9)
+    interleaved = [spread(engine_a) if turn % 2 == 0 else spread(engine_b) for turn in range(2)]
+    assert interleaved[0] == alone[7][0] == 4, "the first engine's word, drawn first"
+    assert interleaved[1] == alone[9][0] == 5, "the second engine's word, not the first's again"
+
+
 def test_a_one_value_interval_draws_nothing_and_a_wider_one_is_refused() -> None:
     """An interval of one value is that value, without a word spent of the engine's stream -
     libc++ hands it back - and one wider than the engine is refused rather than looping."""
