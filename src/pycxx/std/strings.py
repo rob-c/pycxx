@@ -32,6 +32,7 @@ __all__ = [
     "strlen",
     "strcmp",
     "strncmp",
+    "memcmp",
     "strcasecmp",
     "strstr",
     "strchr",
@@ -154,6 +155,35 @@ def strcmp(a: Any, b: Any) -> int:
 
 def strncmp(a: Any, b: Any, count: int) -> int:
     return _compare(cstr(a)[: int(count)], cstr(b)[: int(count)])
+
+
+def memcmp(a: Any, b: Any, count: Any) -> int:
+    """C's ``memcmp``: the first of ``count`` bytes that differ, ``a``'s as an unsigned
+    character minus ``b``'s - or zero where none does.
+
+    Not ``strcmp``'s question: a ``std::string``, a ``char[]`` and the memory ``new char[n]``
+    hands out all hold bytes, and a NUL in them is a byte like any other. A ``str``'s
+    characters are the bytes, one for one (:mod:`.buffers`), and a buffer's are its array's.
+    """
+    limit = int(count)
+    left, right = _bytes_of(a)[:limit], _bytes_of(b)[:limit]
+    for one, other in zip(left, right, strict=False):
+        if one != other:
+            return one - other
+    return 0
+
+
+def _bytes_of(value: Any) -> bytes:
+    """The bytes a value of memory or text holds: a buffer's own array, or the one-for-one
+    text a ``str`` is."""
+    if isinstance(value, str):
+        return value.encode("latin-1", "replace")
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    held = getattr(value, "value", value)  # a cell, whose value is the string it stands for
+    if isinstance(held, str):
+        return held.encode("latin-1", "replace")
+    return held.tobytes()  # a buffer's own bytes, whichever width the array was made of
 
 
 def strcasecmp(a: Any, b: Any) -> int:

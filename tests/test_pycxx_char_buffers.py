@@ -362,3 +362,23 @@ int main() {{
 }}
 '''
     assert run(tmp_path, capsys, body) == "4 6 0 127 128 255 0 0\n"
+
+
+def test_bytes_are_compared_as_the_unsigned_characters_they_are(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``memcmp`` - ``<cstring>``'s, which ROOT's ``ntuple_exporter`` and its field tests
+    compare written pages with. Its answer is the first two bytes that differ, as unsigned
+    characters, and a ``std::string``'s characters are bytes here one for one."""
+    body = """
+#include <string>
+int main() {
+   char name[8] = "abc";
+   std::string s = "abd";
+   const char *p = "abc";
+   printf("%d %d %d %d\\n", memcmp(name, p, 3), memcmp(name, s.data(), 3),
+          memcmp(p, "abc", 3), memcmp(name, s.data(), 2));
+   return 0;
+}
+"""
+    assert run(tmp_path, capsys, body) == "0 -1 0 0\n"
