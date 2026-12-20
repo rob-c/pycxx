@@ -202,3 +202,27 @@ def test_a_one_value_interval_draws_nothing_and_a_wider_one_is_refused() -> None
     assert random.uniform_int_distribution(7, 7)(engine) == 7 and engine.drawn == 0
     with pytest.raises(ValueError, match="wider than the engine"):
         random.uniform_int_distribution(0, 2**70)(random.default_random_engine())
+
+
+def test_the_first_and_last_element_of_a_vector_are_written_through_their_name(
+    capsys,
+) -> None:
+    """``v.front() = x`` and ``v.back() = x``: ``front`` and ``back`` answer the element
+    itself, which C++ writes through - ROOT's snapshot test sets the first entry of the
+    differences it compares that way."""
+    run_source(
+        HEADERS
+        + """
+        void ends() {
+            std::vector<float> target(3, 1.f);
+            target.front() = 5.f;
+            target.back() = 7.f;
+            printf("%g %g %g\\n", target[0], target[1], target[2]);
+            std::vector<int> counted{1, 2, 3};
+            counted.front() += 10;
+            printf("%d %d\\n", counted[0], counted[1]);
+        }
+        """,
+        "ends.C",
+    )
+    assert capsys.readouterr().out.split() == ["5", "1", "7", "11", "2"]

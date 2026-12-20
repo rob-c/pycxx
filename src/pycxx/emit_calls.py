@@ -1425,8 +1425,9 @@ class CallEmitter(ExprEmitter):
         if isinstance(func, Member):
             self._own_reference(func.obj, f"its method {func.name}", target)
             obj = self.value(func.obj)
-            if self._element_method(func, target):
-                return f"ItemRef({obj}, {self.value(target.args[0])})"
+            at = self._element_at(func, target)
+            if at is not None:
+                return f"ItemRef({obj}, {at})"
             return f"CallRef({obj}, {args}, {func.name!r})"
         self._own_reference(func, "its operator()", node)
         if isinstance(func, Name) and self._names_class(func):
@@ -1437,15 +1438,29 @@ class CallEmitter(ExprEmitter):
         """``obj.m(args) = v``: an element for ``at``, else through the runtime's ``Set``/copy."""
         self._own_reference(func.obj, f"its method {func.name}", target)
         obj = self.value(func.obj)
-        if self._element_method(func, target):
-            return f"set_item({obj}, {self.value(target.args[0])}, {value})"
+        at = self._element_at(func, target)
+        if at is not None:
+            return f"set_item({obj}, {at}, {value})"
         return f"assign_method({obj}, {func.name!r}, {args}, {value})"
 
     def _element_method(self, func: Member, target: Call) -> bool:
         """``v.at(i)`` or a reader's ``At(i)``: an element of the object, stored as one."""
+        return self._element_at(func, target) is not None
+
+    def _element_at(self, func: Member, target: Call) -> str | None:
+        """The element an accessor names, as an index: ``at(i)``, and ``front()``/``back()``.
+
+        C++'s ``front`` and ``back`` answer the element itself, so ``v.front() = x`` writes
+        into the vector - which is what ROOT's own snapshot test does to the first of the
+        differences it compares - and so does a compound assignment through either.
+        """
         reader = self.reader_method(func, "array")
         at_reader = func.name == "At" and reader is not None and reader.scalar
-        return (func.name == "at" or at_reader) and len(target.args) == 1
+        if (func.name == "at" or at_reader) and len(target.args) == 1:
+            return self.value(target.args[0])
+        if target.args:
+            return None
+        return {"front": "0", "back": "-1"}.get(func.name)
 
     def _names_class(self, func: Name) -> bool:
         symbol = self.symbol(func)
