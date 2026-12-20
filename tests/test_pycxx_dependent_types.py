@@ -79,3 +79,44 @@ def test_a_member_of_a_type_named_outright_is_kept_as_that_member(
     """
     run_source(source, "named.C")
     assert capsys.readouterr().out == "5\n"
+
+
+def test_a_size_of_a_dependent_member_type_defers_to_the_instance() -> None:
+    """``sizeof(typename T::ValueType)`` inside a class template is the size of whatever the
+    argument's member is - a value only an instance can give, so the body written for the
+    template's stand-in defers it, as ``sizeof(T)`` of the parameter already did.
+
+    ROOT's ntuple tests' ``SimpleCollectionProxy`` writes exactly it - the increment of the
+    collection it proxies - and it is what made the whole of that class template a stand-in
+    refusing its uses: ``ntuple_type_name``'s ``TypeNameNormalizationByName``.
+    """
+    from pycxx import translation
+
+    made = translation(
+        """
+        template <class T> struct Proxy {
+          unsigned long step() const { return sizeof(typename T::ValueType); }
+        };
+        """
+    ).python
+    assert "sizeof_unresolved('T::ValueType')" in made
+
+
+def test_an_instance_of_it_sizes_the_member_the_argument_holds() -> None:
+    """An instance is translated with its argument in, so the size it writes is the member's -
+    ``sizeof(int)`` here. The template's stand-in keeps the deferral, which no use of an
+    instance reaches."""
+    from pycxx import translate
+
+    made = translate(
+        """
+        struct V { using ValueType = int; };
+        template <class T> struct Proxy {
+          using Value_t = typename T::ValueType;
+          unsigned long step() const { return sizeof(typename T::ValueType); }
+        };
+        unsigned long t() { Proxy<V> p; return p.step(); }
+        """
+    )
+    assert "class Proxy__V" in made
+    assert "return 4" in made

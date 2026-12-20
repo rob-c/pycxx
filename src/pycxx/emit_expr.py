@@ -1557,13 +1557,24 @@ class ExprEmitter(NameEmitter):
             if untyped and not node.alignment and self._sized_at_run(node.operand):
                 return f"sizeof_value({self.value(node.operand)[0]})", P.ATOM
             what = "alignof" if node.alignment else "sizeof"
-            if ctype is not None and ctype.name in self.class_template_names:
-                # A class template's own parameter, in the body written for its stand-in:
-                # every instance has the argument substituted, so this is dead code that
-                # names what only an instance can size and refuses if it is ever reached.
+            if ctype is not None and self._depends_on_a_parameter(ctype.name):
+                # A class template's own parameter - or a type of one's, ``typename
+                # T::ValueType`` - in the body written for its stand-in: every instance has
+                # the argument substituted, so this is dead code that names what only an
+                # instance can size and refuses if it is ever reached.
                 return f"{what}_unresolved({ctype.name!r})", P.POSTFIX
             raise self.refuse(f"{what} of a type whose size this translator does not know", node)
         return str(found[1] if node.alignment else found[0]), P.ATOM
+
+    def _depends_on_a_parameter(self, name: str) -> bool:
+        """Is a type one no instance knows as the template's stand-in is written - a parameter
+        of the class template's own, ``T``, or a type a member of it names,
+        ``typename T::ValueType``?
+
+        Both are the stand-in's to defer: an instance is written with its argument in, and
+        where the member is not known then either, C++ is no better off.
+        """
+        return name in self.class_template_names or name.split("::")[0] in self.class_template_names
 
     def _sized_at_run(self, operand: Any) -> bool:
         """Is ``sizeof``'s operand a parameter the translation left untyped - a generic

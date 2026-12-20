@@ -438,25 +438,26 @@ def uninstantiated(template: str, why: str) -> None:
 
 
 def sizeof_unresolved(parameter: str) -> int:
-    """``sizeof(T)`` of a template parameter, in the body written for the template's stand-in.
+    """``sizeof`` of a template parameter - or of a type one of its members names,
+    ``typename T::ValueType`` - in the body written for the template's stand-in.
 
     Every instance of the template is translated with its argument in, so an instance sizes
     the real type; the stand-in is what is left where nothing gave the template arguments,
-    and asking it is refused here, naming the parameter.
+    and asking it is refused here, naming what could not be sized.
     """
     raise Refusal(
-        f"sizeof of the template parameter {parameter}, which the template's own body cannot "
-        "name: each instance is translated with its argument in, and a use of the template "
-        "without arguments is what this is"
+        f"sizeof of {parameter}, which the template's own body cannot name: each instance is "
+        "translated with its argument in, and a use of the template without arguments is "
+        "what this is"
     )
 
 
 def alignof_unresolved(parameter: str) -> int:
-    """``alignof(T)`` of a template parameter, refused as :func:`sizeof_unresolved` is."""
+    """``alignof`` of a template parameter, refused as :func:`sizeof_unresolved` is."""
     raise Refusal(
-        f"alignof of the template parameter {parameter}, which the template's own body cannot "
-        "name: each instance is translated with its argument in, and a use of the template "
-        "without arguments is what this is"
+        f"alignof of {parameter}, which the template's own body cannot name: each instance is "
+        "translated with its argument in, and a use of the template without arguments is "
+        "what this is"
     )
 
 
