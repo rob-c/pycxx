@@ -330,9 +330,12 @@ class TypeParser(Cursor):
                 return ctype
 
     def dimensions(self, ctype: CType) -> CType:
-        """The ``[N][M]`` after a declarator's name."""
+        """The ``[N][M]`` after a declarator's name - never the ``[[`` of an attribute, which
+        C++ tells from a subscript by the second bracket and which
+        :meth:`~.parse_stmt.StmtParser.attributes` passes over."""
         dims: list[Any] = []
-        while self.accept("["):
+        while self.at_("[") and not self.peek(1).is_("["):
+            self.take()
             dim = None if self.at_("]") else self.constant()
             literal = getattr(dim, "kind", None) == "int"
             dims.append(dim.value if literal else dim)  # type: ignore[union-attr]
@@ -350,13 +353,19 @@ class TypeParser(Cursor):
             self.take()
             name = self.identifier()
             self.expect(")")
-            return name, replace(self.dimensions(ctype), reference=True)
+            ctype = replace(self.dimensions(ctype), reference=True)
+            self.attributes()
+            return name, ctype
         if self.at_("("):
             fp = self.trial(lambda: self._function_pointer(abstract=False))
             if fp is not None:
                 return fp, CType("function", callable=True)
         name = self.identifier()
-        return name, self.dimensions(ctype)
+        ctype = self.dimensions(ctype)
+        # ``int x [[maybe_unused]]``: an attribute after the declarator, which says nothing
+        # a translation does - and which a declaration's owner need not know of.
+        self.attributes()
+        return name, ctype
 
     def _function_pointer(self, abstract: bool) -> str:
         """``(*name)(params)``, ``(Class::*name[N])(params) const``, or ``(name)(params)``."""
