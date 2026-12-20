@@ -64,7 +64,9 @@ from pycxx.std.objects import none_of_range as none_of_range
 from pycxx.std.objects import pointee as pointee
 from pycxx.std.objects import postinc as postinc
 from pycxx.std.objects import preinc as preinc
+from pycxx.std.objects import remove_if_range as remove_if_range
 from pycxx.std.objects import remove_range as remove_range
+from pycxx.std.objects import removed_text as removed_text
 from pycxx.std.objects import replace_if_range as replace_if_range
 from pycxx.std.objects import replace_range as replace_range
 from pycxx.std.objects import reverse_range as reverse_range
@@ -129,6 +131,8 @@ __all__ = [
     "find_range",
     "lower_bound_range",
     "none_of_range",
+    "remove_if_range",
+    "removed_text",
     "remove_range",
     "stepped_iterator",
     "unique_range",

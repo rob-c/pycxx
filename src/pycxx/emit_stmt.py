@@ -1266,6 +1266,12 @@ class StmtEmitter(CallEmitter):
             self._smart_swap(func.obj, expr.args[0], expr)
             return True
         target = self.value(func.obj)
+        erased = self._string_erase_removal(owner, target, func, expr)
+        if erased is not None:
+            if isinstance(func.obj, Name):
+                self.assigned(self.symbol(func.obj))
+            self.out.line(erased, expr.where)
+            return True
         args = [self.value(arg) for arg in expr.args]
         dialect = active().member_statement
         line = dialect(self, owner, target, func.name, args) if dialect is not None else None
@@ -1281,6 +1287,35 @@ class StmtEmitter(CallEmitter):
             self.assigned(self.symbol(func.obj))
         self.out.line(line, expr.where)
         return True
+
+    def _string_erase_removal(
+        self, owner: CType, target: str, func: Member, expr: Call
+    ) -> str | None:
+        """``s.erase(remove_if(s.begin(), s.end(), test), s.end())``: the idiom as the text it
+        leaves.
+
+        A ``std::string`` here holds Python's ``str``, which no compaction reaches in place:
+        the erase can only be written where the compaction is, as the characters the test
+        holds of taken out. C++'s own std::string idiom is this and nothing else - the
+        erasure runs from the range's new end to the old, which leaves the kept text.
+        """
+        if not owner.is_string or owner.dims or func.name != "erase" or len(expr.args) != 2:
+            return None
+        removal = expr.args[0]
+        if not (isinstance(removal, Call) and isinstance(removal.func, Name)):
+            return None
+        if removal.func.last not in ("remove_if", "remove") or len(removal.args) != 3:
+            return None
+        if not all(_same_string(each, target, self) for each in (*removal.args[:2], expr.args[1])):
+            return None
+        if not isinstance(removal.args[0], Call) or not isinstance(expr.args[1], Call):
+            return None
+        if removal.args[0].func.name != "begin" or expr.args[1].func.name != "end":
+            return None  # the whole of the string is what the text form can leave
+        tested = self.value(removal.args[2])
+        if removal.func.last == "remove":
+            tested = f"lambda character: character == ({tested})"
+        return f"{target} = removed_text({target}, {tested})"
 
     def _smart_swap(self, left: Expr, right: Expr, expr: Call) -> None:
         """``p.swap(q)``: the object each holder holds goes to the other.
@@ -1353,6 +1388,15 @@ def _storable(text: str) -> bool:
 
 #: How a changed member refuses the shapes the kit does not write: the reason, and the refusal.
 Refuser = Callable[[str], Refusal]
+
+
+def _same_string(expr: Expr, target: str, emitter: Any) -> bool:
+    """Is ``expr`` a position of the string ``target`` names - ``s.begin()``, ``s.end()``?"""
+    return (
+        isinstance(expr, Call)
+        and isinstance(expr.func, Member)
+        and emitter.value(expr.func.obj) == target
+    )
 
 
 def _given_away_name(expr: Expr) -> Name | None:

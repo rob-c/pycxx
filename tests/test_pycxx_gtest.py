@@ -170,3 +170,36 @@ def test_unordered_elements_are_matches_the_elements_in_any_order() -> None:
     assert one.describe() == "has 1 element that is equal to 7"
     assert UnorderedElementsAre().describe() == "is empty"
     assert UnorderedElementsAre().matches([])
+
+
+#: An unordered container of enumerators, compared with the matchers gmock names them by.
+UNORDERED = r"""
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <string>
+#include <unordered_set>
+
+enum class Kind { kSplitInt64, kSplitReal32, kSplitIndex64 };
+
+TEST(Unordered, TypesInAnyOrder)
+{
+   std::unordered_set<Kind> types{Kind::kSplitInt64, Kind::kSplitReal32, Kind::kSplitIndex64};
+   EXPECT_THAT(types, testing::UnorderedElementsAre(Kind::kSplitInt64, Kind::kSplitReal32,
+                                                    Kind::kSplitIndex64));
+}
+
+TEST(Unordered, WhitespaceStripped)
+{
+   std::string text = " Split Int64 | 3 ";
+   std::string type = text.substr(0, text.find('|'));
+   type.erase(remove_if(type.begin(), type.end(), isspace), type.end());
+   EXPECT_EQ("SplitInt64", type);
+}
+"""
+
+
+def test_a_program_compares_an_unordered_container_of_enumerators_with_matchers(
+    tmp_path, capsys
+) -> None:
+    assert run_program([_written(tmp_path, "unordered_test.cxx", UNORDERED)], use_cache=False) == 0
+    assert "[  PASSED  ] 2 tests." in capsys.readouterr().out

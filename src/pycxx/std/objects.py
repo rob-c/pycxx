@@ -73,6 +73,8 @@ __all__ = [
     "upper_bound_range",
     "binary_search_range",
     "remove_range",
+    "remove_if_range",
+    "removed_text",
     "stepped_iterator",
     "unique_range",
     "clamp",
@@ -1202,6 +1204,31 @@ def remove_range(container: Any, start: Any, stop: Any, value: Any) -> int:
             container[kept] = container[index]
             kept += 1
     return kept
+
+
+def remove_if_range(container: Any, start: Any, stop: Any, predicate: Any) -> int:
+    """``std::remove_if(begin, end, pred)``: the elements ``pred`` holds of compacted away and
+    the range's new length answered - in place as ``std::remove`` compacts, since the two are
+    one algorithm of libc++'s with a value or a test to keep by.
+    """
+    end = len(container) if stop is None else int(stop)
+    kept = int(start)
+    for index in range(int(start), end):
+        if not predicate(container[index]):
+            container[kept] = container[index]
+            kept += 1
+    return kept
+
+
+def removed_text(text: Any, test: Any) -> str:
+    """``std::remove_if`` over the whole of a ``std::string``, as the text it leaves.
+
+    A string here is Python's ``str``, which no compaction reaches in place, so the one way
+    to write ``s.erase(remove_if(s.begin(), s.end(), test), s.end())`` is the string the
+    idiom makes of it: the characters the test holds of taken out. ``test`` is given the
+    character as C++'s ``char`` is - the number, as ``<cctype>``'s questions are asked.
+    """
+    return "".join(char for char in str(text) if not test(ord(char)))
 
 
 def unique_range(container: Any, start: Any, stop: Any) -> int:

@@ -898,6 +898,15 @@ class CallEmitter(ExprEmitter):
         container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
         return f"remove_range({container}, {start}, {stop}, {self.value(node.args[2])})", P.POSTFIX
 
+    def _remove_if(self, func: Name, node: Call) -> Out | None:
+        """``std::remove_if(first, last, pred)``: the elements the test holds of compacted
+        away, the new length answered - one pass, as ``std::remove``'s value test is."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::remove_if with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return (f"remove_if_range({container}, {start}, {stop}, {self.value(node.args[2])})",
+                P.POSTFIX)
+
     def _unique(self, func: Name, node: Call) -> Out | None:
         """``std::unique(first, last)``: the equal neighbours compacted, the new length answered."""
         if len(node.args) != 2:
@@ -1179,6 +1188,7 @@ class CallEmitter(ExprEmitter):
         "upper_bound": _bound,
         "binary_search": _binary_search,
         "remove": _remove,
+        "remove_if": _remove_if,
         "unique": _unique,
         "clamp": _clamp,
         "next": _step,
