@@ -20,6 +20,7 @@ from typing import Any as Any
 from typing import ClassVar as ClassVar
 
 from .base import P as P
+from .ctype import STRINGS as STRINGS
 from .ctype import CType as CType
 from .dialect import active as active
 from .emit_calls import CallEmitter as CallEmitter
@@ -1431,6 +1432,10 @@ def _changing_statement(
         return f"{target} = None"
     if owner.is_string and not owner.dims:
         return _string_statement(target, name, args, refuse, exprs, typed)
+    if owner.pointer == 1 and owner.name in STRINGS and not owner.dims:
+        # ``p->clear()`` of a ``std::string *``: the kit keeps the string in the cell ``p``
+        # is, so changing it is writing the cell - ``p.value = ''`` - as ``p->size()`` reads it.
+        return _string_statement(f"{target}.value", name, args, refuse, exprs, typed)
     return None
 
 

@@ -77,3 +77,23 @@ def test_npos_wraps_over_every_operation_a_size_t_counts_with() -> None:
     assert npos * 2 == 2**64 - 2
     assert 1 + npos == 0
     assert npos + 1 - 1 == npos
+
+
+def test_a_string_reached_through_a_pointer_is_changed_where_its_cell_is() -> None:
+    """``p->clear()`` of a ``std::string *`` changes the string ``p`` points at, which here
+    is the cell the variable it points at is kept in: the change is the cell's ``value``
+    written, as ``p->size()`` reads it. Before, the statement fell through to ``p.clear()``
+    - an attribute a ``Cell`` does not have - so a field pointer of a ``GetPtr<std::string>``
+    could not be cleared, which is what ntuple_multi_column does to write an empty string.
+    """
+    source = r"""
+    #include <string>
+    int cleared() {
+       std::string s = "abc";
+       std::string *p = &s;
+       p->clear();
+       p->append("de");
+       return (int)p->size();
+    }
+    """
+    assert run_source(source, "cleared.cxx") == 2

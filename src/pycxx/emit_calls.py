@@ -23,6 +23,7 @@ from .base import Out as Out
 from .base import P as P
 from .ctype import SMART as SMART
 from .ctype import STD_TYPEDEFS as STD_TYPEDEFS
+from .ctype import STRINGS as STRINGS
 from .ctype import CType as CType
 from .cursor import looks_like_type as looks_like_type
 from .dialect import active as active
@@ -1262,6 +1263,10 @@ class CallEmitter(ExprEmitter):
         """
         if owner.is_string and not owner.dims:
             return self._string_method(func, node)
+        if owner.pointer == 1 and owner.name in STRINGS and not owner.dims:
+            # ``p->size()`` of a ``std::string *``: the kit keeps the string in the cell ``p``
+            # is, so the member is asked of the cell's value.
+            return self._string_method(func, node, f"{self.value(func.obj)}.value")
         if owner.is_smart and not func.arrow:
             return self._smart_method(func, node)
         if func.name == "what" and not node.args and not func.arrow:
@@ -1323,8 +1328,8 @@ class CallEmitter(ExprEmitter):
                 found.extend(self._lineage(other))
         return found
 
-    def _string_method(self, func: Member, node: Call) -> Out:
-        obj = self.value(func.obj)
+    def _string_method(self, func: Member, node: Call, obj: str | None = None) -> Out:
+        obj = self.value(func.obj) if obj is None else obj
         args = [self.value(arg) for arg in node.args]
         rewrite = STRING_METHODS.get(func.name) or active().string_methods.get(func.name)
         if rewrite is None:
