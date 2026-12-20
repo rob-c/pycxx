@@ -37,6 +37,7 @@ __all__ = [
     "Not",
     "AllOf",
     "AnyOf",
+    "UnorderedElementsAre",
 ]
 
 
@@ -131,3 +132,67 @@ def AllOf(*inner: Matcher) -> Matcher:
 def AnyOf(*inner: Matcher) -> Matcher:
     words = ") or (".join(each.describe() for each in inner)
     return Matcher(lambda value: any(each.matches(value) for each in inner), f"({words})")
+
+
+def UnorderedElementsAre(*inner: Any) -> Matcher:
+    """``UnorderedElementsAre(e0, e1, …)``: a container holding the elements they match,
+    in any order.
+
+    Each matcher takes one element and every element is taken - a pairing, as gmock
+    finds it, so a container of the right size whose elements only jointly fit its
+    matchers is no match either. A bare value is ``Eq`` of it, as gmock reads one.
+    """
+    wanted = [each if isinstance(each, Matcher) else Eq(each) for each in inner]
+    made = Matcher(lambda value: _paired(made, wanted, list(_elements(value))), _unordered(wanted))
+    return made
+
+
+def _elements(value: Any) -> Any:
+    """The elements a matcher of a container reads: an unordered container's own iteration."""
+    if isinstance(value, (str, bytes)) or not hasattr(value, "__iter__"):
+        raise TypeError(f"{show(value)} is not a container, so no element of it can be matched")
+    return value
+
+
+def _unordered(wanted: list[Matcher]) -> str:
+    """gmock's words for what ``UnorderedElementsAre`` wants, a line an element's matcher."""
+    if not wanted:
+        return "is empty"
+    if len(wanted) == 1:
+        return f"has 1 element that {wanted[0].describe()}"
+    lines = "".join(f"\n  - {each.describe()}" for each in wanted)
+    return (
+        f"has {len(wanted)} elements and there exists some permutation of them that:"
+        f"{lines}"
+    )
+
+
+def _paired(made: Matcher, wanted: list[Matcher], elements: list[Any]) -> bool:
+    """Whether each matcher can take an element of its own, as gmock pairs them."""
+    made.explanation = ""
+    if len(elements) != len(wanted):
+        made.explanation = f"element count doesn't match ({len(elements)} vs {len(wanted)})"
+        return False
+    fits = [[each.matches(element) for each in wanted] for element in elements]
+    unmatched = [at for at, row in enumerate(fits) if not any(row)]
+    if unmatched:
+        made.explanation = f"element #{unmatched[0]} doesn't match any matcher"
+        return False
+    return _perfect(fits)
+
+
+def _perfect(fits: list[list[bool]]) -> bool:
+    """Is there a pairing of the rows with the columns, each of a cell that fits?"""
+    taken: dict[int, int] = {}
+
+    def assign(row: int, seen: set[int]) -> bool:
+        for column, fits_here in enumerate(fits[row]):
+            if not fits_here or column in seen:
+                continue
+            seen.add(column)
+            if column not in taken or assign(taken[column], seen):
+                taken[column] = row
+                return True
+        return False
+
+    return all(assign(row, set()) for row in range(len(fits)))

@@ -153,3 +153,20 @@ def test_a_typed_test_suite_runs_for_the_types_it_is_instantiated_with(tmp_path,
     out = capsys.readouterr().out
     assert "[       OK ] My/Pair_Of/0.Adds_Up" in out and "[       OK ] My/Pair_Of/1.Halves" in out
     assert "[  PASSED  ] 4 tests." in out
+
+
+def test_unordered_elements_are_matches_the_elements_in_any_order() -> None:
+    from pycxx.runtime.gtest.matchers import UnorderedElementsAre
+
+    rule = UnorderedElementsAre(1, 2, 3)
+    assert rule.matches([3, 1, 2]) and rule.matches([1, 2, 3])
+    assert not rule.matches([1, 2])  # one matcher with no element to pair with
+    assert not rule.matches([1, 2, 4]) and not rule.matches([1, 2, 3, 3])
+    assert rule.describe() == (
+        "has 3 elements and there exists some permutation of them that:\n"
+        "  - is equal to 1\n  - is equal to 2\n  - is equal to 3"
+    )
+    one = UnorderedElementsAre(7)
+    assert one.describe() == "has 1 element that is equal to 7"
+    assert UnorderedElementsAre().describe() == "is empty"
+    assert UnorderedElementsAre().matches([])
