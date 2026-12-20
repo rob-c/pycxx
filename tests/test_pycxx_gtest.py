@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from pycxx import Unsupported, run_program
-from pycxx.runtime.gtest import provide, runner, testing
+from pycxx.runtime.gtest import checks, provide, runner, state, testing
 from pycxx.runtime.gtest.exceptions import CAUGHT, REFUSAL, adopt, caught, internal
 
 #: A unit test of a class of its own, with a fixture, a parameterised test and a failure.
@@ -65,6 +66,40 @@ def test_a_part_of_googletest_the_runtime_lacks_is_refused_by_name() -> None:
     with pytest.raises(Unsupported, match=r"^testing::Mock is a part of GoogleTest"):
         testing.Mock  # noqa: B018
     assert internal(Unsupported("gap")) and not internal(ValueError("v"))
+
+
+def test_a_failure_prints_when_the_check_that_follows_it_runs(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """GoogleTest prints a failure when the statement that made it ends, so the next check
+    prints it - even a check that holds, which is what a check answering at once must not
+    skip. A loop's assertion takes that path at every entry of it."""
+    saved = state.STATE.result, state.STATE.pending
+    try:
+        state.STATE.result = state.Result("Sums", "AreWrong")
+        assert checks.IsTrue(False, "c", "/x.cxx", 7, False) is False
+        assert capsys.readouterr().out == ""
+        assert checks.IsTrue(True, "c", "/x.cxx", 8, False) is True
+        printed = capsys.readouterr().out
+        assert "/x.cxx:7: Failure" in printed
+        assert "Value of: c" in printed
+    finally:
+        state.STATE.result, state.STATE.pending = saved
+
+
+def test_a_check_of_a_numpy_bool_prints_the_note_before_it_too(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A check's value need not be Python's ``True``: a decoded comparison is a NumPy
+    ``bool_``, and the note before it is printed by the check either way."""
+    saved = state.STATE.result, state.STATE.pending
+    try:
+        state.STATE.result = state.Result("Sums", "AreWrong")
+        assert checks.IsTrue(False, "c", "/x.cxx", 7, False) is False
+        assert checks.IsTrue(np.bool_(True), "c", "/x.cxx", 8, False) is True
+        assert "/x.cxx:7: Failure" in capsys.readouterr().out
+    finally:
+        state.STATE.result, state.STATE.pending = saved
 
 
 def test_a_host_adopts_its_own_exceptions_once_each() -> None:
