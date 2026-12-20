@@ -157,6 +157,12 @@ class Dialect:
     host_object: Any = _CXX_HOST
     #: The library's constants that are Python's own: ``YES`` is ``True``.
     constants: Mapping[str, str] = field(default_factory=dict)
+    #: A constant one of the library's *headers* defines, which a program never declares -
+    #: an enumerator of an enumeration a macro includes rather than writes, whose number
+    #: C++ needs for a class template's value parameter and for the specialisation keyed by
+    #: it. It is asked the name as C++ spells it - ``Kind::kUnknown`` - and answers the
+    #: number it stands for, or ``None`` where it is no constant of the library's.
+    library_constant: Callable[[str], int | None] | None = None
     #: The library's functions that are the runtime's under another name.
     functions: Mapping[str, str] = field(default_factory=dict)
     #: The library's functions that C++ finds in the namespace of what they are given, with no

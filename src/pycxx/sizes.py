@@ -509,29 +509,33 @@ def _negated(value: Unary, program: Any) -> int | None:
 
 
 def _named_constant(value: Name, program: Any) -> int | None:
-    """A ``const`` integral global given a constant, or an enumerator.
+    """A ``const`` integral global given a constant, an enumerator, or a constant of the
+    library's headers that the program never declares.
 
     A macro writes an enumerator where C++ needs a number - ``int a[kSize]``, or a template's
     value argument ``Proxy<T, ROOT::kSTLvector>`` - and the enumeration's items in order give
     it: the first is zero where nothing was written, and each after one more than the last.
+    An enumeration a header defines and the program only includes by angle bracket is no
+    enumeration of the program's, so the dialect - which knows the library's headers - is
+    asked its number.
     """
-    if program is None:
-        return None
-    found = program.globals.get(value.last) if len(value.parts) == 1 else None
+    alone = program is not None and len(value.parts) == 1
+    found = program.globals.get(value.last) if alone else None
     if found is not None and found.ctype.const and found.ctype.integral:
         return constant(found.init, program)
     # A macro names an enumerator bare or through the namespace it is declared in -
     # ``kSTLvector`` inside ``ROOT``, ``ROOT::kSTLvector`` outside it - and both are it.
-    enumeration = _enumeration_of(value, program)
-    if enumeration is None:
+    enumeration = _enumeration_of(value, program) if program is not None else None
+    if enumeration is not None:
+        running: int | None = None
+        for item, written in enumeration.items:
+            running = constant(written, program) if written is not None else (
+                0 if running is None else running + 1)
+            if item == value.last:
+                return running
         return None
-    running: int | None = None
-    for item, written in enumeration.items:
-        running = constant(written, program) if written is not None else (
-            0 if running is None else running + 1)
-        if item == value.last:
-            return running
-    return None
+    asked = active().library_constant
+    return asked("::".join(value.parts)) if asked is not None else None
 
 
 def _enumeration_of(value: Name, program: Any) -> Any:
