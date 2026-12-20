@@ -226,3 +226,28 @@ def test_the_first_and_last_element_of_a_vector_are_written_through_their_name(
         "ends.C",
     )
     assert capsys.readouterr().out.split() == ["5", "1", "7", "11", "2"]
+
+
+def test_an_unranged_int_distribution_draws_over_the_whole_of_its_type() -> None:
+    """``std::uniform_int_distribution<T> distrib;`` - the declaration ROOT's
+    ``ntuple_extended`` fills a hundred million entries with - draws over ``T``'s whole
+    width, not over the one value a missing range would be: C++'s ``b`` defaults to
+    ``numeric_limits<T>::max()``. Apple clang's words of ``std::mt19937{5}`` follow."""
+    from pycxx.std import random
+
+    whole = random.uniform_int_distribution["unsigned int"]()
+    assert (whole.a(), whole.b()) == (0, 4294967295)
+    engine = random.mt19937(5)
+    assert [whole(engine) for _ in range(4)] == [953453411, 236996814, 3739766767, 3570525885]
+    signed = random.uniform_int_distribution()
+    assert (signed.a(), signed.b()) == (0, 2147483647)
+    engine = random.mt19937(5)
+    assert [signed(engine) for _ in range(3)] == [953453411, 236996814, 1592283119]
+
+
+def test_a_distribution_over_a_type_with_no_width_is_refused() -> None:
+    """A subscript of a non-integer type is a template argument C++ would refuse."""
+    from pycxx.std import random
+
+    with pytest.raises(TypeError, match="needs an integer type"):
+        random.uniform_int_distribution["std::string"]()

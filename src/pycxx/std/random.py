@@ -176,11 +176,16 @@ class uniform_int_distribution:
 
     def __init__(self, a: int = 0, b: int | None = None) -> None:
         low = int(a)
-        high = low if b is None else int(b)
+        high = self._widest if b is None else int(b)
         self._a, self._b = min(low, high), max(low, high)
 
+    #: The interval's other end when a macro names only one - C++'s ``b`` defaulting to the
+    #: widest value of the ``T`` the class was subscripted with, which ``atomic<int>``'s
+    #: ``(0, 2147483647)`` and ``atomic<unsigned int>``'s ``(0, 4294967295)`` are.
+    _widest = 2147483647
+
     def __class_getitem__(cls, kind: Any) -> type:
-        return cls
+        return _spanned(kind)
 
     def __call__(self, engine: Any) -> int:
         width = self._b - self._a + 1
@@ -263,6 +268,50 @@ class _IndependentBits:
 def _multiple(span: int, bits: int) -> int:
     """``(span >> bits) << bits``: the largest multiple of ``2**bits`` the span holds."""
     return 0 if bits >= 64 else (span >> bits) << bits
+
+
+def _spanned(kind: Any) -> type:
+    """``std::uniform_int_distribution<T>``: the class whose other end is ``T``'s own.
+
+    C++ declares ``uniform_int_distribution<T>(a = 0, b = numeric_limits<T>::max())``, so
+    ``std::uniform_int_distribution<std::uint32_t> distrib;`` draws over the whole of a
+    twenty-bit unsigned word rather than over one value, and one given a range is the same
+    class with that range. The type arrives as a C++ spelling or as a NumPy one, each of
+    which :data:`~pycxx.ctype.INTEGRAL` has a width for.
+    """
+    from ..ctype import INTEGRAL, STD_TYPEDEFS  # ctype imports the dialect, which is no
+    #                                             # import of the standard library's own
+
+    spelled = _spelling(kind)
+    widened = STD_TYPEDEFS.get(spelled, spelled)
+    bits = INTEGRAL.get(widened)
+    if bits is None:
+        raise TypeError(f"std::uniform_int_distribution<{spelled}> needs an integer type: "
+                        f"{spelled} has no width to draw over")
+    widest = 2**bits - 1 if widened.startswith("unsigned") else 2 ** (bits - 1) - 1
+    name = f"uniform_int_distribution<{spelled}>"
+    if name not in _SPANNED:
+        members = {"_widest": widest, "__cpp_name__": name, "__slots__": ()}
+        _SPANNED[name] = type(name, (uniform_int_distribution,), members)
+    return _SPANNED[name]
+
+
+def _spelling(kind: Any) -> str:
+    """A template argument's C++ name, whether it came as a name or as a NumPy type."""
+    if isinstance(kind, str):
+        return kind
+    if isinstance(kind, type) and issubclass(kind, np.generic):
+        return NUMPY_SPELLINGS.get(np.dtype(kind).name, np.dtype(kind).name)
+    return NUMPY_SPELLINGS.get(getattr(kind, "name", str(kind)), str(kind))
+
+
+#: The C++ spelling of each NumPy scalar type, for a subscript written with one.
+NUMPY_SPELLINGS = {"uint32": "uint32_t", "int32": "int32_t", "uint64": "uint64_t",
+                   "int64": "int64_t", "uint16": "uint16_t", "int16": "int16_t",
+                   "uint8": "uint8_t", "int8": "int8_t"}  # fmt: skip
+
+#: The classes a subscript of :class:`uniform_int_distribution` has made so far.
+_SPANNED: dict[str, type] = {}
 
 
 def _stacked(drawn: int, bits: int, word: int) -> int:
