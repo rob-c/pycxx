@@ -255,6 +255,8 @@ class FunctionEmitter(VariableEmitter):
             if epilogue is not None:
                 epilogue()
         self.template_names -= template
+        if func.kind != "constructor":
+            self._carried(context, py, func.where)
 
     def _value_parameters(self, func: Function, starred: bool) -> list[str]:
         """``template <unsigned N>``: ``N`` as a keyword the call's ``f<3>(...)`` gives."""
@@ -421,6 +423,7 @@ class FunctionEmitter(VariableEmitter):
                 with self.out.indented():
                     self._lambda_body(node, context)
                 self._note_parameters(py, node)
+                self._carried(context, py, node.where)
         finally:
             self.contexts.pop()
         return py, P.ATOM
@@ -436,6 +439,18 @@ class FunctionEmitter(VariableEmitter):
 
         types = tuple(_declared_type(param.ctype, {}) for param in node.params)
         self.out.line(f"{py}.__cpp_parameters__ = {types!r}")
+
+    def _carried(self, context: Context, py: str, where: Any) -> None:
+        """Say what the function answers with, for a library that asks it.
+
+        A C++ caller reads a lambda's return type off its signature - ROOT's frames write a
+        column of the type ROOT's own compilation deduced - and the translation keeps no
+        signature, so the type is written beside the ``def`` as the answer to a question the
+        Python itself can be asked.
+        """
+        found = context.carried()
+        if found is not None:
+            self.out.line(f"{py}.__cxx_returns__ = {_answered(found)!r}", where)
 
     def _lambda_body(self, node: Lambda, context: Context) -> None:
         """A lambda's statements, with no loop around them for ``break`` to leave."""
@@ -485,6 +500,16 @@ class FunctionEmitter(VariableEmitter):
             if symbol is not None and symbol.kind in ("local", "param") and not symbol.cell:
                 found.append(f"{symbol.py}={symbol.py}")
         return found
+
+
+def _answered(ctype: CType) -> str:
+    """A type as C++ spells it, which is how a library names it: the typedef it was written
+    as, its template arguments and its stars - ``ROOT::VecOps::RVec<float>``, ``Float_t``."""
+    args = ", ".join(_answered(each) if isinstance(each, CType) else str(each)
+                     for each in ctype.args)  # fmt: skip
+    name = ctype.written or ctype.name
+    spelled = f"{name}<{args}>" if ctype.args else name
+    return spelled + "*" * ctype.pointer
 
 
 def _receives_a_list(ctype: CType) -> bool:

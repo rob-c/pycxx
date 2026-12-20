@@ -97,6 +97,38 @@ class Context:
     cells: set[str] = field(default_factory=set)
     nrvo_candidate: Candidate | None = None
     nrvo_symbol: Symbol | None = None
+    #: What a ``return`` answered with, where C++ leaves the type to the body: the one type
+    #: every return agreed on, and ``None`` where a type was unnamed or two disagreed.
+    deduced: CType | None = None
+    #: Did any ``return`` answer with a type, the type C++ deduces the answer from?
+    answers: bool = False
+    #: Did two returns disagree, or name a type the translation cannot work out?
+    unclear: bool = False
+
+    @property
+    def deduces(self) -> bool:
+        """Is the type C++'s to deduce: no ``-> T`` written, or an ``auto`` one?"""
+        return self.returns is None or self.returns.name == "auto"
+
+    def carried(self) -> CType | None:
+        """The type this function answers with, where a return carried one: a ``-> T`` the
+        program wrote, else the type its returns deduced, and ``None`` for none at all."""
+        if not self.deduces:
+            assert self.returns is not None
+            return None if self.returns.is_void else self.returns.value()
+        return None if self.unclear or not self.answers else self.deduced
+
+    def carried_type(self, found: CType | None) -> None:
+        """Take one ``return``'s type, keeping the one type every return agrees on."""
+        if not self.deduces:
+            return
+        if found is None:
+            self.unclear = True
+            return
+        if not self.answers:
+            self.deduced, self.answers = found.value(), True
+        elif self.deduced is None or self.deduced.name != found.name:
+            self.unclear = True
 
 
 class VariableEmitter(StmtEmitter):

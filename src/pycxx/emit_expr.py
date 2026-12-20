@@ -1313,15 +1313,28 @@ class ExprEmitter(NameEmitter):
         if isinstance(node.value, InitList):
             items = self.braced_items(ctype, node.value.items)
             return f"assign_into({self.value(target)}, [{items}])"
-        found = self.typeof(node.value)
+        found = self._value_type(node.value)
         if found is None or found.pointer or not _same_type(found, ctype):
             return None
         return f"assign_into({self.value(target)}, {self.value(node.value)})"
 
+    def _value_type(self, node: Expr) -> CType | None:
+        """What the value of an assignment is: an expression's own type, or - for an element
+        taken out of a container, ``v = w[i]`` - what that container holds.
+
+        The type pass leaves ``w[i]`` unsaid: it types what arithmetic needs, and an index
+        into a container is used as the container it is, so the operator a container's own
+        ``operator[]`` is only written down here, where a copy needs to know it."""
+        found = self.typeof(node)
+        if found is not None or not isinstance(node, Index):
+            return found
+        held = self.typeof(node.obj)
+        return _held_type(held) if held is not None and is_container(held) else None
+
     def _numeric_vector_assignment(self, node: Assign) -> str | None:
         if node.op != "=":
             return None
-        right = self.typeof(node.value)
+        right = self._value_type(node.value)
         if not _vector_lvalue(node.value, right):
             return None
         destination, pointer = self._vector_destination(node.target)
@@ -1746,7 +1759,11 @@ class ExprEmitter(NameEmitter):
                 written = ", ".join(str(one) for one in ints)
                 return f"({written}{',' if len(ints) == 1 else ''})", P.ATOM
             if is_container(node.ctype):
-                return f"{self.class_expr(node.ctype)}([{items}])", P.POSTFIX
+                # Each item is the container's element here, as ``T{a, b}`` always is: an
+                # item written as a braced list of its own - ``RVec<Jet>{{}, {4., 5.}}`` -
+                # is an element built empty and an element built of two, and not a list.
+                built = self.braced_items(node.ctype, node.items)
+                return f"{self.class_expr(node.ctype)}([{built}])", P.POSTFIX
             return f"{self.class_expr(node.ctype)}({items})", P.POSTFIX
         return f"[{items}]", P.ATOM
 

@@ -888,6 +888,15 @@ class _Vector(_Container):
             return False
         return bool(len(given) == self._size and np.array_equal(given, self._view()))
 
+    def __lt__(self, other: Any) -> bool:
+        """``v < w``: C++'s ``std::lexicographical_compare``, the first element that differs
+        deciding and a shorter prefix the lesser - so a ``std::sort`` of a
+        ``vector<vector<int>>`` has an order to sort by, as a translated macro's does."""
+        try:
+            return list(self) < list(other)
+        except TypeError:
+            return NotImplemented
+
     def __hash__(self) -> int:
         """What a hashed container hashing this one computes: the same read ``__eq__`` compares,
         so two sequences ``==`` says are equal hash the same. A number hashes as its value;
@@ -1180,6 +1189,15 @@ class _ObjectVector(_Container):
             return bool(self._items == list(other))  # type: ignore[call-overload]
         except TypeError:
             return False
+
+    def __lt__(self, other: Any) -> bool:
+        """``v < w`` of two vectors of objects: C++'s ``std::lexicographical_compare`` over
+        the elements, which orders two of these exactly when it orders their elements - a
+        vector of ``int``s, and not one of a class that has no ``<``."""
+        try:
+            return self._items < list(other)
+        except TypeError:
+            return NotImplemented
 
     def __hash__(self) -> int:
         """The items hashed one by one - the same elements ``__eq__`` compares - so that a
@@ -2310,7 +2328,22 @@ def _ordered_by_less(items: list[Any]) -> bool:
     kind's bases wrote, and none that only ``object``'s is."""
     if not items:
         return False
-    return any("__lt__" in vars(kind) for kind in type(items[0]).__mro__[:-1])
+    return _orders(type(items[0]))
+
+
+def _orders(kind: type) -> bool:
+    """Does a kind compare with a ``<`` of its own - one its bases wrote, and none that only
+    ``object``'s is?
+
+    A vector's ``<`` is C++'s ``lexicographical_compare`` of what it holds, so it orders a
+    sequence of numbers and not one of classes with no ``<``: the answer for a container is
+    the answer for its element type, which is what an ordered set of vectors is sorted by.
+    """
+    if issubclass(kind, _ObjectVector):
+        return _orders(kind.element)
+    return issubclass(kind, _Vector) or any(
+        "__lt__" in vars(base) for base in kind.__mro__[:-1]
+    )
 
 
 def _renamed(word: str, build: Callable[..., type]) -> Callable[..., type]:

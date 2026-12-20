@@ -869,6 +869,7 @@ class StmtEmitter(CallEmitter):
         self.out.line("continue", node.where)
 
     def _return(self, node: Return) -> None:
+        self._answered(node)
         if self.return_local(node):
             return
         if node.value is None:
@@ -880,6 +881,19 @@ class StmtEmitter(CallEmitter):
             return
         kind = returns if returns.reference else returns.value()
         self.out.line(f"return {self.store(kind, node.value)}", node.where)
+
+    def _answered(self, node: Return) -> None:
+        """Keep the type a ``return`` answers with, which a caller may have to ask for.
+
+        C++ deduces the type of a function written without ``-> T`` from its returns, and a
+        library is told it: ROOT's frames write a column of the type ROOT's own compilation
+        deduced, and the translation - which keeps only the Python - must say it. A return
+        of no value, or one whose type the translation cannot name, is no type to tell.
+        """
+        if not self.contexts:
+            return
+        found = self.typeof(node.value) if node.value is not None else None
+        self.contexts[-1].carried_type(found)
 
     # -- switch ----------------------------------------------------------------------
 
