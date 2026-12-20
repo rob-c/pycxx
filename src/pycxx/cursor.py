@@ -17,6 +17,7 @@ from .ctype import BUILTIN_WORDS as BUILTIN_WORDS
 from .dialect import active as active
 from .errors import Refusal as Refusal
 from .errors import Where as Where
+from .gtest_macros import TEMPLATES as GTEST_TEMPLATES
 from .substitute import member_of as member_of
 from .tokens import Token as Token
 
@@ -100,8 +101,9 @@ class NoParse(Exception):
 
 
 def is_template(name: str) -> bool:
-    """Does ``name`` begin a template argument list: the standard's templates, or the dialect's?"""
-    return name in KNOWN_TEMPLATES or name in active().templates
+    """Does ``name`` begin a template argument list: the standard's templates, GoogleTest's,
+    or the dialect's?"""
+    return name in KNOWN_TEMPLATES or name in GTEST_TEMPLATES or name in active().templates
 
 
 def looks_like_type(parts: list[str], known: set[str]) -> bool:

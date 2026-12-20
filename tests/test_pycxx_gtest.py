@@ -203,3 +203,61 @@ def test_a_program_compares_an_unordered_container_of_enumerators_with_matchers(
 ) -> None:
     assert run_program([_written(tmp_path, "unordered_test.cxx", UNORDERED)], use_cache=False) == 0
     assert "[  PASSED  ] 2 tests." in capsys.readouterr().out
+
+
+#: gmock's ``ThrowsMessage<T>(matcher)``: what a callable throws, and the text it throws with.
+THROWS_MESSAGE = r"""
+#include <gtest/gtest.h>
+#include <stdexcept>
+#include <string>
+
+static void refuse(int n)
+{
+   if (n < 0)
+      throw std::invalid_argument("negative is not allowed");
+}
+
+TEST(Throws, TheMessageItThrowsWith)
+{
+   using ::testing::HasSubstr;
+   using ::testing::ThrowsMessage;
+   EXPECT_THAT([]() { refuse(-1); }, ThrowsMessage<std::invalid_argument>(HasSubstr("negative")));
+}
+
+TEST(Throws, AMessageItDoesNotThrowWith)
+{
+   using ::testing::HasSubstr;
+   using ::testing::ThrowsMessage;
+   EXPECT_THAT([]() { refuse(-1); }, ThrowsMessage<std::invalid_argument>(HasSubstr("too wide")));
+}
+
+TEST(Throws, AnotherTypeThanItThrows)
+{
+   using ::testing::HasSubstr;
+   using ::testing::ThrowsMessage;
+   EXPECT_THAT([]() { refuse(-1); }, ThrowsMessage<std::out_of_range>(HasSubstr("negative")));
+}
+
+TEST(Throws, NothingAtAll)
+{
+   using ::testing::HasSubstr;
+   using ::testing::ThrowsMessage;
+   EXPECT_THAT([]() { refuse(1); }, ThrowsMessage<std::invalid_argument>(HasSubstr("negative")));
+}
+"""
+
+
+def test_a_matcher_reads_the_message_of_the_exception_a_callable_throws(
+    tmp_path, capsys
+) -> None:
+    assert run_program([_written(tmp_path, "throws.cxx", THROWS_MESSAGE)], use_cache=False) == 1
+    out = capsys.readouterr().out
+    assert "[       OK ] Throws.TheMessageItThrowsWith" in out
+    assert "Expected: throws an exception of type std::invalid_argument whose message " \
+        'has substring "too wide"' in out
+    assert '  Actual: it throws an exception whose message is "negative is not allowed".' in out
+    assert "Expected: throws an exception of type std::out_of_range whose message " \
+        'has substring "negative"' in out
+    assert '  Actual: it throws ValueError with description "negative is not allowed".' in out
+    assert "  Actual: it throws nothing." in out
+    assert "[  PASSED  ] 1 test." in out

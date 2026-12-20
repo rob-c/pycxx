@@ -14,12 +14,14 @@ which its errors, and what its exception classes catch, with :func:`adopt`.
 
 from __future__ import annotations
 
+from collections.abc import Callable as Callable
 from collections.abc import Mapping as Mapping
+from typing import Any as Any
 
 from ...errors import CxxError as CxxError
 from ...errors import Unsupported as Unsupported
 
-__all__ = ["internal", "caught", "adopt", "refusal", "INTERNAL", "LIBRARY", "CAUGHT"]
+__all__ = ["internal", "caught", "thrown", "adopt", "refusal", "INTERNAL", "LIBRARY", "CAUGHT"]
 
 #: What Python raises that no C++ throw becomes: the runtime's gaps and the translation's slips.
 INTERNAL: tuple[type[BaseException], ...] = (
@@ -57,6 +59,21 @@ CAUGHT: dict[str, tuple[type[BaseException], ...] | str] = {
 
 #: What a part of GoogleTest the runtime does not provide is refused with.
 REFUSAL: list[type[Exception]] = []
+
+
+def thrown(statement: Callable[[], Any]) -> BaseException | None:
+    """What running ``statement`` throws - ``None`` for nothing - letting xrdroot's gaps through.
+
+    A gap is :func:`internal`: it is raised on, so that a missing piece of the runtime can
+    never pass for the error a test is about.
+    """
+    try:
+        statement()
+    except BaseException as why:
+        if internal(why):
+            raise
+        return why
+    return None
 
 
 def refusal(message: str) -> Exception:

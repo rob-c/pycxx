@@ -14,6 +14,8 @@ from collections.abc import Callable as Callable
 from typing import Any as Any
 
 from ..streams import ostringstream as ostringstream
+from .exceptions import caught as caught
+from .exceptions import thrown as thrown
 from .values import equal as equal
 from .values import show as show
 
@@ -38,6 +40,7 @@ __all__ = [
     "AllOf",
     "AnyOf",
     "UnorderedElementsAre",
+    "ThrowsMessage",
 ]
 
 
@@ -49,6 +52,10 @@ class Matcher:
         self.description = description
         #: What the last value tested failed by, as the matcher explained it: may be empty.
         self.explanation = ""
+        #: What the failure says actually happened, where the matcher ran the value itself and
+        #: the value alone says nothing: a callable's exception, ``it throws nothing.`` It is
+        #: written in place of the value rather than after it.
+        self.actual: str | None = None
 
     def matches(self, value: Any) -> bool:
         return bool(self.test(value))
@@ -196,3 +203,49 @@ def _perfect(fits: list[list[bool]]) -> bool:
         return False
 
     return all(assign(row, set()) for row in range(len(fits)))
+
+
+class _ThrowsMessage:
+    """``testing::ThrowsMessage<T>(matcher)``: a callable that throws a ``T`` whose text matches.
+
+    A name with a template argument before it is the type chosen, as ``std::vector<int>``
+    is a vector of ``int``: the translation writes ``ThrowsMessage['std::invalid_argument']``
+    and hands the matcher to what that answers. Nothing is thrown of another type, and a
+    value that throws nothing at all, are its two failures; a callable that throws what no
+    C++ program throws - a gap of this runtime - is let through to fail the test as itself.
+    """
+
+    def __getitem__(self, kind: str) -> Callable[[Any], Matcher]:
+        """The matcher of the message of a ``kind``, which a callable must throw."""
+        return lambda inner: _thrown_with(kind, inner)
+
+
+def _thrown_with(kind: str, inner: Any) -> Matcher:
+    """The matcher ``ThrowsMessage<T>(inner)`` is: ``T`` thrown, and ``inner`` its text."""
+    wanted = inner if isinstance(inner, Matcher) else Eq(inner)
+    made = Matcher(
+        lambda value: _message_matches(made, kind, wanted, value),
+        f"throws an exception of type {kind} whose message {wanted.describe()}",
+    )
+    return made
+
+
+def _message_matches(made: Matcher, kind: str, wanted: Matcher, value: Any) -> bool:
+    """Whether running ``value`` throws a ``kind`` whose text ``wanted`` takes."""
+    made.actual = None
+    why = thrown(value)
+    if why is None:
+        made.actual = "it throws nothing."
+        return False
+    if not caught(why, kind):
+        made.actual = f'it throws {type(why).__name__} with description "{why}".'
+        return False
+    text = str(why)
+    if wanted.matches(text):
+        return True
+    made.actual = f'it throws an exception whose message is "{text}".'
+    return False
+
+
+#: ``testing::ThrowsMessage``: the template of :class:`_ThrowsMessage`.
+ThrowsMessage = _ThrowsMessage()

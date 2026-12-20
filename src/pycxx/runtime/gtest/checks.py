@@ -16,6 +16,7 @@ from typing import Any as Any
 
 from .exceptions import caught as caught
 from .exceptions import internal as internal
+from .exceptions import thrown as _thrown
 from .state import cxx as cxx
 from .state import flush as flush
 from .state import report as report
@@ -160,17 +161,6 @@ def Near(a: Any, b: Any, error: Any, left: str, right: str, bound: str, file: st
     return report(file, line, said, fatal)
 
 
-def _thrown(statement: Callable[[], Any]) -> BaseException | None:
-    """What running ``statement`` throws - ``None`` for nothing - letting xrdroot's gaps through."""
-    try:
-        statement()
-    except BaseException as why:
-        if internal(why):
-            raise
-        return why
-    return None
-
-
 def Throws(statement: Callable[[], Any], kind: str, text: str, file: str, line: int,
            fatal: bool) -> bool:  # fmt: skip
     """``EXPECT_THROW(statement, kind)``: the statement throws what a ``catch (kind &)`` takes."""
@@ -217,7 +207,8 @@ def That(value: Any, matcher: Any, text: str, spelled: str, file: str, line: int
     if rule.matches(value):
         return True
     why = f", {rule.explanation}" if rule.explanation else ""
-    said = f"Value of: {text}\nExpected: {rule.describe()}\n  Actual: {show(value)}{why}"
+    actual = rule.actual if rule.actual is not None else f"{show(value)}{why}"
+    said = f"Value of: {text}\nExpected: {rule.describe()}\n  Actual: {actual}"
     return report(file, line, said, fatal)
 
 
