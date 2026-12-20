@@ -420,7 +420,7 @@ class TemplateEmitter(ClassEmitter):
         the arguments name the instance, and the parameter the run types is written as any
         other parameter is.
         """
-        given = [self.typeof(arg) for arg in node.args]
+        given = [self._folded_type(self.typeof(arg), arg.where) for arg in node.args]
         known = self.program.templates.arguments
         found = deduce_call(template, list(func.targs or []), given, known, run_typed=True)
         if found is None:
@@ -465,7 +465,7 @@ class TemplateEmitter(ClassEmitter):
             chosen = self.arithmetic_overload(symbol, node, funcs)
             if chosen is not None:
                 return dict(_ordered(symbol.py, funcs))[chosen], chosen
-        given = [self.typeof(arg) for arg in node.args]
+        given = [self._folded_type(self.typeof(arg), arg.where) for arg in node.args]
         template = self._template_of(func, symbol, given)
         if template is None and funcs:
             chosen = self._ordinary_taking(funcs, given)

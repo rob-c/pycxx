@@ -33,6 +33,7 @@ from .nodes import SizeOf as SizeOf
 from .nodes import Typedef as Typedef
 from .nodes import Unary as Unary
 from .operators import python_operator as python_operator
+from .sizes import OPERATIONS as ARITHMETIC
 from .sizes import size_of as size_of
 from .symbols import Symbol as Symbol
 from .symbols import member_name as member_name
@@ -396,7 +397,12 @@ class NameEmitter(Inference):
         return node.value if node.kind in ("int", "bool", "char") else None
 
     def _constant_name(self, node: Name) -> Any:
-        return self.trait_value(node) if is_trait(node) else None
+        """The constant a ``Name`` is: a trait's answer, or the value a ``const`` or
+        ``constexpr`` local of the program's own was given."""
+        if is_trait(node):
+            return self.trait_value(node)
+        symbol = self.symbol(node)
+        return symbol.const_value if symbol is not None else None
 
     def _constant_size(self, node: SizeOf) -> Any:
         if node.ctype is None or self.generic_type(node.ctype):
@@ -624,6 +630,8 @@ class NameEmitter(Inference):
 
 #: The operators a constant condition is written with, as Python computes them.
 CONSTANT_OPERATIONS: dict[str, Callable[[Any, Any], Any]] = {
+    **{key: operation for key, operation in ARITHMETIC.items() if key != "/"},
+    "/": lambda a, b: a // b if isinstance(a, int) and isinstance(b, int) and b else a / b,
     "&&": lambda a, b: bool(a and b),
     "||": lambda a, b: bool(a or b),
     "==": lambda a, b: a == b,

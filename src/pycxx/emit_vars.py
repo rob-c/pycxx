@@ -72,6 +72,7 @@ from .nodes import (
 from .nrvo import Candidate as Candidate
 from .program import sized as sized_type
 from .program import walk as walk
+from .sizes import constant as constant
 from .symbols import Symbol as Symbol
 from .traits import aliased as aliased
 from .traits import resolved as resolved
@@ -172,11 +173,30 @@ class VariableEmitter(StmtEmitter):
         symbol = self.declare(
             decl.name, "local", ctype, cell=cell, address=self._holds_an_address(decl, ctype)
         )
+        symbol.const_value = self._constant_local(decl, ctype)
         self.write_variable(symbol, value, decl)
         self._remember_return(decl, symbol, destructs)
         if destructs:
             assert self.destructed is not None
             self.destructed.append(self._destruction(symbol.py, ctype))
+
+    def _constant_local(self, decl: VarDecl, ctype: CType | None) -> Any:
+        """The number a ``const`` or ``constexpr`` local names, or ``None``.
+
+        C++ needs a *number* where an array's size or a template's value argument is written,
+        and a ``constexpr int kN = 1024`` of a function's own is one - no header declares it,
+        so nothing but the declaration says what it is. A ``const`` whose first value is a
+        constant expression is a constant too; one given a call's answer is not, and neither
+        is an aggregate or an address.
+        """
+        if decl.init is None or ctype is None or not ctype.integral:
+            return None
+        if not (ctype.const or decl.ctype.const or "constexpr" in decl.storage):
+            return None
+        if ctype.pointer or ctype.dims:
+            return None
+        value = constant(decl.init, self.program)
+        return value if value is not None else self.constant_value(decl.init)
 
     def _holds_an_address(self, decl: VarDecl, ctype: CType | None) -> bool:
         """Is a ``char *`` local given an object's address - ``char *ele = (char *)obj`` - rather
@@ -282,7 +302,7 @@ class VariableEmitter(StmtEmitter):
         if not ctype.is_auto:
             written = deduced_type(decl, self.typeof)
             if aliased(written):
-                made = resolved(self.folded(written, decl), self.program)
+                made = resolved(self.folded(written, decl.where), self.program)
                 if made is None:
                     why = f"{written.name} whose answer is not a constant this translator reads"
                     raise self.refuse(why, decl)
@@ -296,7 +316,7 @@ class VariableEmitter(StmtEmitter):
             return found
         return found.value() if not found.dims else found
 
-    def folded(self, ctype: CType, decl: VarDecl) -> CType:
+    def folded(self, ctype: CType, where: Any) -> CType:
         """``ctype`` with each template argument that is a constant this translator works
         out replaced by the number it is.
 
@@ -307,11 +327,11 @@ class VariableEmitter(StmtEmitter):
         """
         if not ctype.args and not ctype.scope_args:
             return ctype
-        args = [self._folded_argument(arg, decl) for arg in ctype.args]
-        scoped = [self._folded_argument(arg, decl) for arg in ctype.scope_args]
+        args = [self._folded_argument(arg, where) for arg in ctype.args]
+        scoped = [self._folded_argument(arg, where) for arg in ctype.scope_args]
         return replace(ctype, args=args, scope_args=scoped)
 
-    def _folded_argument(self, arg: Any, decl: VarDecl) -> Any:
+    def _folded_argument(self, arg: Any, where: Any) -> Any:
         """``arg`` as the constant it is, when this translator can work it out."""
         if isinstance(arg, CType):
             return arg
@@ -319,7 +339,11 @@ class VariableEmitter(StmtEmitter):
         if value is None:
             return arg
         kind = "bool" if isinstance(value, bool) else "int"
-        return Literal(decl.where, kind, value, kind)
+        return Literal(where, kind, value, kind)
+
+    def _folded_type(self, ctype: CType | None, where: Any) -> CType | None:
+        """A type a call passes an argument as, its constant template arguments folded."""
+        return None if ctype is None else self.folded(ctype, where)
 
     def alias_of(self, decl: VarDecl, ctype: CType | None) -> Expr | None:
         """The element or member a reference names, when it is a second name for one."""

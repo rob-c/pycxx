@@ -130,6 +130,10 @@ class Symbol:
     #: The type a parameter pack was declared with, ``Ts`` of ``Ts... values``: the name then
     #: stands for all the arguments, of types that differ from one to the next.
     pack: CType | None = None
+    #: What a ``const`` or ``constexpr`` name of this translator's own was given, where that
+    #: is itself a constant: C++ needs the *number* wherever an array's size or a template's
+    #: value argument is written, and ``constexpr int kN = 1024`` names one.
+    const_value: Any = None
 
 
 @dataclass(eq=False)

@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 import types
 
-from pycxx import Refusal, translate
+from pycxx import Refusal, run_source, translate
 from pycxx.dialect import Dialect
 
 #: The library's enumeration, as the headers a program does not read define it.
@@ -107,3 +107,70 @@ def test_a_library_with_no_such_constant_is_refused_as_before() -> None:
         assert "cannot work out" in str(refusal)
     else:
         raise AssertionError("a constant no dialect answers was worked out")
+
+
+def test_a_constexpr_local_is_the_number_a_template_argument_needs(capsys) -> None:
+    """``constexpr int kN = 4; f(std::make_integer_sequence<int, kN>{})``: C++ needs a
+    *number* where a template's value argument is written, and a ``constexpr`` of the
+    function's own is one - no header declares it, so only the declaration says what it is.
+    Apple clang's run of this program prints 4, 46, 3."""
+    run_source(
+        """
+        #include <array>
+        #include <cstdio>
+        #include <utility>
+
+        template <int... N>
+        static void summed(int first, std::integer_sequence<int, N...>)
+        {
+            printf("%d\\n", (0 + ... + (N + first)));
+        }
+
+        void constant_locals()
+        {
+            constexpr auto kN = 4;
+            std::array<int, kN> held{};
+            printf("%d\\n", (int)held.size());
+            summed(10, std::make_integer_sequence<int, kN>{});
+            constexpr int kM = 3;
+            summed(0, std::make_integer_sequence<int, kM>{});
+        }
+        """,
+        "constant_locals.C",
+    )
+    assert capsys.readouterr().out.split() == ["4", "46", "3"]
+
+
+def test_a_const_that_is_no_constant_name_is_not_folded() -> None:
+    """A ``const`` given a call's answer names no number: folding it would need the answer
+    before the call runs, so the template's argument is left to the run, which cannot make
+    it. A ``constexpr`` local of the same shape is the number it was given."""
+    from pycxx.translation import translation
+
+    python = translation(
+        """
+        #include <cstdlib>
+        #include <utility>
+
+        template <int... N>
+        static void counted(std::integer_sequence<int, N...>) {}
+
+        void constant_unknown()
+        {
+            const int n = std::rand();
+            counted(std::make_integer_sequence<int, n>{});
+        }
+
+        constexpr int three() { return 3; }
+
+        void constant_known()
+        {
+            constexpr int n = 2 + 1;
+            counted(std::make_integer_sequence<int, n>{});
+        }
+        """,
+        "not_a_constant.C",
+    ).python
+    assert "make_integer_sequence['int', n]()" in python, \
+        "the count no declaration fixes keeps the call for the run"
+    assert "counted__0_1_2((0, 1, 2))" in python, "the constexpr count names the instance"

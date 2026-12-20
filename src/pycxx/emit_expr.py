@@ -1714,7 +1714,7 @@ class ExprEmitter(NameEmitter):
         if node.ctype is not None:
             if node.ctype.scalar:
                 return self.store(node.ctype, node.items[0]) if node.items else "0", P.POSTFIX
-            ints = sequence_ints(node.ctype)
+            ints = sequence_ints(self.folded(node.ctype, node.where))
             if ints is not None:
                 written = ", ".join(str(one) for one in ints)
                 return f"({written}{',' if len(ints) == 1 else ''})", P.ATOM
