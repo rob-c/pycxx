@@ -215,6 +215,46 @@ def _chosen(args: list[Any], program: Any = None) -> Any:
     return args[1] if condition else args[2]
 
 
+#: ``make_unsigned_t<T>``: the unsigned type of ``T``'s width, as libc++ spells them - a
+#: ``char`` has no signedness of its own, and libc++ makes its unsigned type the plain one.
+UNSIGNED_OF: dict[str, str] = {
+    "char": "unsigned char", "signed char": "unsigned char", "unsigned char": "unsigned char",
+    "short": "unsigned short", "unsigned short": "unsigned short",
+    "int": "unsigned int", "unsigned int": "unsigned int",
+    "long": "unsigned long", "unsigned long": "unsigned long",
+    "long long": "unsigned long long", "unsigned long long": "unsigned long long",
+}  # fmt: skip
+
+#: ``make_signed_t<T>``: the signed type of ``T``'s width, ``char``'s being ``signed char``.
+SIGNED_OF: dict[str, str] = {
+    "char": "signed char", "signed char": "signed char", "unsigned char": "signed char",
+    "short": "short", "unsigned short": "short",
+    "int": "int", "unsigned int": "int",
+    "long": "long", "unsigned long": "long",
+    "long long": "long long", "unsigned long long": "long long",
+}  # fmt: skip
+
+
+def _resigned(args: list[Any], unsigned: bool) -> Any:
+    """``make_unsigned_t<T>`` and ``make_signed_t<T>``: the type of ``T``'s width of the
+    signedness asked for, which is ``T`` itself where it has that one already.
+
+    ``sizeof`` of such an alias is the width it was made from, which is what a header
+    converting a packed column by the width of its own template parameter asks - ROOT's
+    ``RColumnElement.hxx`` writes ``sizeof(std::make_unsigned_t<T>)`` - and a type that is
+    no integer of this platform's, ``bool`` as much as a class, is not guessed at.
+    """
+    if len(args) != 1 or not isinstance(args[0], CType):
+        return None
+    plain = args[0]
+    if plain.pointer or plain.dims or plain.reference or plain.is_bool:
+        return None
+    other = (UNSIGNED_OF if unsigned else SIGNED_OF).get(plain.name)
+    if other is None:
+        return None
+    return plain if other == plain.name else CType(other, written=plain.written)
+
+
 def _constant(arg: Any, program: Any = None) -> Any:
     """The constant a template argument is, or ``None`` when this engine cannot read it.
 
@@ -286,6 +326,8 @@ ALIASES: dict[str, Callable[[list[Any], Any], Any]] = {
     "conditional": _chosen,
     "underlying_type": _underlying,
     "common_type": lambda args, p: _common(args),
+    "make_unsigned": lambda args, p: _resigned(args, unsigned=True),
+    "make_signed": lambda args, p: _resigned(args, unsigned=False),
 }
 
 # -- the constant members a standard type answers for --------------------------

@@ -76,6 +76,30 @@ def test_a_common_type_alias_names_the_type_arithmetic_makes(capsys) -> None:
     assert capsys.readouterr().out == "1\n1\n"
 
 
+def test_a_make_unsigned_or_make_signed_alias_keeps_the_type_s_width(capsys) -> None:
+    """``make_unsigned_t<short>`` is ``unsigned short`` and ``make_signed_t<unsigned long>``
+    is ``long``: the type of the same width and the other signedness, so ``sizeof`` of an
+    alias is the width of the type it was made from.
+
+    ROOT's ``RColumnElement.hxx`` writes ``sizeof(std::make_unsigned_t<DestT>)`` inside a
+    class template of its own - the width of the narrowing a packed column converts to -
+    and no alias was known here, so the whole of that header refused.
+    """
+    source = r"""
+    #include <type_traits>
+    #include <cstdio>
+    void p() {
+      using U = std::make_unsigned_t<short>;
+      using S = std::make_signed_t<unsigned long>;
+      printf("%d\n", std::is_same_v<U, unsigned short>);
+      printf("%d\n", std::is_same_v<S, long>);
+      printf("%lu %lu\n", (unsigned long)sizeof(U), (unsigned long)sizeof(S));
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "1\n1\n2 8\n"
+
+
 def test_integral_constant_value_is_the_constant_it_stands_for(capsys) -> None:
     """``std::integral_constant<int, 2>::value`` is the ``2`` - a static member the
     type carries, which a template's condition reads; the runtime once reached for it
