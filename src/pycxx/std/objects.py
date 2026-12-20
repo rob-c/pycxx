@@ -595,6 +595,15 @@ def _first(candidates: list[Candidate]) -> Candidate | None:
 
 
 def _fits(value: Any, kind: Any) -> bool:
+    """Does ``value`` fit the kind its parameter is?
+
+    A cell, or a pointer at an element, is handed over where C++ passes a reference: what
+    the dispatcher ranks is the number it holds, since ``rollover(ev, value)`` of a ``T &``
+    argument is the same call whether the cell holds a ``float`` or an ``int`` - and only
+    the candidate taking that number is the one C++ chooses.
+    """
+    if isinstance(value, (Cell, ItemRef)):
+        value = value.value
     return kind is None or isinstance(value, kind)
 
 

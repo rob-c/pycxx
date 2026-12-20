@@ -693,10 +693,20 @@ class Program:
 
     @staticmethod
     def _user_positions(funcs: list[Function], count: int) -> tuple[int, ...]:
-        for func in funcs:
-            if len(func.params) >= count:
-                return tuple(i for i, p in enumerate(func.params) if by_reference(p.ctype))
-        return ()
+        """Which of ``count`` arguments the function of that name writes through.
+
+        A declaration that is not a template's comes first: its parameters name the types
+        they take, where a template's ``T &`` says nothing until an instance resolves it -
+        and C++ ranks an exact non-template match before the template it would otherwise
+        deduce.  ``rollover(ev, value)`` inside ``increment(T &value)`` is ``rollover(Long64_t,
+        float &)``, so ``value`` is the cell the callee writes, not a read of it.
+        """
+        taking = [func for func in funcs if len(func.params) >= count]
+        ranked = [func for func in taking if func.template is None and len(func.params) == count]
+        chosen = ranked or taking
+        if not chosen:
+            return ()
+        return tuple(i for i, p in enumerate(chosen[0].params) if by_reference(p.ctype))
 
 
 def _parameters(funcs: list[Function], count: int) -> list[CType]:
