@@ -221,3 +221,27 @@ def test_a_used_namespace_that_refuses_a_name_does_not_stop_the_search_for_it() 
     with pytest.raises(Unsupported, match=r"Lib::Asked has no missing"):
         assert host.missing is not None
     assert Unsupported in REFUSED
+
+
+#: A program that opens a namespace its library also has - ``namespace ROOT::Internal`` above
+#: ROOT's ``RColumnElement`` - and then names one of the library's *other* classes inside it.
+A_HEADER_IN_A_LIBRARY_NAMESPACE = r"""
+namespace Lib { namespace Deep { struct Mine { int n; }; } }
+void f()
+{
+   Lib::Deep::Mine m{1};
+   Lib::Deep::Other::Key k{2, 3};
+   (void)m; (void)k;
+}
+"""
+
+
+def test_a_class_the_program_did_not_declare_keeps_the_namespaces_it_was_written_in() -> None:
+    """The program's own namespaces are flattened - ``Lib::Deep::Mine`` is the class ``Mine``
+    here - but a class the program never declared is the host's, asked for by the name the
+    program wrote: flattening ``Lib::Deep::Other::Key`` into ``Other::Key`` would name
+    something the host has not got, which is how ROOT's ``ROOT::Internal::RPagePool::RKey``
+    came out as ``ROOT.RPagePool.RKey``."""
+    python = translate(A_HEADER_IN_A_LIBRARY_NAMESPACE, "names.C")
+    assert "m = Mine(1)" in python
+    assert "CXX.Lib.Deep.Other.Key(2, 3)" in python

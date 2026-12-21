@@ -1873,14 +1873,19 @@ class ExprEmitter(NameEmitter):
 
     def class_expr(self, ctype: CType) -> str:
         """The Python that builds a ``ctype``: the program's class, ``str``, or the library's."""
-        name = "::".join(self._unqualified(ctype.name.split("::")))
+        written = ctype.name.split("::")
+        name = "::".join(self._unqualified(written))
         name = self.nested(name) or name
         if name in self.program.classes:
             symbol = self.class_symbols.get(name) or self.lookup(name)
             return symbol.py if symbol is not None else name
         if ctype.is_string:
             return "str"
-        parts = name.split("::")
+        # A name that is no class of the program's is the host's, asked for as the program wrote
+        # it: a header is written inside namespaces of the *library's* too - ``namespace
+        # ROOT::Internal`` above ``RColumnElement`` - and flattening those away would turn the
+        # library's ``ROOT::Internal::RPagePool::RKey`` into a name the host has not got.
+        parts = name.split("::") if name in self.namespaces else written
         return self.library(Name(self.scope_where, parts, ctype.args or None))[0]
 
     #: Where the emitter is, for the nodes it makes up for itself.
