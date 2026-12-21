@@ -1065,13 +1065,18 @@ class _Vector(_Container):
 def reinterpreted(held: Any, kind: str, offset: Any = 0) -> Any:
     """``reinterpret_cast<float*>(pool.data() + 64)``: the bytes from there on, seen as numbers.
 
-    The view is into the same memory, so what is written through it is in the pool. Anything
-    but a vector or an array of numbers is handed back: an object is itself whatever the type
-    of the pointer to it.
+    The view is into the same memory, so what is written through it is in the pool. Bytes - a
+    page's raw memory, which a ``void *`` stands for - are read as the numbers they are laid
+    out as, and writable ones are written through. Anything else is handed back: an object is
+    itself whatever the type of the pointer to it.
     """
     block = held._data[: held._size] if isinstance(held, _Vector) else held
+    if isinstance(block, (bytearray, bytes, memoryview)):
+        block = np.frombuffer(block, dtype=np.uint8)
     if not isinstance(block, np.ndarray) or kind not in NUMBERS:
         return held
+    if block.itemsize == 0:  # an empty buffer has no width to step in
+        return block
     dtype = np.dtype(NUMBERS[kind])
     raw = np.asarray(block).view(np.uint8)[int(offset) * block.itemsize :]
     return raw[: len(raw) - len(raw) % dtype.itemsize].view(dtype)

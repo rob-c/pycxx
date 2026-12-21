@@ -68,9 +68,29 @@ def substituted(ctype: CType, bindings: Bindings) -> CType:
             volatile=bound.volatile or ctype.volatile,
         )
     args = [_argument(arg, bindings) for arg in ctype.args]
-    return dataclasses.replace(
-        ctype, args=args, dims=dims, scope_args=copied(ctype.scope_args, bindings)
-    )
+    scope_args = copied(ctype.scope_args, bindings)
+    reached = _reached_member(ctype.name, scope_args)
+    if reached is not None:
+        return dataclasses.replace(
+            reached,
+            pointer=reached.pointer + ctype.pointer,
+            reference=reached.reference or ctype.reference,
+            const=reached.const or ctype.const,
+            dims=[*dims, *reached.dims],
+            volatile=reached.volatile or ctype.volatile,
+        )
+    return dataclasses.replace(ctype, args=args, dims=dims, scope_args=scope_args)
+
+
+def _reached_member(name: str, scope_args: list[Any]) -> CType | None:
+    """``RByteSwap<N>::value_type`` with ``N`` now a number: the member alias of the class the
+    argument of the name fixes, which the dialect's library answers for. A type the translator
+    could not place while the parameter stood for nothing stays the name it was written as;
+    given the number the instantiation gives it, it is the type that is."""
+    head, _, rest = name.partition("::")
+    if not rest or not scope_args:
+        return None
+    return member_of(CType(head, list(scope_args)), rest)
 
 
 def _argument(arg: Any, bindings: Bindings) -> Any:

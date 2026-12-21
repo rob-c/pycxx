@@ -45,9 +45,12 @@ from .nodes import Call as Call
 from .nodes import Expr as Expr
 from .nodes import Fold as Fold
 from .nodes import Function as Function
+from .nodes import Literal as Literal
 from .nodes import Member as Member
 from .nodes import Name as Name
+from .nodes import SizeOf as SizeOf
 from .program import walk as walk
+from .sizes import size_of as size_of
 from .substitute import substituted as substituted
 from .symbols import Scope as Scope
 from .symbols import Symbol as Symbol
@@ -422,7 +425,8 @@ class TemplateEmitter(ClassEmitter):
         """
         given = [self._folded_type(self.typeof(arg), arg.where) for arg in node.args]
         known = self.program.templates.arguments
-        found = deduce_call(template, list(func.targs or []), given, known, run_typed=True)
+        written = [self._written_argument(arg) for arg in func.targs or []]
+        found = deduce_call(template, written, given, known, run_typed=True)
         if found is None:
             return None
         if not all(self._concrete(value) for value in found.values() if not _run_typed(value)):
@@ -431,6 +435,19 @@ class TemplateEmitter(ClassEmitter):
         if run_typed & _typed_in_body(template):
             return None  # the body works from the type, which only an instance can name
         return found
+
+    def _written_argument(self, argument: Any) -> Any:
+        """One explicit template argument as the call writes it: ``sizeof`` of a type the
+        translator knows is the number it is, which C++ folds before it picks the instance -
+        so ``CopyBswap<sizeof(CppT)>`` is a body written for that width, not a dispatch the
+        run makes through the template's own name."""
+        sizeable = isinstance(argument, SizeOf) and argument.operand is None
+        if not sizeable or argument.ctype is None or not self._concrete(argument.ctype):
+            return argument
+        found = size_of(argument.ctype, self.program)
+        if found is None:
+            return argument
+        return Literal(argument.where, "int", found, "int")
 
     def _concrete(self, value: Any) -> bool:
         """An argument that names no parameter of a template being written generically -

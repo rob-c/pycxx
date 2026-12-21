@@ -80,11 +80,17 @@ from .program import ClassInfo as ClassInfo
 from .program import _same_type as _same_type
 from .program import by_reference as by_reference
 from .sizes import member_offsets as member_offsets
+from .sizes import size_of as size_of
 from .symbols import Symbol as Symbol
 
 __all__ = ["CallEmitter", "WRAPS"]
 
 #: The integer types a store must wrap to their width, and the runtime helper that does.
+#: The wrap a plain integer narrows by, for the widths no spelling of theirs already names:
+#: a value from a wider integer keeps its low bits, as C++'s conversion does.
+NARROWING = {"int": "i32", "long": "i64", "long long": "i64", "unsigned long": "u64",
+             "unsigned long long": "u64"}  # fmt: skip
+
 WRAPS = {
     "unsigned int": "u32",
     "unsigned long": "u64",
@@ -1670,7 +1676,7 @@ class CallEmitter(ExprEmitter):
             return self.value(node)
         if isinstance(node, Literal) and node.kind in ("int", "char", "bool"):
             return str(_wrapped(int(node.value), ctype))
-        return self._narrowed(ctype, self._whole(ctype, source, node))
+        return self._narrowed(ctype, self._whole(ctype, source, node), source)
 
     def _whole(self, ctype: CType, source: CType | None, node: Expr) -> str:
         """``node`` as a whole number, which its type's width may narrow yet."""
@@ -1705,11 +1711,24 @@ class CallEmitter(ExprEmitter):
             node,
         )
 
-    @staticmethod
-    def _narrowed(ctype: CType, whole: str) -> str:
+    def _narrowed(self, ctype: CType, whole: str, source: CType | None = None) -> str:
         """The whole number ``whole`` as a ``ctype`` keeps it."""
-        wrap = WRAPS.get(ctype.name)
+        wrap = WRAPS.get(ctype.name) or self._narrowing(ctype, source)
         return whole if wrap is None else f"{wrap}({whole})"
+
+    def _narrowing(self, ctype: CType, source: CType | None) -> str | None:
+        """The wrap storing a value of ``source`` into ``ctype`` makes where the source's width
+        is the greater: C++ keeps the low bits of a ``long`` stored in an ``int``, which a NumPy
+        array of that width refuses outright rather than truncating."""
+        if source is None or not source.integral or source.pointer or not ctype.integral:
+            return None
+        wrap = NARROWING.get(ctype.name)
+        if wrap is None:
+            return None
+        given, kept = size_of(source, self.program), size_of(ctype, self.program)
+        if given is None or kept is None or given <= kept:
+            return None
+        return wrap
 
     def _may_be_address(self, node: Expr) -> bool:
         """Is ``node`` a call of a library's method that answers a pointer as a number?"""

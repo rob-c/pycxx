@@ -14,15 +14,13 @@ from typing import TYPE_CHECKING as TYPE_CHECKING
 from typing import TypeVar as TypeVar
 
 from .ctype import BUILTIN_WORDS as BUILTIN_WORDS
+from .ctype import CType as CType
 from .dialect import active as active
 from .errors import Refusal as Refusal
 from .errors import Where as Where
 from .gtest_macros import TEMPLATES as GTEST_TEMPLATES
 from .substitute import member_of as member_of
 from .tokens import Token as Token
-
-if TYPE_CHECKING:
-    from .ctype import CType as CType
 
 __all__ = ["Cursor", "NoParse", "KEYWORDS", "STD_NAMES", "looks_like_type", "is_template"]
 
@@ -282,6 +280,11 @@ class Cursor:
         return looks_like_type(parts, self.types) or self.member_alias(parts) is not None
 
     def member_alias(self, parts: list[str]) -> CType | None:
-        """The type ``counter_t::value_type`` is, of an alias ``counter_t`` in scope."""
-        bound = self.alias_of(parts[0]) if len(parts) == 2 else None
-        return member_of(bound, parts[1]) if bound is not None else None
+        """The type ``counter_t::value_type`` is, of an alias ``counter_t`` in scope - or of a
+        class template the dialect's library answers for, ``RByteSwap<N>::value_type``, whose
+        aliases that library knows as a function of the arguments it was given."""
+        if len(parts) != 2:
+            return None
+        args = list(getattr(self, "scope_args", None) or [])
+        bound = self.alias_of(parts[0]) or CType(parts[0], args)
+        return member_of(bound, parts[1])

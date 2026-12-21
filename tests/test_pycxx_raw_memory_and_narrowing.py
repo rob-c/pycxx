@@ -1,0 +1,139 @@
+"""Memory a ``void *`` stands for, and the widths C++ converts between as it stores.
+
+Three things ROOT's own ``RColumnElement.hxx`` writes, and the translator has to mean the
+same: a page's bytes read as the words they are (``reinterpret_cast<uint32_t *>(void *)``),
+a width a template's own parameter gives a type (``RByteSwap<N>::value_type``), and a
+``long`` stored in an ``int``, which C++ truncates rather than refusing.
+"""
+
+from __future__ import annotations
+
+import types
+
+import numpy as np
+import pytest
+
+from pycxx import Dialect, run_source, translate
+from pycxx.ctype import CType
+from pycxx.runtime.namespace import HostNamespace
+from pycxx.std.containers import reinterpreted
+
+#: ``unsigned *p = reinterpret_cast<unsigned *>(void_ptr)``: a page's bytes seen as words.
+A_VIEW_OF_RAW_MEMORY = r"""
+unsigned first(void *destination, const void *source)
+{
+   unsigned *dst = reinterpret_cast<unsigned *>(destination);
+   const unsigned *src = reinterpret_cast<const unsigned *>(source);
+   dst[0] = src[0] + 1;
+   return dst[0];
+}
+"""
+
+
+def test_a_void_pointer_cast_to_numbers_is_a_view_of_the_bytes_it_stands_for() -> None:
+    """``Pack(void *dst, const void *src, std::size_t count)`` takes a page's memory as two
+    ``void *``s, and the cast makes the words of it: what is written through the cast is in
+    the page itself, which is how a page is packed where it lies."""
+    python = translate(A_VIEW_OF_RAW_MEMORY, "first.C")
+    assert "dst = reinterpreted(destination, 'unsigned int')" in python
+    assert "src = reinterpreted(source, 'unsigned int')" in python
+    page = bytearray(4)
+    packed = np.frombuffer(bytearray(4), dtype=np.uint8)
+    page[:] = b"\x03\x02\x01\x00"
+    assert run_source(A_VIEW_OF_RAW_MEMORY, "first.C", (packed, page)) == 0x00010204
+    assert bytes(packed) == b"\x04\x02\x01\x00"  # the page itself was written, not a copy
+
+
+def test_a_page_of_bytes_read_as_words_is_a_view_of_the_memory_it_came_from() -> None:
+    """A page is a block of bytes; a cast to numbers is the same memory read at that width,
+    and a store through it is a store into the page - which a copy would not be."""
+    raw = bytearray(range(8))
+    words = reinterpreted(raw, "unsigned short")
+    assert list(words) == [0x0100, 0x0302, 0x0504, 0x0706]
+    words[0] = 0
+    assert raw[0] == 0 and raw[1] == 0
+    assert list(reinterpreted(bytes(range(4)), "unsigned int")) == [0x03020100]
+
+
+#: ``sizeof`` of a type the translator knows, written where a template's argument goes.
+A_WIDTH_WRITTEN_AS_A_SIZE = r"""
+#include <cstddef>
+template <std::size_t N> int width() { return int(N); }
+template <typename T> int of() { return width<sizeof(T)>(); }
+int four() { return of<int>(); }
+"""
+
+
+def test_a_size_of_a_known_type_fixes_the_instance_a_call_names() -> None:
+    """C++ folds ``sizeof(T)`` before it chooses the instance ``width<sizeof(T)>`` is, so the
+    call is of ``width<4>`` and not a dispatch the run makes: the width is then a number a
+    body may be written for, which is what lets a type be named through it."""
+    python = translate(A_WIDTH_WRITTEN_AS_A_SIZE, "four.C")
+    assert "def width__4():" in python
+    assert "return width__4()" in python
+    assert run_source(A_WIDTH_WRITTEN_AS_A_SIZE, "four.C") == 4
+
+
+#: ``long`` stored into an ``int``: C++ keeps the low bits, as a narrower column does.
+A_NARROWING_STORE = r"""
+#include <cstdint>
+std::int32_t keep(std::int32_t *dst, const std::int64_t *src)
+{
+   dst[0] = src[0];
+   return dst[0];
+}
+"""
+
+
+def test_a_wider_number_stored_in_a_narrower_one_keeps_its_low_bits() -> None:
+    """``RColumnElement.hxx`` packs a ``long`` column into an ``int`` one value by value, and
+    C++ truncates what does not fit; a NumPy array of that width refuses the store instead,
+    so the translation makes the conversion C++ makes."""
+    python = translate(A_NARROWING_STORE, "keep.C")
+    assert "dst[0] = i32(src[0])" in python
+    dst = np.zeros(1, dtype=np.int32)
+    src = np.array([0x0302010003020100], dtype=np.int64)
+    assert run_source(A_NARROWING_STORE, "keep.C", (dst, src)) == 0x03020100
+
+
+#: A member alias of a class template the library answers for, by the instance's arguments.
+WORDED = Dialect(
+    name="worded",
+    host="WORDED",
+    host_object=HostNamespace(lambda: types.SimpleNamespace()),
+    member_types=lambda name, args: (
+        {"value_type": CType("unsigned short")}
+        if name == "Worded" and [getattr(arg, "value", arg) for arg in args] == [2]
+        else None
+    ),
+)
+
+A_LIBRARY_MEMBER_ALIAS = r"""
+void f(void *p)
+{
+   Worded<2>::value_type *words = reinterpret_cast<Worded<2>::value_type *>(p);
+   words[0] = 7;
+}
+"""
+
+
+def test_a_member_alias_of_a_library_class_is_the_type_the_instance_names() -> None:
+    """``RByteSwap<2>::value_type`` is a word of two bytes once the instance fixes the width,
+    and nothing the program writes says so: the library answers with
+    :attr:`Dialect.member_types`, which is what makes the cast a view at that width rather
+    than a name the translator cannot place."""
+    python = translate(A_LIBRARY_MEMBER_ALIAS, "alias.C", dialect=WORDED)
+    assert "words = reinterpreted(p, 'unsigned short')" in python
+
+
+@pytest.mark.parametrize(
+    ("width", "kind"),
+    [(1, "unsigned char"), (2, "unsigned short"), (4, "unsigned int"), (8, "unsigned long long")],
+)
+def test_a_word_of_every_width_a_column_has_is_read_from_its_bytes(width: int, kind: str) -> None:
+    """``Byteswap.hxx`` has a word for each width a column stores in, and a page read at one of
+    them is that many words, whatever the bytes hold."""
+    raw = bytearray(range(width * 2))
+    words = reinterpreted(raw, kind)
+    assert len(words) == 2
+    assert int(words[0]) == int.from_bytes(bytes(raw[:width]), "little")

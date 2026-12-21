@@ -1579,13 +1579,18 @@ class ExprEmitter(NameEmitter):
         """``reinterpret_cast<float*>(pool.data() + 64)``: a block of bytes read as numbers.
 
         ``None`` for any other cast: what is not numbers behind the pointer, or was already of
-        the type that is asked for, is the same object afterwards.
+        the type that is asked for, is the same object afterwards. A ``void *`` - a page's
+        bytes, as ``Pack(void *, const void *, size_t)`` takes them - is raw memory whose
+        element type nothing here knows, and the cast is the view of it at that width.
         """
         number = target.element()
         if target.pointer != 1 or not number.arithmetic or number.is_char:
             return None
         held, source, offset = self._block_of_numbers(operand)
-        if source is None or not source.scalar or source.name == number.name:
+        if source is None:
+            source = self._pointed_at(operand)
+        bare = source is not None and source.name == "void"
+        if not bare and (source is None or not source.scalar or source.name == number.name):
             return None
         return f"reinterpreted({self.value(held)}, {number.name!r}{offset})"
 
