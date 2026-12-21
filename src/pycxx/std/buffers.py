@@ -61,6 +61,11 @@ def put_char(buffer: Any, index: Any, char: Any) -> Any:
     a page sink packs into - as much as memory from ``new char[n]``, so both are written
     through where they lie.
     """
+    from .cells import is_holding, set_byte
+
+    if is_holding(buffer):
+        # ``((char *)&v)[i] = c``: a byte of the number a cell holds, written back into it.
+        return set_byte(buffer, index, char)
     if isinstance(buffer, (bytearray, memoryview)):
         buffer[int(index)] = int(char) & 0xFF
         return char

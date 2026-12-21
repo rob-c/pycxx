@@ -156,3 +156,41 @@ def test_a_page_handed_to_the_translation_is_written_through_where_it_lies() -> 
     page = bytearray(3)
     run_source(A_PAGE_PACKED_IN_PLACE, "halves.C", (page, 3))
     assert bytes(page) == b"\x00\x01\x02"
+
+
+#: ``((char *)&v)[b]``: the bytes of a number, walked as a split column is packed from it.
+A_VALUE_WALKED_BYTE_BY_BYTE = r"""
+template <typename T> void split(void *destination, const T *source, int count)
+{
+   char *bytes = reinterpret_cast<char *>(destination);
+   for (int i = 0; i < count; ++i) {
+      T value = source[i];
+      for (int b = 0; b < int(sizeof(T)); ++b) {
+         bytes[b * count + i] = reinterpret_cast<char *>(&value)[b];
+      }
+   }
+}
+void halves(void *destination, const double *source, int count) { split<double>(destination, source, count); }
+"""
+
+
+def test_the_bytes_of_a_number_in_a_cell_are_the_memory_it_is_stored_in() -> None:
+    """A split column is written by walking each value's own bytes - what ``CastSplitPack``
+    does through ``reinterpret_cast<char *>(&val)[b]`` - so the address of a value is its
+    bytes at the width its type gives, read and written both."""
+    from pycxx.std.cells import Cell, byte_of
+    from pycxx.std.strings import char_at
+
+    double = Cell(0.1, "double")
+    raw = np.float64(0.1).tobytes()
+    assert [byte_of(double, i) for i in range(8)] == list(raw)
+    assert [char_at(double, i) for i in range(8)] == list(raw)
+    word = Cell(0x0102, "unsigned short")
+    assert [char_at(word, i) for i in range(2)] == [0x02, 0x01]
+
+    page = bytearray(16)
+    source = np.array([0.1, 0.2], dtype=np.float64)
+    run_source(A_VALUE_WALKED_BYTE_BY_BYTE, "halves.C", (page, source, 2))
+    first, second = source.tobytes()[:8], source.tobytes()[8:]
+    split = b"".join(bytes([first[b], second[b]]) for b in range(8))
+    assert bytes(page) == split  # every first byte of the pair, then every second

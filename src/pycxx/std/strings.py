@@ -260,8 +260,12 @@ def char_at(text: Any, index: Any) -> int:
     """
     if isinstance(text, CharBuffer):
         return int(text[int(index)])
-    from .cells import ObjectBytes
+    from .cells import ObjectBytes, byte_of, is_holding
 
+    if is_holding(text):
+        # ``((char *)&v)[i]``: the bytes of the number a cell holds, at the width it was
+        # declared with - which is how a split column is packed from its values.
+        return byte_of(text, index)
     if isinstance(text, ObjectBytes):
         # ``*(char *)((char *)obj + off)``: the object's byte at that offset, which is its
         # member's value - a class's own bytes are the members starting there.
