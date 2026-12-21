@@ -137,3 +137,22 @@ def test_a_word_of_every_width_a_column_has_is_read_from_its_bytes(width: int, k
     words = reinterpreted(raw, kind)
     assert len(words) == 2
     assert int(words[0]) == int.from_bytes(bytes(raw[:width]), "little")
+
+
+#: A page packed where it lies: a ``char *`` over memory the translator was handed.
+A_PAGE_PACKED_IN_PLACE = r"""
+void halves(void *destination, int n)
+{
+   char *bytes = reinterpret_cast<char *>(destination);
+   for (int i = 0; i < n; ++i) { bytes[i] = i; }
+}
+"""
+
+
+def test_a_page_handed_to_the_translation_is_written_through_where_it_lies() -> None:
+    """``RColumnElement::Pack(void *dst, ...)`` packs into the memory its caller allocated -
+    a page sink's buffer, which here is a ``bytearray`` - so a character stored through the
+    cast is a byte of that buffer, not a copy of it."""
+    page = bytearray(3)
+    run_source(A_PAGE_PACKED_IN_PLACE, "halves.C", (page, 3))
+    assert bytes(page) == b"\x00\x01\x02"

@@ -55,7 +55,15 @@ class CharBuffer(np.ndarray):  # type: ignore[misc]
 
 
 def put_char(buffer: Any, index: Any, char: Any) -> Any:
-    """``p[i] = c`` through a ``char*``: into the buffer it points into, in place."""
+    """``p[i] = c`` through a ``char*``: into the buffer it points into, in place.
+
+    A page's bytes are a buffer of its own - a ``bytearray`` the translator was handed, which
+    a page sink packs into - as much as memory from ``new char[n]``, so both are written
+    through where they lie.
+    """
+    if isinstance(buffer, (bytearray, memoryview)):
+        buffer[int(index)] = int(char) & 0xFF
+        return char
     if not isinstance(buffer, np.ndarray):
         raise TypeError(
             "writing a character through a char* that holds a string Python cannot change in "
