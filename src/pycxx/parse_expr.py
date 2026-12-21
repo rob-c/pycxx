@@ -770,17 +770,35 @@ class ExprParser(TypeParser):
         return self._number() if self.peek().kind == "num" else self.type_id(strict=True)
 
     def _call_targs(self) -> list[Any]:
-        """Template arguments that must all be types, and be followed by ``(``, ``::`` or ``{``."""
+        """Template arguments that must all be types, and be followed by ``(``, ``::`` or ``{``.
+
+        Nothing declares this name a template, so ``a < b > (c)`` is the comparison chain C++
+        reads unless every argument is a type.  A name closed by ``::`` is the one shape that
+        cannot be a comparison, and there an argument may also be a value the program keeps
+        unfixed - a function template's own parameter, as ``RByteSwap<N>::bswap`` writes it -
+        for the member is reached through the class that parameter instantiates.
+        """
+        args = self.trial(lambda: self._angled(self._typed_or_number))
+        if args is not None:
+            if not self.at_("(", "::", "{", ",", ")"):
+                raise NoParse
+            return args
+        args = self._angled(self.constant)
+        if not self.at_("::"):
+            raise NoParse
+        return args
+
+    def _angled(self, read: Callable[[], Any]) -> list[Any]:
+        """``<read, read>``: one template argument list, read at the cursor's angle depth."""
         self.expect("<")
         self.angle += 1
         try:
-            args = self.listed(self._typed_or_number, ">", ">>")
+            self.split_shift()
+            args = self.listed(read, ">", ">>")
             self.split_shift()
             self.expect(">")
         finally:
             self.angle -= 1
-        if not self.at_("(", "::", "{", ",", ")"):
-            raise NoParse
         return args
 
 

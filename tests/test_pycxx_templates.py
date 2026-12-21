@@ -6,6 +6,8 @@ the same C++ on macOS ARM64.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from pycxx import Refusal, run_source, translate
@@ -748,3 +750,37 @@ def test_a_body_that_asks_the_type_of_its_callable_keeps_the_dispatcher() -> Non
     assert "__auto" not in python
     with pytest.raises(Refusal, match="the function template bytes, used where"):
         run_source(source, "asked.C")
+
+
+#: A name the program never makes a template, closed by ``::`` after an argument that is a
+#: template's own parameter: ``RColumnElement.hxx`` writes ``RByteSwap<N>::bswap`` that way to
+#: reverse a page's bytes on a machine whose endianness is not the file's.
+A_MEMBER_THROUGH_A_PARAMETERS_CLASS = r"""
+#include <cstdio>
+template <std::size_t N> unsigned reversed(unsigned v) { return Word<N>::swap(v); }
+void t() { printf("%08x\n", reversed<4>(0x00010203)); }
+"""
+
+
+class _ByWidth:
+    """``Word<N>``'s member, as ``RByteSwap<N>::bswap`` is: one answer for each width."""
+
+    def __getitem__(self, width: int) -> Callable[[int], int]:
+        """The swap of a word ``width`` bytes wide."""
+        return lambda value: int.from_bytes(int(value).to_bytes(width, "little"), "big")
+
+
+def test_a_member_of_the_class_a_template_parameter_fixes_is_reached(capsys) -> None:
+    """``Word<N>::swap`` is a member of the class the parameter fixes, not a comparison chain:
+    nothing in the program declares ``Word`` a template, yet ``a < b > (c)`` cannot be what
+    the C++ says, for ``(Word < N) > swap(v)`` would then have to be followed by ``::``.
+    Reading the list as template arguments when ``::`` closes it is what makes the translator
+    keep the parameter symbolic - ``Word.swap[N](v)``, the host's class asked for its width -
+    rather than dropping the argument the parameter stood for."""
+    from types import SimpleNamespace
+
+    python = translate(A_MEMBER_THROUGH_A_PARAMETERS_CLASS, "t.C")
+    assert "CXX.Word.swap[N](v)" in python
+    host = SimpleNamespace(Word=SimpleNamespace(swap=_ByWidth()))
+    run_source(A_MEMBER_THROUGH_A_PARAMETERS_CLASS, "t.C", namespace=host)
+    assert capsys.readouterr().out == "03020100\n"
