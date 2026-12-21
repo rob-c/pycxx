@@ -815,7 +815,7 @@ class StmtEmitter(CallEmitter):
             and kind.name == "int"
             and not kind.pointer
             and isinstance(node.value, Binary)
-            and node.value.op in ("+", "-", "*", "<<")
+            and node.value.op in ("+", "-")
         ):
             expr = f"i32({expr})"
         self.out.line(f"return {expr}", node.where)

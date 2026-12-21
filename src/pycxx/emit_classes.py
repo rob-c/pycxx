@@ -412,9 +412,11 @@ class ClassEmitter(FunctionEmitter):
         for func in funcs:
             named.setdefault(self._method_name(func), []).append(func)
         for py, group in named.items():
-            self._method_set(name, py, group)
+            self._method_set(name, py, group, derived=bool(info.decl.bases))
 
-    def _method_set(self, name: str, py: str, funcs: list[Function]) -> None:
+    def _method_set(
+        self, name: str, py: str, funcs: list[Function], *, derived: bool = False
+    ) -> None:
         static = funcs[0].static
         self.out.blank()
         decorator = "@staticmethod" if static and len(funcs) == 1 else None
@@ -424,7 +426,7 @@ class ClassEmitter(FunctionEmitter):
         def prologue_for(func: Function) -> Callable[[], None] | None:
             if once is not None:
                 return once
-            return self._comparison_guard(py, func)
+            return self._comparison_guard(py, func) if derived else None
 
         def write() -> None:
             self.overloaded(

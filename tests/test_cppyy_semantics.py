@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from pycxx.execute import run_source
-from pycxx.std.strings import calloc, cstr, free, malloc
+from pycxx.std.strings import calloc, cstr, free, malloc, strlen
 from pycxx.translation import translation
 
 
@@ -175,13 +175,14 @@ def test_cast_unary_plus_lambda_decay_and_cstr_malloc_helpers() -> None:
         return (fn_t)+[](int x) { return x * 2; };
     }
     """
-    ns = run_source(src, "<lam.cxx>", call=False, kept=False)
+    ns = run_source(src, "<lam.cxx>", call=False, kept=True)
     fn = ns["get_fn"]()
     assert fn(21) == 42
     assert ns["get_fn"].__cpp_return__ == "void*"
     assert cstr("54\x00extra") == "54"
+    assert cstr(1.5) == "1.5"
     with pytest.raises(TypeError):
-        cstr(1.5)
+        strlen(1.5)
     buf = malloc(8)
     assert len(buf) == 8
     assert len(calloc(2, 4)) == 8

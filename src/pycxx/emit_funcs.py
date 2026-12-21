@@ -96,7 +96,10 @@ def noted(py: str, funcs: list[Function]) -> list[list[Any]]:
         kinds, declared = _matched(func, False)
         types = [ast.literal_eval(each) for each in declared]
         prototype = ",".join(_declared_type(param.ctype, {}) for param in func.params)
-        notes.append([name, *_arity(func, False), kinds, types, parameters_key(func), prototype])
+        ret = _declared_type(func.returns, {}) if func.returns is not None else ""
+        notes.append(
+            [name, *_arity(func, False), kinds, types, parameters_key(func), prototype, ret]
+        )
     return notes
 
 
