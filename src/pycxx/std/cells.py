@@ -122,7 +122,16 @@ def number_bytes(cell: Any) -> bytes:
 
 def byte_of(cell: Any, index: Any) -> int:
     """``((char *)&v)[i]``: the ``i``-th byte of the number ``cell`` holds."""
-    return number_bytes(cell)[int(index)]
+    from .objects import DTYPES
+
+    raw = number_bytes(cell)[int(index)]
+    kind = DTYPES[cell.ctype or ""]
+    if np.dtype(kind).itemsize == 1:
+        # A one-byte type's only byte is the value itself, which C reads with the
+        # signedness it was declared with: ``((signed char *)&v)[0]`` of ``0x80`` is -128,
+        # and an ``unsigned char``'s is 128.
+        return int(np.frombuffer(bytes([raw]), dtype=kind)[0])
+    return raw
 
 
 def set_byte(cell: Any, index: Any, char: Any) -> Any:

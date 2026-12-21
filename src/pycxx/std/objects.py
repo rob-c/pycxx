@@ -125,6 +125,26 @@ DTYPES = {
     "float": np.float32,
     "double": np.float64,
     "long double": np.float64,
+    # The ``<cstdint>`` spellings, which a macro declares a variable with just as readily -
+    # and ROOT's own tests do - so the bytes of one are read at the width it names.
+    "std::int8_t": np.int8,
+    "std::uint8_t": np.uint8,
+    "std::int16_t": np.int16,
+    "std::uint16_t": np.uint16,
+    "std::int32_t": np.int32,
+    "std::uint32_t": np.uint32,
+    "std::int64_t": np.int64,
+    "std::uint64_t": np.uint64,
+    "int8_t": np.int8,
+    "uint8_t": np.uint8,
+    "int16_t": np.int16,
+    "uint16_t": np.uint16,
+    "int32_t": np.int32,
+    "uint32_t": np.uint32,
+    "int64_t": np.int64,
+    "uint64_t": np.uint64,
+    "std::size_t": np.uint64,
+    "size_t": np.uint64,
 }
 
 

@@ -170,7 +170,10 @@ template <typename T> void split(void *destination, const T *source, int count)
       }
    }
 }
-void halves(void *destination, const double *source, int count) { split<double>(destination, source, count); }
+void halves(void *destination, const double *source, int count)
+{
+   split<double>(destination, source, count);
+}
 """
 
 
@@ -194,3 +197,19 @@ def test_the_bytes_of_a_number_in_a_cell_are_the_memory_it_is_stored_in() -> Non
     first, second = source.tobytes()[:8], source.tobytes()[8:]
     split = b"".join(bytes([first[b], second[b]]) for b in range(8))
     assert bytes(page) == split  # every first byte of the pair, then every second
+
+
+def test_a_one_byte_type_walks_its_only_byte_with_the_signedness_it_was_declared_with() -> None:
+    """``((char *)&v)[0]`` of a one-byte value is the value, which C reads signed or
+    unsigned as the type was declared: an ``int8_t``'s ``0x80`` is -128 and a ``uint8_t``'s
+    is 128 - a ``shared_ptr<std::int8_t>`` deref says which, so the byte must."""
+    from pycxx.std.cells import Cell, byte_of
+    from pycxx.std.strings import char_at
+
+    assert byte_of(Cell(-128, "std::int8_t"), 0) == -128
+    assert char_at(Cell(-128, "std::int8_t"), 0) == -128
+    assert byte_of(Cell(128, "std::uint8_t"), 0) == 128
+    assert char_at(Cell(128, "std::uint8_t"), 0) == 128
+    # A wider type's bytes are raw, whatever its own signedness - it is the byte's place
+    # in memory that is walked, not the value.
+    assert [byte_of(Cell(-2, "short"), i) for i in range(2)] == [0xFE, 0xFF]
