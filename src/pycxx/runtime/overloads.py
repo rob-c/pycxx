@@ -52,6 +52,8 @@ class Signature:
     parameters: str
     #: Old library entries carry only the identity key and lack a selectable prototype.
     prototype: str | None = None
+    #: Return type spelling for runtime executor hooks.
+    returns: str | None = None
 
     def rank(self) -> tuple[int, ...]:
         """Functions of integers are tried before those of any number."""
@@ -92,13 +94,15 @@ def overloaded_elsewhere(module: Mapping[str, Any]) -> frozenset[str]:
 def _signed(module: dict[str, Any], notes: Iterable[Note]) -> bool:
     """Say on each function what it takes; whether any of them is new."""
     fresh = False
-    for python, fewest, most, kinds, declared, parameters, *prototype in notes:
+    for python, fewest, most, kinds, declared, parameters, *extra in notes:
         function = module[python]
         if not isinstance(function, Overloaded) and not hasattr(function, SIGNATURE):
             signature = Signature(
-                fewest, most, tuple(kinds), tuple(declared), parameters, *prototype
+                fewest, most, tuple(kinds), tuple(declared), parameters, *extra[:2]
             )
             setattr(function, SIGNATURE, signature)
+            if signature.returns:
+                function.__cpp_return__ = signature.returns
             fresh = True
     return fresh
 

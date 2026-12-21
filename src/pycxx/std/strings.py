@@ -125,8 +125,6 @@ def cstr(value: Any) -> str:
     """Anything a macro treats as text - a TString, a char, None - as a Python ``str``."""
     if value is None:
         return ""
-    if isinstance(value, float):
-        raise TypeError(f"expected a C string, not {type(value).__name__}")
     if isinstance(value, int):
         return chr(value)
     return str(value).split("\x00", 1)[0]
@@ -157,6 +155,8 @@ def char_pointer(value: Any) -> Any:
 
 
 def strlen(text: Any) -> int:
+    if isinstance(text, float):
+        raise TypeError(f"expected a C string, not {type(text).__name__}")
     return len(cstr(text))
 
 
