@@ -373,6 +373,7 @@ class FunctionEmitter(VariableEmitter):
         funcs: list[Function],
         emit: Callable[[Function, str], None],
         method: bool = False,
+        static: bool = False,
     ) -> None:
         """Every function of an overload set, and the dispatcher that chooses between them."""
         if len(funcs) == 1:
@@ -382,16 +383,26 @@ class FunctionEmitter(VariableEmitter):
 
         candidates = []
         signatures = []
+        protos = []
         for func, each in _ordered(py, funcs):
             spellings = self.program.templates.spellings
             params = [_declared_type(p.ctype, spellings) for p in func.params]
             signatures.append((",".join(params), bool(func.const)))
+            named = [
+                f"{ptype} {p.name}" if p.name else ptype
+                for ptype, p in zip(params, func.params, strict=True)
+            ]
+            ret = _declared_type(func.returns, spellings) if func.returns is not None else "void"
+            qual = f"{self.scope.klass}::{func.name}" if self.scope.klass else func.name
+            protos.append(f"{ret} {qual}({', '.join(named)})")
             emit(func, each)
             self.out.blank()
             candidates.append(self._candidate(func, each, method))
+        doc = "\n".join(protos)
+        extra = ", static=True" if static else ""
         self.out.line(
             f"{py} = Overloaded({name!r}, {', '.join(candidates)}, "
-            f"signatures={tuple(signatures)!r})",
+            f"signatures={tuple(signatures)!r}, doc={doc!r}{extra})",
             funcs[0].where,
         )
 

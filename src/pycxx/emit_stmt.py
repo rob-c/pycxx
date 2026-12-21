@@ -809,7 +809,16 @@ class StmtEmitter(CallEmitter):
             self.out.line(f"return {self.value(node.value)}", node.where)
             return
         kind = returns if returns.reference else returns.value()
-        self.out.line(f"return {self.store(kind, node.value)}", node.where)
+        expr = self.store(kind, node.value)
+        if (
+            not kind.reference
+            and kind.name == "int"
+            and not kind.pointer
+            and isinstance(node.value, Binary)
+            and node.value.op in ("+", "-", "*", "<<")
+        ):
+            expr = f"i32({expr})"
+        self.out.line(f"return {expr}", node.where)
 
     # -- switch ----------------------------------------------------------------------
 

@@ -49,7 +49,7 @@ DUNDERS = {
     "operator&&": ("_land", None),
     "operator||": ("_lor", None),
     "operator!": (None, "_lnot"),
-    "operator,": ("_comma", None),
+    "operator,": ("__comma__", None),
     "operator new": ("_op_new", "_op_new"),
     "operator new[]": ("_op_new_array", "_op_new_array"),
     "operator delete": ("_op_delete", "_op_delete"),
@@ -62,6 +62,8 @@ DUNDERS = {
     "operator double": (None, "__float__"),
     "operator float": (None, "__float__"),
     "operator int": (None, "__int__"),
+    "operator const char*": (None, "__str__"),
+    "operator char*": (None, "__str__"),
 }
 
 
@@ -81,7 +83,10 @@ def conversion(name: str) -> str | None:
     :data:`DUNDERS` entry of its own."""
     if not name.startswith("operator ") or name in DUNDERS:
         return None
-    target = canonical(builtin_name(name[len("operator") :].split()))
+    raw = name[len("operator") :]
+    if "".join(raw.split()) in ("constchar*", "char*"):
+        return "__str__"
+    target = canonical(builtin_name(raw.split()))
     if target in INTEGRAL and target != "bool":
         return "__int__"
     return "__float__" if target in FLOATING else None

@@ -332,12 +332,13 @@ class TemplateEmitter(ClassEmitter):
         funcs: list[Function],
         emit: Callable[[Function, str], None],
         method: bool = False,
+        static: bool = False,
     ) -> None:
         """An overload set whose template cannot be written for arguments the translator does
         not know - one with a ``typeid(T)`` in it, say - keeps its other functions callable:
         the template refuses its own uses, typed by its own arity, and a call of the
         arguments of another function of the set still reaches that function."""
-        super().overloaded(name, py, funcs, self._templated(emit, method), method)
+        super().overloaded(name, py, funcs, self._templated(emit, method), method, static=static)
 
     def _templated(
         self, emit: Callable[[Function, str], None], member: bool

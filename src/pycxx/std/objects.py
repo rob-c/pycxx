@@ -11,6 +11,7 @@ arguments, which of several translated functions to call.
 from __future__ import annotations
 
 import functools
+import inspect
 import itertools
 import operator
 from array import array as NumericArray
@@ -231,8 +232,8 @@ class _BoundOverload:
     def __init__(self, methods: Overloaded, obj: Any) -> None:
         self.methods, self.obj = methods, obj
 
-    def __call__(self, *args: Any) -> Any:
-        return self.methods(self.obj, *args)
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.methods(self.obj, *args, **kwargs)
 
     def __overload__(self, signature: str, const: bool | None = None) -> _BoundOverload:
         return _BoundOverload(self.methods.__overload__(signature, const), self.obj)
@@ -269,14 +270,24 @@ class Overloaded:
     """
 
     def __init__(
-        self, name: str, *candidates: Candidate, signatures: tuple[tuple[str, bool], ...] = ()
+        self,
+        name: str,
+        *candidates: Candidate,
+        signatures: tuple[tuple[str, bool], ...] = (),
+        doc: str = "",
+        static: bool = False,
     ) -> None:
         self.name = name
         self.candidates = candidates
+        self.static = static
         if candidates:
             # Namespace exporters recognise functions defined in the executing translation.
             self.__module__ = getattr(candidates[0][0], "__module__", __name__)
         self.signatures = signatures
+        if doc:
+            self.__doc__ = doc
+        elif signatures:
+            self.__doc__ = "\n".join(f"{name}({sig})" for sig, _ in signatures)
 
     def __overload__(self, signature: str, const: bool | None = None) -> Overloaded:
         """Keep an overload set when the selection only restricts receiver qualification."""
@@ -306,11 +317,13 @@ class Overloaded:
         return Overloaded(right.name, *merged.values(), signatures=tuple(merged))
 
     def __get__(self, obj: Any, owner: Any = None) -> Any:
-        if obj is None:
+        if obj is None or self.static:
             return self
         return _BoundOverload(self, obj)
 
-    def __call__(self, *args: Any) -> Any:
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        if kwargs:
+            return self._call_kwargs(args, kwargs)
         chosen = self._chosen(args)
         if chosen is None:
             raise TypeError(f"no overload of {self.name} takes {len(args)} arguments")
@@ -321,6 +334,18 @@ class Overloaded:
                 message = f"Overloads of {self.name} failed with different errors."
                 raise TypeError(message) from error
             raise
+
+    def _call_kwargs(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        """Bind keyword arguments against each overload candidate's Python signature."""
+        for candidate in self.candidates:
+            try:
+                bound = inspect.signature(candidate[0]).bind(*args, **kwargs)
+            except TypeError:
+                continue
+            bound.apply_defaults()
+            if _accepts(candidate, bound.args):
+                return candidate[0](*bound.args)
+        raise TypeError(f"no overload of {self.name} accepts keywords {sorted(kwargs)}")
 
     def _mixed_failure(self, args: tuple[Any, ...], error: Exception) -> bool:
         """Keep one C++ failure intact. Mixed conversion errors retain the cause.
@@ -375,15 +400,20 @@ class Overloaded:
                 method()
             obj._cxx_destroyed = True
             obj._cxx_released = True
+            try:
+                obj.__class__ = _destroyed_class(type(obj))
+            except TypeError:
+                pass
 
     @staticmethod
     def operator(cls: type, name: str, candidate: Candidate, reverse: bool) -> None:
         """Collect non-member overloads without replacing methods defined by the class."""
+        forward = name
         if reverse:
             name = _REVERSED.get(name, "__r" + name[2:])
         current = vars(cls).get(name)
         choices: list[tuple[Candidate, bool]] = []
-        if current is not None:
+        if current is not None and not getattr(current, "_non_assoc", False):
             if hasattr(current, "_free_ops"):
                 current._free_ops.append((candidate, reverse))
             return
@@ -400,6 +430,8 @@ class Overloaded:
 
         invoke._free_ops = choices
         setattr(cls, name, invoke)
+        if reverse and forward in ("__add__", "__mul__") and forward not in vars(cls):
+            setattr(cls, forward, _non_assoc_stub(forward, name))
 
     @staticmethod
     def dispatch(obj: Any, name: str, signature: str) -> Any:
@@ -430,7 +462,12 @@ class Overloaded:
                            for t, v in zip(one[4], args, strict=False))
             ]
         fitting = [one for one in taking if _accepts(one, args)]
-        if taking and not fitting and self.signatures and any(isinstance(v, str) for v in args):
+        if (
+            taking
+            and not fitting
+            and self.signatures
+            and any(isinstance(v, (str, float, list, dict)) for v in args)
+        ):
             raise TypeError(f"No overload of {self.name} accepts these arguments.")
         if self.signatures and any(_argument_type(v) for v in args):
             fitting = self._typed_candidates(args, fitting or taking)
@@ -445,6 +482,7 @@ class Overloaded:
             if not spelling:
                 continue
             options = []
+            overflowed = False
             for one, (signature, _) in zip(self.candidates, self.signatures, strict=True):
                 if one not in selected:
                     continue
@@ -452,11 +490,26 @@ class Overloaded:
                 index = i - (len(one[4]) - len(params))
                 if 0 <= index < len(params):
                     target = _normal_signature(params[index]).removeprefix("const")
+                    if (
+                        type(value) is int
+                        and not (-(2**31) <= value < 2**31)
+                        and target in ("int", "signedint", "int&")
+                    ):
+                        overflowed = True
+                        continue
                     if target == spelling or (target.endswith("*") and spelling.endswith("*")
                                                and _same_name(spelling[:-1], target[:-1])):
                         options.append(one)
             if options:
                 selected = options
+            elif overflowed:
+                kept = [
+                    one for one, (sig, _) in zip(self.candidates, self.signatures, strict=True)
+                    if one in selected and not _is_int32_param(sig, one, i)
+                ]
+                if not kept:
+                    raise TypeError(f"{self.name}: integer argument out of 32-bit int range")
+                selected = kept
             elif getattr(type(value), "_cxx_null_", False):
                 selected = [
                     one for one in selected
@@ -472,6 +525,15 @@ _BUFFER_TYPES = dict(zip("?bBhHiIlLqQfd", (
     "bool", "signedchar", "unsignedchar", "short", "unsignedshort", "int", "unsignedint",
     "long", "unsignedlong", "longlong", "unsignedlonglong", "float", "double",
 ), strict=True))
+
+
+def _is_int32_param(signature: str, candidate: Candidate, pos: int) -> bool:
+    params = _arguments(signature)
+    index = pos - (len(candidate[4]) - len(params))
+    if 0 <= index < len(params):
+        normal = _normal_signature(params[index]).removeprefix("const")
+        return normal in ("int", "signedint", "int&")
+    return False
 
 
 def _as_set(value: Any) -> Overloaded | None:
@@ -1123,6 +1185,48 @@ def fill_range(container: Any, start: Any, stop: Any, value: Any) -> None:
     end = len(container) if stop is None else int(stop)
     if not filled_at_once(container, int(start), end, value):
         fill_n_at(container, start, end - int(start), value)
+
+
+#: Cached subclasses for explicitly destroyed objects so live objects pay zero overhead.
+_DESTROYED_CLASSES: dict[type, type] = {}
+
+
+def _destroyed_call(*args: Any, **kwargs: Any) -> Any:
+    raise ReferenceError("attempt to access a null-pointer")
+
+
+def _destroyed_getattribute(self: Any, name: str) -> Any:
+    value = object.__getattribute__(self, name)
+    if not name.startswith("_") and callable(value):
+        return _destroyed_call
+    return value
+
+
+def _destroyed_class(cls: type) -> type:
+    found = _DESTROYED_CLASSES.get(cls)
+    if found is None:
+        found = type(
+            cls.__name__,
+            (cls,),
+            {"__getattribute__": _destroyed_getattribute, "__module__": cls.__module__},
+        )
+        _DESTROYED_CLASSES[cls] = found
+    return found
+
+
+def _non_assoc_stub(forward: str, reverse_name: str) -> Callable[[Any, Any], Any]:
+    """Raise ``NotImplementedError`` for a non-associative right-only binary operator."""
+
+    def invoke(obj: Any, other: Any) -> Any:
+        rev = getattr(type(other), reverse_name, None)
+        if rev is not None:
+            result = rev(other, obj)
+            if result is not NotImplemented:
+                return result
+        raise NotImplementedError(f"{type(obj).__name__} does not implement {forward}")
+
+    invoke._non_assoc = True  # type: ignore[attr-defined]
+    return invoke
 
 
 def advance(iterator: Any, count: Any) -> None:
