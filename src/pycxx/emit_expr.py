@@ -980,6 +980,8 @@ class ExprEmitter(NameEmitter):
             return self.dereference(node.operand)
         if op == "&":
             return self.address(node.operand)
+        if op == "+" and isinstance(node.operand, Lambda):
+            return self.expr(node.operand)
         return f"{op}{self.at(node.operand, P.UNARY)}", P.UNARY
 
     def _expansion(self, pattern: Expr) -> str:

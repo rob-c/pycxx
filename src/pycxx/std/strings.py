@@ -49,6 +49,9 @@ __all__ = [
     "atoi",
     "atol",
     "atof",
+    "malloc",
+    "calloc",
+    "free",
     "stoi",
     "stod",
     "to_string",
@@ -122,9 +125,11 @@ def cstr(value: Any) -> str:
     """Anything a macro treats as text - a TString, a char, None - as a Python ``str``."""
     if value is None:
         return ""
+    if isinstance(value, float):
+        raise TypeError(f"expected a C string, not {type(value).__name__}")
     if isinstance(value, int):
         return chr(value)
-    return str(value)
+    return str(value).split("\x00", 1)[0]
 
 
 def char_pointer(value: Any) -> Any:
@@ -247,6 +252,21 @@ def atoi(text: Any) -> int:
 
 
 atol = atoi
+
+
+def malloc(size: Any) -> bytearray:
+    """C's ``malloc(n)``: a mutable byte buffer of ``n`` zero bytes."""
+    return bytearray(max(0, int(size)))
+
+
+def calloc(count: Any, size: Any) -> bytearray:
+    """C's ``calloc(count, size)``: a zeroed byte buffer."""
+    return bytearray(max(0, int(count) * int(size)))
+
+
+def free(ptr: Any) -> None:
+    """C's ``free(ptr)``: Python reclaims the buffer when nothing references it."""
+    del ptr
 
 
 def atof(text: Any) -> float:

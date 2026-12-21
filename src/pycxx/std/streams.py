@@ -33,6 +33,7 @@ __all__ = [
     "cerr",
     "clog",
     "endl",
+    "ends",
     "flush",
     "fixed",
     "scientific",

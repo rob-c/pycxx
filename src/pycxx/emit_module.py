@@ -272,6 +272,11 @@ class Translator(TemplateEmitter):
             self.out.line(f"{py} = function_template({py})", decl.where)
         else:
             self.overloaded(decl.name, py, funcs, self.function)
+            if len(funcs) == 1 and funcs[0].returns is not None and not funcs[0].returns.is_void:
+                from .emit_classes import _declared_type
+
+                ret = _declared_type(funcs[0].returns, self.program.templates.spellings)
+                self.out.line(f"{py}.__cpp_return__ = {ret!r}", decl.where)
             if decl.name != "main" and not any(func.scope or func.namespace for func in funcs):
                 self.functions[py] = noted(py, funcs)
             elif decl.namespace and len(funcs) == 1:

@@ -290,12 +290,15 @@ class TypeParser(Cursor):
         self.split_shift()
         if not self.at_(",", ">", "..."):
             raise NoParse
+        self.accept("...")
         if ctype.name == "std::function":
-            # A ``std::function<S>`` a template holds its elements as is the callable the
-            # engine already writes for a function pointer: what the elements are is that
-            # they can be called, and the signature is no part of the class the stand-ins
-            # build - a ``std::function`` declared outright keeps its own name and size.
-            ctype = replace(ctype, name="function", args=[])
+            inner = ",".join(
+                a.written or a.name for a in ctype.args if isinstance(a, CType)
+            )
+            if inner:
+                ctype = replace(ctype, name="function", args=[], written=f"std::function<{inner}>")
+            else:
+                ctype = replace(ctype, name="function", args=[])
         return ctype
 
     def constant(self) -> Any:
@@ -309,12 +312,29 @@ class TypeParser(Cursor):
         base = self.specifiers(strict).ctype
         ctype = self.pointers(base)
         if self.at_("(") and self.peek(1).is_("*", "&"):
-            self._function_pointer(abstract=True)
-            return CType("function", callable=True)
+            _, sig = self._function_pointer(abstract=True, ret=ctype)
+            return CType("function", callable=True, written=sig)
         if self.at_("("):
-            self.skip_brackets()
-            return CType("function", callable=True)
+            sig = self._function_signature(ctype)
+            return CType("function", callable=True, written=sig)
         return self.dimensions(ctype)
+
+    def _param_tokens(self) -> str:
+        """Consume a parenthesised parameter token list and format it as compact C++."""
+        start = self.at
+        self.skip_brackets()
+        inner = self.tokens[start + 1 : self.at - 1]
+        parts: list[str] = []
+        for token in inner:
+            text = token.text
+            if parts and _needs_space(parts[-1], text):
+                parts.append(" ")
+            parts.append(text)
+        return "".join(parts)
+
+    def _function_signature(self, ret: CType) -> str:
+        """Format a function type ``R(A, B)`` from its return type and parenthesised tokens."""
+        return f"{_return_spelling(ret)}({self._param_tokens()})"
 
     def pointers(self, base: CType) -> CType:
         """The ``*``, ``&`` and ``&&`` after a base type, and the ``const`` between them."""
@@ -357,9 +377,9 @@ class TypeParser(Cursor):
             self.attributes()
             return name, ctype
         if self.at_("("):
-            fp = self.trial(lambda: self._function_pointer(abstract=False))
+            fp = self.trial(lambda: self._function_pointer(abstract=False, ret=ctype))
             if fp is not None:
-                return fp, CType("function", callable=True)
+                return fp[0], CType("function", callable=True, written=fp[1])
         name = self.identifier()
         ctype = self.dimensions(ctype)
         # ``int x [[maybe_unused]]``: an attribute after the declarator, which says nothing
@@ -367,7 +387,7 @@ class TypeParser(Cursor):
         self.attributes()
         return name, ctype
 
-    def _function_pointer(self, abstract: bool) -> str:
+    def _function_pointer(self, abstract: bool, ret: CType | None = None) -> tuple[str, str]:
         """``(*name)(params)``, ``(Class::*name[N])(params) const``, or ``(name)(params)``."""
         self.expect("(")
         name = ""
@@ -389,12 +409,14 @@ class TypeParser(Cursor):
         if not abstract and (not name or not self.at_("(", "[")):
             raise NoParse
         self.dimensions(CType("function"))
+        params = ""
         if self.at_("("):
-            self.skip_brackets()
+            params = self._param_tokens()
             while self.accept("const", "volatile", "noexcept", "override", "final"):
                 if self.at_("("):
                     self.skip_brackets()
-        return name
+        sig = f"{_return_spelling(ret)}(*)({params})" if ret is not None else ""
+        return name, sig
 
     def skip_brackets(self) -> None:
         """Pass over a bracketed group, whatever is inside it."""
@@ -404,3 +426,14 @@ class TypeParser(Cursor):
         while depth:
             token = self.take()
             depth += token.is_(opening) - token.is_(closing)
+
+
+def _return_spelling(ret: CType) -> str:
+    """Compact C++ spelling of a function/function-pointer return type."""
+    prefix = "const " if ret.const else ""
+    return f"{prefix}{ret.written or ret.name}{'*' * ret.pointer}{'&' * int(ret.reference)}"
+
+
+def _needs_space(left: str, right: str) -> bool:
+    """Whether adjacent C++ tokens in a function signature need a separating space."""
+    return (left[-1].isalnum() or left[-1] == "_") and (right[0].isalnum() or right[0] == "_")

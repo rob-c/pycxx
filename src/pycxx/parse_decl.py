@@ -134,6 +134,8 @@ class Parser(StmtParser):
         self.usings = []
         #: The classes being read, innermost last: their names are their constructors'.
         self.classes: list[str] = []
+        #: Data and static member names declared in each class body, for out-of-line methods.
+        self.class_members: dict[str, set[str]] = {}
         self._prescan()
 
     def _prescan(self) -> None:
@@ -613,6 +615,9 @@ class Parser(StmtParser):
         self.functions.add(name)
         self.push()
         try:
+            if scope:
+                for member_name in self.class_members.get(scope[-1], ()):
+                    self.declare(member_name)
             params, variadic = self.parameters()
             func = Function(where, name, returns, params, None, scope, kind)
             func.scope_args, self.owner_args = (self.owner_args if scope else []), []
@@ -761,6 +766,7 @@ class Parser(StmtParser):
                     _reached(member, self.hidden)
                     members.append(member)
         finally:
+            self.class_members[name] = set(self.variables[-1])
             self.pop()
             self.classes.pop()
             self.hidden = outer

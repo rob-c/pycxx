@@ -237,7 +237,8 @@ class ExprParser(TypeParser):
         strict = self.trial(lambda: self.type_id(strict=True))
         ctype = strict or self.type_id()
         self.expect(")")
-        if not _casts(strict is not None, ctype, self.peek()):
+        lambda_decay = strict is not None and self.at_("+") and self.peek(1).is_("[")
+        if not lambda_decay and not _casts(strict is not None, ctype, self.peek()):
             raise NoParse
         return Cast(where, ctype, self.unary(), "c")
 
@@ -677,7 +678,8 @@ class ExprParser(TypeParser):
             self.take()
             return "operator" + token.text
         target = self.pointers(self.specifiers().ctype)
-        return f"operator {target.name}"
+        stars = "*" * target.pointer
+        return f"operator {target.name}{stars}"
 
     def name(self) -> Expr:
         """A name, qualified or not, with the template arguments it is followed by."""

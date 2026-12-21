@@ -20,13 +20,19 @@ from typing import Any as Any
 from .ctype import CType as CType
 from .emit_funcs import FunctionEmitter as FunctionEmitter
 from .errors import Refusal as Refusal
+from .nodes import Assign as Assign
 from .nodes import Block as Block
 from .nodes import ClassDecl as ClassDecl
 from .nodes import EnumDecl as EnumDecl
 from .nodes import Expr as Expr
+from .nodes import ExprStmt as ExprStmt
 from .nodes import Function as Function
+from .nodes import Index as Index
 from .nodes import Literal as Literal
+from .nodes import Member as Member
 from .nodes import Name as Name
+from .nodes import Param as Param
+from .nodes import Return as Return
 from .nodes import Unary as Unary
 from .nodes import VarDecl as VarDecl
 from .operators import DUNDERS as DUNDERS
@@ -240,6 +246,7 @@ class ClassEmitter(FunctionEmitter):
         self._constructors(info)
         for name, funcs in info.methods.items():
             self._method(info, name, [func for func in funcs if func.body is not None])
+        self._index_bridge(info)
         self._finalizer(info)
 
     def _elsewhere(self, info: ClassInfo) -> tuple[str, ...]:
@@ -444,6 +451,11 @@ class ClassEmitter(FunctionEmitter):
 
         once = self._destroyed_once if py == "_destruct" else None
 
+        def prologue_for(func: Function) -> Callable[[], None] | None:
+            if once is not None:
+                return once
+            return self._comparison_guard(py, func)
+
         def write() -> None:
             self.overloaded(
                 name,
@@ -454,10 +466,11 @@ class ClassEmitter(FunctionEmitter):
                     each,
                     method=not static,
                     decorator=decorator,
-                    prologue=once,
+                    prologue=prologue_for(func),
                     epilogue=self._releases(func) if py != "_destruct" else None,
                 ),
                 method=not static,
+                static=static,
             )
 
         if any(func.template is not None for func in funcs):
@@ -475,6 +488,116 @@ class ClassEmitter(FunctionEmitter):
         with self.out.indented():
             self.out.line("return")
         self.out.line("self._cxx_destroyed = True")
+
+    def _comparison_guard(self, py: str, func: Function) -> Callable[[], None] | None:
+        """Return ``NotImplemented`` when a class comparison gets an incompatible operand."""
+        if py not in ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__"):
+            return None
+        if func.static or len(func.params) != 1:
+            return None
+        param = func.params[0]
+        target = param.ctype.value()
+        if target.pointer or target.name not in self.program.classes:
+            return None
+        pname = python_name(param.name or "arg0")
+        cls_expr = self._class_symbol(target.name).py
+
+        def guard() -> None:
+            self.out.line(f"if not isinstance({pname}, {cls_expr}):", func.where)
+            with self.out.indented():
+                self.out.line("return NotImplemented", func.where)
+
+        return guard
+
+    def _ref_return_func(self, funcs: list[Function]) -> Function | None:
+        """Return the non-const reference-returning method whose body ends in an lvalue return."""
+        for func in funcs:
+            if (
+                func.body is not None
+                and not func.static
+                and func.returns is not None
+                and func.returns.reference
+                and not func.returns.const
+                and func.body.body
+                and isinstance(func.body.body[-1], Return)
+                and isinstance(func.body.body[-1].value, (Name, Member, Index))
+            ):
+                return func
+        return None
+
+    def _emit_ref_setter(self, helper: str, func: Function) -> None:
+        """Emit a setter helper mirroring a reference-returning ``operator[]`` or ``operator()``."""
+        assert func.body is not None and func.returns is not None
+        last = func.body.body[-1]
+        assert isinstance(last, Return) and last.value is not None
+        val_param = Param(func.where, "_cxx_val", func.returns.value())
+        assign = ExprStmt(
+            last.where, Assign(last.where, "=", last.value, Name(last.where, ["_cxx_val"]))
+        )
+        setter = dataclasses.replace(
+            func,
+            name=helper,
+            kind="function",
+            returns=CType("void"),
+            params=[*func.params, val_param],
+            body=Block(func.body.where, [*func.body.body[:-1], assign]),
+        )
+        self.out.blank()
+        self.function(setter, helper, method=True)
+
+    def _index_bridge(self, info: ClassInfo) -> None:
+        """Bridge reference-returning ``operator[]``/``operator()`` to Python indexing."""
+        idx_funcs = [f for f in info.methods.get("operator[]", []) if f.body is not None]
+        call_funcs = [f for f in info.methods.get("operator()", []) if f.body is not None]
+        has_idx = bool(idx_funcs)
+        has_call_idx = any(
+            len(f.params) >= 2 or (f.returns is not None and f.returns.reference)
+            for f in call_funcs
+        )
+        idx_setter = self._ref_return_func(idx_funcs)
+        call_setter = self._ref_return_func(call_funcs) if has_call_idx else None
+        if not has_call_idx and idx_setter is None:
+            return
+        where = info.decl.where
+        if idx_setter is not None:
+            self._emit_ref_setter("_cxx_set_index", idx_setter)
+        if call_setter is not None:
+            self._emit_ref_setter("_cxx_set_call", call_setter)
+        if has_call_idx and not has_idx:
+            self.out.blank()
+            self.out.line("def __getitem__(self, _key):", where)
+            with self.out.indented():
+                self.out.line(
+                    "return self.__call__(*(_key if isinstance(_key, tuple) else (_key,)))", where
+                )
+        elif has_call_idx and has_idx:
+            self.out.blank()
+            self.out.line("_cxx_getitem = __getitem__", where)
+            self.out.line("def __getitem__(self, _key):", where)
+            with self.out.indented():
+                self.out.line("if isinstance(_key, tuple):", where)
+                with self.out.indented():
+                    self.out.line("return self.__call__(*_key)", where)
+                self.out.line("return self._cxx_getitem(_key)", where)
+        if idx_setter is not None or call_setter is not None:
+            self.out.blank()
+            self.out.line("def __setitem__(self, _key, _value):", where)
+            with self.out.indented():
+                if call_setter is not None and idx_setter is not None:
+                    self.out.line("if isinstance(_key, tuple):", where)
+                    with self.out.indented():
+                        self.out.line("self._cxx_set_call(*_key, _value)", where)
+                    self.out.line("else:", where)
+                    with self.out.indented():
+                        self.out.line("self._cxx_set_index(_key, _value)", where)
+                elif call_setter is not None:
+                    self.out.line(
+                        "self._cxx_set_call(*(_key if isinstance(_key, tuple) else (_key,)), "
+                        "_value)",
+                        where,
+                    )
+                else:
+                    self.out.line("self._cxx_set_index(_key, _value)", where)
 
     def _releases(self, func: Function) -> Callable[[], None] | None:
         """The parameters the heuristic memory policy assumes C++ keeps: non-const pointers."""

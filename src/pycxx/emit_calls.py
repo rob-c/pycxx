@@ -729,7 +729,11 @@ class CallEmitter(ExprEmitter):
 
     def _smart_alias(self, func: Name) -> bool:
         """Is ``func`` a name ``using`` or ``typedef`` gave a smart pointer - ``Upvd_t(p)``?"""
-        alias = self.program.aliases.get(func.last) if len(func.parts) == 1 else None
+        alias = (
+            self.program.aliases.get(func.last)
+            if len(self._unqualified(func.parts)) == 1
+            else None
+        )
         return alias is not None and (alias.name in SMART or alias.is_pointer)
 
     def _smart(self, func: Name, node: Call) -> Out | None:
