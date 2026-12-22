@@ -1328,7 +1328,19 @@ class CallEmitter(ExprEmitter):
             return f"what_of({self.value(func.obj)})", P.POSTFIX
         if _is_atomic(owner) and func.name in ("compare_exchange_strong", "compare_exchange_weak"):
             return self._compare_exchange(func, node)
-        return self._nonvirtual(owner, func, node)
+        found = self._nonvirtual(owner, func, node)
+        return found if found is not None else self._pointed_get(owner, func, node)
+
+    def _pointed_get(self, owner: CType, func: Member, node: Call) -> Out | None:
+        """``p.get()`` of a pointer to a class: what the pointer designates, which is the
+        object itself - a dialect's field maker hands back the object a field holds, and a
+        program writes a record into that memory through ``get``.
+        """
+        if func.name != "get" or func.arrow or node.args or owner.pointer != 1:
+            return None
+        if self.program.classes.get(owner.name) is None:
+            return None
+        return self.expr(func.obj)
 
     def _compare_exchange(self, func: Member, node: Call) -> Out | None:
         """``a.compare_exchange_strong(expected, desired)``: C++ takes ``expected`` by

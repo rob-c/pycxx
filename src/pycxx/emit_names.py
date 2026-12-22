@@ -137,13 +137,27 @@ def _known_plain(name: str) -> str | None:
 
 def type_text(ctype: Any, spellings: dict[str, str] | None = None) -> str:
     """A type as C++ spells it, for a template argument: ``double``, ``std::pair<int,float>``,
-    an instance of a template as the template-id it is, ``Box<int>``."""
+    an instance of a template as the template-id it is, ``Box<int>``.
+
+    An enumeration is spelled by its own name and not by the integer it is held as here: a
+    library a template argument is given to told ``int`` cannot tell the enumeration from
+    the plain number, and the two are different types to it.
+    """
     if not isinstance(ctype, CType):
         return str(getattr(ctype, "value", ctype))
-    text = (spellings or {}).get(ctype.name, ctype.name)
+    name = ctype.enum if ctype.enum is not None else ctype.name
+    text = (spellings or {}).get(name, name)
     if ctype.args:
         text += "<" + ",".join(type_text(arg, spellings) for arg in ctype.args) + ">"
+    # An array is written as C++ writes it, ``unsigned char[4]``: a field of one is a
+    # ``std::array``, and a library told only the element type would not make it.
+    text += "".join(f"[{_dimension(dim)}]" for dim in ctype.dims)
     return text + "*" * ctype.pointer
+
+
+def _dimension(dim: Any) -> Any:
+    """An array's extent as C++ writes it: a number, or the expression that gives it."""
+    return getattr(dim, "value", dim)
 
 
 class NameEmitter(Inference):
