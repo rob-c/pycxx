@@ -164,11 +164,22 @@ def _copied_elements(value: Any, target: Any) -> bool:
 
     The kit's containers iterate their elements, a map's pairs among them, so a container of
     the target's kind is copied element by element into the object the target already is.
+    An unordered spelling is that kind too: it holds the same elements in an order C++
+    promises nothing of, so a ``std::multiset`` a field's entry keeps takes the
+    ``std::unordered_multiset`` a macro assigned to it, element by element, as the copy
+    assignment of one into the other does.
     """
     if isinstance(value, (list, tuple)):
         return True
     kind = getattr(target, "__cpp_name__", None)
-    return kind is not None and getattr(value, "__cpp_name__", None) == kind
+    return kind is not None and _same_container(getattr(value, "__cpp_name__", None), kind)
+
+
+def _same_container(theirs: Any, mine: str) -> bool:
+    """Whether two C++ container names are one container, however either is ordered."""
+    return isinstance(theirs, str) and theirs.replace("unordered_", "", 1) == mine.replace(
+        "unordered_", "", 1
+    )
 
 
 def _refillable(value: Any, target: Any) -> bool:
