@@ -95,3 +95,20 @@ def test_a_fields_get_designates_the_object_the_entry_holds() -> None:
         LIBRARY,
     )
     assert "construct_into(f, Point(1))" in python
+
+
+#: A library whose template a program instantiates with the standard's own names.
+INSTANTIATING = replace(LIBRARY, templates=frozenset({"MakeUninitArray"}))
+
+
+def test_a_std_name_of_one_word_is_still_a_type_argument() -> None:
+    """``MakeUninitArray<std::byte>`` is a template-id, not a comparison: ``std::byte`` is
+    an enumeration of the standard's and a type like any other it names."""
+    python = translate(
+        """
+        void p(LibModel &m) { m->MakeUninitArray<std::byte>(4); }
+        """,
+        "p.C",
+        INSTANTIATING,
+    )
+    assert "MakeUninitArray['std::byte'](4)" in python

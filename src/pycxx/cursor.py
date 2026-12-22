@@ -82,7 +82,7 @@ STD_TYPES = frozenset(
     tuple unique_ptr shared_ptr function numeric_limits complex ostringstream stringstream
     istringstream ifstream ofstream fstream ostream istream string_view size_t iterator
     runtime_error exception optional variant atomic bitset valarray initializer_list
-    type_info type_index div_t ldiv_t lldiv_t
+    type_info type_index div_t ldiv_t lldiv_t byte
     int32_t uint32_t int64_t uint64_t uint8_t ptrdiff_t mutex thread chrono mt19937
     random_device default_random_engine uniform_real_distribution uniform_int_distribution
     normal_distribution exponential_distribution poisson_distribution nano micro milli ratio
