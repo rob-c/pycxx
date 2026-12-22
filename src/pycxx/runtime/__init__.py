@@ -24,6 +24,8 @@ from .chrono import *  # noqa: F403
 from .chrono import __all__ as _chrono
 from .cmath import *  # noqa: F403
 from .cmath import __all__ as _cmath
+from .compiler import *  # noqa: F403
+from .compiler import __all__ as _compiler
 from .contraction import *  # noqa: F403
 from .contraction import __all__ as _contraction
 from .cstdio import *  # noqa: F403
@@ -59,6 +61,7 @@ LIBRARY = [
     *_arith,
     *_cells,
     *_cmath,
+    *_compiler,
     *_contraction,
     *_objects,
     *_printf,

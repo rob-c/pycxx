@@ -10,6 +10,7 @@ halves away from zero as C's does (Python's rounds them to even), and
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Callable as Callable
 from typing import Any as Any
 
@@ -57,6 +58,7 @@ __all__ = [
     "isnan",
     "isinf",
     "isfinite",
+    "isnormal",
     "copysign",
     "fmin",
     "fmax",
@@ -314,3 +316,11 @@ def isinf(value: Any) -> bool:
 
 def isfinite(value: Any) -> bool:
     return math.isfinite(float(value))
+
+
+def isnormal(value: Any) -> bool:
+    """``std::isnormal``: a finite number that is neither zero nor subnormal - one the
+    machine's own arithmetic holds all its precision in, which is what ROOT asks of a
+    quantised column's range before it spreads the column's bits over it."""
+    number = abs(float(value))
+    return number != 0.0 and math.isfinite(number) and number >= sys.float_info.min
