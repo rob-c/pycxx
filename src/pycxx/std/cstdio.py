@@ -105,8 +105,24 @@ def fread(buffer: Any, size: Any, count: Any, file: FILE) -> int:
         left = str(buffer.value)
         buffer.value = left[:0] + data.decode("latin-1") + left[len(data) :]
     else:
-        buffer[: len(data)] = data if isinstance(buffer, bytearray) else list(data)
+        _store_bytes(buffer, data)
     return len(data) // int(size) if int(size) else 0
+
+
+def _store_bytes(buffer: Any, data: bytes) -> None:
+    """The bytes read into whatever memory a program handed over for them.
+
+    A ``char`` array is a signed number per byte - ``std::make_unique<char[]>(n)`` and a
+    ``char buf[n]`` the emitter gives as an ``int8`` array - and a file's bytes are 0..255,
+    so writing them one number at a time overflows. They go in through a byte view of the
+    same memory, which is what C does.
+    """
+    if hasattr(buffer, "dtype") and hasattr(buffer, "view"):
+        import numpy as np
+
+        buffer.view(np.uint8)[: len(data)] = np.frombuffer(data, dtype=np.uint8)
+        return
+    buffer[: len(data)] = data if isinstance(buffer, bytearray) else list(data)
 
 
 def fgets(buffer: Any, size: Any, file: FILE) -> Any:
