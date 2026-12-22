@@ -303,8 +303,13 @@ class ClassEmitter(FunctionEmitter):
         lineage: a subclass inherits this ``__setattr__`` rather than getting one of its own,
         so ``D().counter = 1`` reaches the base's ``counter`` as C++'s does, not a field of
         ``D`` - and a subclass declaring its own ``counter`` hides the base's, nearest first.
+        A constant is written by nobody, and a class whose statics are all constants is left
+        with Python's own way of keeping a field, which is several times as fast.
         """
-        names = sorted(member_name(name) for name in info.statics)
+        names = sorted(
+            member_name(name) for name, var in info.statics.items()
+            if not _unchanging(self.declared_type(var))
+        )  # fmt: skip
         if not names:
             return
         self.out.line(f"_cxx_statics_ = {names!r}", info.decl.where)
@@ -516,6 +521,11 @@ class ClassEmitter(FunctionEmitter):
         if chosen is None:
             raise self.refuse(f"the operator {func.name[8:]} with this many operands", func)
         return chosen
+
+
+def _unchanging(ctype: CType) -> bool:
+    """Is a variable of this type a constant itself - not a pointer to one, which may move?"""
+    return ctype.const and not ctype.pointer
 
 
 def _scoped_enums(decl: ClassDecl) -> list[EnumDecl]:
@@ -735,7 +745,8 @@ def _template_argument(
     """One template argument as C++ writes it: a type, a number, or ``?`` when the argument is
     an expression the layout cannot say (``std::array<int, n>`` of a run-time length)."""
     if isinstance(arg, CType):
-        return _spelled(arg, spellings, program, where)
+        held = "const " if arg.const and program is not None else ""  # which a layout counts
+        return held + _spelled(arg, spellings, program, where)
     number = _constant(arg)
     return "?" if number is None else str(number)
 

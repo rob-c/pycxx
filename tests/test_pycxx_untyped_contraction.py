@@ -51,11 +51,49 @@ def test_the_same_sum_typed_and_untyped_is_the_same_number(monkeypatch, fuses: b
 
 def test_each_shape_of_an_untyped_multiply_add_is_one_call_told_its_shape() -> None:
     assert "c = fmuladd_any(x.get(), 0.03, c)" in _python("c = x.get() * 0.03 + c;")
-    assert 'c = fmuladd_any(x.get(), 0.03, c, "c+a*b")' in _python("c = c + x.get() * 0.03;")
-    assert 'c = fmuladd_any(x.get(), y.get(), c, "c-a*b")' in _python("c = c - x.get() * y.get();")
+    assert 'd = fmuladd_any(x.get(), 0.03, d, "c+a*b")' in _python(
+        "double d = 0; d = d + x.get() * 0.03;"
+    )
+    assert 'd = fmuladd_any(x.get(), y.get(), d, "c-a*b")' in _python(
+        "double d = 0; d = d - x.get() * y.get();"
+    )
     assert 'c = fmuladd_any(x.get(), 0.5, c, "a*b-c")' in _python("c = x.get() * 0.5 - c;")
     assert 'c = fmuladd_any(x.get(), 0.5, c, "-(a*b)+c")' in _python("c = -(x.get() * 0.5) + c;")
-    assert 'c = fmuladd_any(x.get(), 0.5, c, "c--(a*b)")' in _python("c = c - -(x.get() * 0.5);")
+    assert 'd = fmuladd_any(x.get(), 0.5, d, "c--(a*b)")' in _python(
+        "double d = 0; d = d - -(x.get() * 0.5);"
+    )
+
+
+def test_what_is_written_first_is_worked_out_first() -> None:
+    """What ``x.get()`` does may change a global, an element or what another call gives - and
+    clang, going from left to right, has read the one before the product by then."""
+    assert 'c = fmuladd_any(c=c, a=x.get(), b=0.5, form="c+a*b")' in _python(
+        "c = c + x.get() * 0.5;"
+    )
+    made = _python("double d = y.get() - x.get() * 0.5;")
+    assert 'd = fmuladd_any(c=y.get(), a=x.get(), b=0.5, form="c-a*b")' in made
+    made = _python("double d = c[1] + x.get() * 0.5;", "double c[2];")
+    assert "fmuladd_any(c=c[1], a=x.get(), b=0.5" in made
+
+
+@pytest.mark.parametrize("fuses", [True, False])
+def test_the_calls_of_a_multiply_add_are_made_from_left_to_right(monkeypatch, fuses: bool) -> None:
+    monkeypatch.setattr(contraction, "CONTRACTS", fuses)
+    source = """
+    int turn = 0;
+    double next() { return ++turn; }
+    template <class T> double loose(T n) { return n() - n() * 10; }
+    int order() {
+       double added = next() + next() * 10;      // 1 + 2 * 10
+       double taken = next() - next() * 10;      // 3 - 4 * 10
+       double after = next() * 10 + next();      // 5 * 10 + 6
+       double untyped = loose(next);             // 7 - 8 * 10
+       double global = 0.5;
+       global += next() * 10;                    // 9 * 10
+       return added == 21 && taken == -37 && after == 56 && untyped == -73 && global == 90.5;
+    }
+    """
+    assert run_source(source, "order.cxx") == 1
 
 
 def test_a_product_known_to_be_a_double_is_fused_into_an_addend_that_is_not_known() -> None:

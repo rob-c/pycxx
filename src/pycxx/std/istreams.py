@@ -18,6 +18,7 @@ import re
 from pathlib import Path as Path
 from typing import Any as Any
 
+from .cerrno import failed
 from .streams import IOSTATE, Manipulator
 
 __all__ = ["istream", "ifstream", "istringstream", "stream_after", "extracted", "find_if",
@@ -196,9 +197,10 @@ class ifstream(istream):
     def open(self, path: Any, *mode: Any) -> None:
         try:
             self._text = Path(str(path)).read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as error:
             # The open failed: failbit and no ``eofbit`` - the end of nothing was never
             # reached - which is the state C++'s ifstream leaves a file it cannot open.
+            failed(error)
             self._failed = True
             self._eof = False
             return

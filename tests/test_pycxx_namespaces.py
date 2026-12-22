@@ -198,6 +198,7 @@ def test_a_namespace_a_program_uses_comes_before_those_the_host_has_by_itself():
     assert host.join() == "asked" and host.only() == "only"
 
 
+<<<<<<< HEAD
 def test_a_used_namespace_that_refuses_a_name_does_not_stop_the_search_for_it() -> None:
     """A library's namespace may answer a name it has not got by saying so - it knows the
     part of the library that is missing, and that answer is about that namespace only. The
@@ -245,3 +246,13 @@ def test_a_class_the_program_did_not_declare_keeps_the_namespaces_it_was_written
     python = translate(A_HEADER_IN_A_LIBRARY_NAMESPACE, "names.C")
     assert "m = Mine(1)" in python
     assert "CXX.Lib.Deep.Other.Key(2, 3)" in python
+
+
+def test_a_member_s_const_template_argument_stays_in_the_layout() -> None:
+    """A description of the class spells ``list<const T*>`` as it is declared, and what is
+    computed over it tells that from ``list<T*>``."""
+    python = translate(
+        "class T {};\nclass Holder { public: std::list<const T*> held; std::list<T*> other; };\n",
+        "holder.C",
+    )
+    assert "('held', 'std::list<const T*>', '', ()), ('other', 'std::list<T*>', '', ())" in python

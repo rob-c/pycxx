@@ -22,6 +22,8 @@ import numpy as np
 
 from pycxx.platform import active as _platform_active
 
+from .cerrno import failed
+from .cerrno import strerror as strerror
 from .strings import npos as _npos
 
 #: The standard's typedefs as the platform in force spells them: a variant's alternative is
@@ -855,7 +857,8 @@ def remove(path: Any) -> int:
     """C's ``remove``: the file deleted, and 0 - or -1, if there was none to delete."""
     try:
         os.remove(str(path))
-    except OSError:
+    except OSError as error:
+        failed(error)
         return -1
     return 0
 
@@ -864,7 +867,8 @@ def rename(old: Any, new: Any) -> int:
     """C's ``rename``: the file given another name, and 0 - or -1, if it could not be."""
     try:
         os.replace(str(old), str(new))
-    except OSError:
+    except OSError as error:
+        failed(error)
         return -1
     return 0
 
@@ -1083,11 +1087,6 @@ class bad_alloc(MemoryError):
 
     def what(self) -> str:
         return "std::bad_alloc"
-
-
-def strerror(number: Any) -> str:
-    """``std::strerror(n)``: the platform's text for an error number, as C's does."""
-    return os.strerror(int(number))
 
 
 class _IteratorTag:

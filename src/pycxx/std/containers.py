@@ -1700,7 +1700,7 @@ class _Map(_Container):
 
     def items(self) -> list[tuple[Any, Any]]:
         """Every key and its value, in the key order a ``std::map`` keeps."""
-        return sorted(self._items.items(), key=lambda item: item[0])
+        return [(key, self._items[key]) for key in _by_less(self._items)]
 
     def keys(self) -> list[Any]:
         return [key for key, _ in self.items()]
@@ -1940,7 +1940,8 @@ class _Set(_Container):
     kind: Any = np.dtype("float64")
 
     def __init__(self, items: Any = None) -> None:
-        self._items: set[Any] | _OrderedKeys = set()
+        #: The elements, as the keys they are: in the order they came, whatever their hashes.
+        self._items: dict[Any, None] | _OrderedKeys = {}
         for item in items if items is not None else ():
             self.insert(item)
 
@@ -1998,7 +1999,7 @@ class _Set(_Container):
         order its own hash table keeps, which asks no ``<`` of the elements."""
         if isinstance(self._items, _OrderedKeys):
             return list(self._items)
-        return sorted(self._items)
+        return _by_less(self._items)
 
     def begin(self) -> _SetIterator:
         """``begin()``: an iterator at the first element, which ``*it`` and ``it += 1`` use."""
@@ -2014,17 +2015,25 @@ class _Set(_Container):
 
     def insert(self, value: Any) -> None:
         kept = _held(self.kind, self._value(value))
-        if isinstance(self._items, set) and not self.__cpp_name__.startswith("unordered_"):
-            try:
-                hash(kept)
-            except TypeError:
-                self._items = _OrderedKeys(sorted(self._items, key=_ordered_key))
+        if isinstance(self._items, dict):
+            if not self.__cpp_name__.startswith("unordered_"):
+                try:
+                    hash(kept)
+                except TypeError:
+                    self._items = _OrderedKeys(sorted(self._items, key=_ordered_key))
+                    self._items.add(kept)
+                    return
+            self._items.setdefault(kept)
+            return
         self._items.add(kept)
 
     def erase(self, value: Any) -> int:
         """``erase(value)``: how many were taken out - one, or none if it was not there."""
         found = int(value in self)
-        self._items.discard(self._value(value))
+        if isinstance(self._items, _OrderedKeys):
+            self._items.discard(self._value(value))
+        else:
+            self._items.pop(self._value(value), None)
         return found
 
     def _tally(self) -> dict[Any, int]:
@@ -2472,8 +2481,7 @@ def _hashed_elements(self: Any) -> list[Any]:
     elements order themselves - the iteration of an unordered spelling, which C++ promises
     nothing of and so asks no ``<`` of the elements: a set of vectors of histograms is a C++
     type, and only its *ordered* spelling is not."""
-    items = list(self._items)
-    return sorted(items) if _ordered_by_less(items) else items
+    return _by_less(self._items)
 
 
 def _hashed_tally(self: Any) -> list[Any]:
@@ -2491,6 +2499,14 @@ def _hashed_copies(self: Any) -> list[Any]:
     the distinct elements its ``_items`` names."""
     items = self._flat()
     return sorted(items) if _ordered_by_less(items) else items
+
+
+def _by_less(items: Iterable[Any]) -> list[Any]:
+    """The elements in order, where they order themselves. A container of pointers to objects
+    that do not is in the order of their addresses in C++, which is whatever the allocations
+    came to: here it is the order the elements were put in."""
+    held = list(items)
+    return sorted(held) if _ordered_by_less(held) else held
 
 
 def _ordered_by_less(items: list[Any]) -> bool:

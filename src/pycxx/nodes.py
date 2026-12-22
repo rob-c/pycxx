@@ -126,6 +126,8 @@ class Binary(Expr):
     op: str
     left: Expr
     right: Expr
+    #: Is this ``x += y`` read as ``x + y``? C++ works out the right of that first.
+    compound: bool = False
 
 
 @dataclass(eq=False)

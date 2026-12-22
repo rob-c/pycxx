@@ -6,10 +6,14 @@ The expected output is what ROOT 6.40.04's cling prints for the same program.
 
 from __future__ import annotations
 
+import types
+from typing import Any
+
 import pytest
 
 from pycxx import Refusal, run_source, translate
 from pycxx.operators import conversion
+from pycxx.runtime.namespace import HostNamespace
 from pycxx.std.objects import UNGIVEN, array, convertible
 
 PROGRAM = r"""
@@ -424,3 +428,15 @@ def test_a_namespace_a_program_names_is_looked_in_before_the_hosts_own_choice():
     assert host.Factory is int
     use_namespace(host, "Usual")  # said again: nothing changes
     assert host.Factory is int
+
+
+def test_a_used_namespace_that_refuses_a_name_does_not_keep_it_from_the_next() -> None:
+    class Refusing:
+        def __getattr__(self, name: str) -> Any:
+            raise NotImplementedError(f"Lib::New::{name} is not supported")
+
+    lib = types.SimpleNamespace(New=Refusing(), Old=types.SimpleNamespace(sum=sum))
+    host = HostNamespace(lambda: lib, ("New", "Old"))
+    assert host.sum([1, 2]) == 3
+    with pytest.raises(NotImplementedError, match="Lib::New::product is not supported"):
+        _ = host.product

@@ -9,11 +9,19 @@ what did not - because the tests compare the answer with a number.
 from __future__ import annotations
 
 import os
+import secrets
+import string
 import time
 from typing import Any as Any
 
+from .cerrno import failed
+
 __all__ = ["symlink", "getpid", "usleep", "fork", "waitpid", "WIFEXITED", "WEXITSTATUS",
            "mkstemp", "mkstemp_name", "mark_child", "exit_process"]
+
+
+#: What ``mkstemp`` makes a name unique with.
+UNIQUE = string.digits + string.ascii_letters
 
 
 def symlink(target: Any, link: Any) -> int:
@@ -21,7 +29,8 @@ def symlink(target: Any, link: Any) -> int:
     -1 when it could not be, as C answers."""
     try:
         os.symlink(str(target), str(link))
-    except OSError:
+    except OSError as error:
+        failed(error)
         return -1
     return 0
 
@@ -115,11 +124,13 @@ def mkstemp_name(template: Any) -> str:
 
 
 def _mkstemp(template: Any) -> tuple[int, str]:
-    """The descriptor and the name a ``XXXXXX`` template became."""
-    import tempfile
-
-    text = str(template)
-    head, _, tail = text.partition("XXXXXX")
-    directory = os.path.dirname(head) or None
-    made, name = tempfile.mkstemp(prefix=os.path.basename(head), suffix=tail, dir=directory)
-    return made, name
+    """The descriptor and the name a ``XXXXXX`` template became: six letters and digits for
+    the six, as long as the template is, of a file its owner alone may read."""
+    head, six, tail = str(template).partition("XXXXXX")
+    while True:
+        name = head + "".join(secrets.choice(UNIQUE) for _ in six) + tail
+        try:
+            return os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600), name
+        except FileExistsError:
+            if not six:
+                raise

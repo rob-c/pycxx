@@ -72,7 +72,8 @@ KNOWN_TEMPLATES = frozenset(
     integer_sequence index_sequence make_integer_sequence make_index_sequence
     remove_const_t remove_cv_t remove_reference_t decay_t common_type_t add_const_t
     add_pointer_t make_signed_t make_unsigned_t underlying_type_t result_of_t
-    invoke_result_t tuple_element_t aligned_storage_t""".split()
+    invoke_result_t tuple_element_t aligned_storage_t
+    duration_cast time_point_cast""".split()
 )
 
 #: The standard names of types, as opposed to the functions std also declares.

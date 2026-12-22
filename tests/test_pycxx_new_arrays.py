@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from pycxx import run_source
+from pycxx.runtime.namespace import DECLARED
 
 PROGRAM = r"""
 #include <cstdio>
@@ -37,6 +38,7 @@ def test_an_array_made_with_values_begins_with_them(capsys: pytest.CaptureFixtur
     )
 
 
+<<<<<<< HEAD
 #: Placement new writes into memory a program already holds: a slot of an array, an object's
 #: cell, a ``void *`` a library handed on. What clang 17 prints of it compiled is expected.
 PLACED = r"""
@@ -102,3 +104,20 @@ def test_placement_new_through_a_pointer_writes_the_value_it_points_at(
     the variable it points at holds the object once the call returns, as C++'s does."""
     run_source(BUILT_THROUGH_A_POINTER, "built.C")
     assert capsys.readouterr().out == "built\n9\n"
+
+
+def test_an_array_a_pointer_is_to_is_compared_with_zero_as_the_pointer() -> None:
+    """``if (p == 0) return;`` asks whether ``p`` points anywhere: the array it is to is many
+    numbers, each of them compared with 0 were it taken for what it holds."""
+    run_source(
+        """
+class Hit { public: int n; int *p;
+  Hit() { p = 0; n = 0; }
+  Hit(const Hit &from) { n = from.n; p = 0; if (from.p == 0) return;
+    p = new int[n]; for (int j = 0; j < n; j++) p[j] = from.p[j]; } };
+int copied() { Hit a; a.n = 3; a.p = new int[3]; a.p[1] = 4; Hit b(a); Hit c; Hit d(c);
+  int *q = a.p; return q == 0 || !(d.p == 0) || 0 == b.p ? -1 : b.p[1]; }
+""",
+        "hits.cxx",
+    )
+    assert DECLARED["copied"]() == 4

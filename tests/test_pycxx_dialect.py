@@ -34,6 +34,7 @@ from pycxx import runtime as plain
 from pycxx.base import P
 from pycxx.ctype import CType, canonical
 from pycxx.cursor import looks_like_type
+from pycxx.nodes import Literal
 from pycxx.runtime.namespace import HostNamespace
 
 
@@ -175,6 +176,17 @@ def test_a_run_may_look_names_up_in_another_namespace_than_the_hosts() -> None:
     assert run_source(source, "named.cxx", dialect=LAB, namespace=other) == "abab"
 
 
+def test_the_address_of_an_undeclared_name_is_as_the_library_writes_it() -> None:
+    """A name the program does not declare may be a variable an earlier program left, and only
+    the library knows it; where it says nothing, and in plain C++, the name is an object."""
+    asked = replace(LAB, undeclared_address=lambda emitter, name:
+                    f"where_is({name.last!r})" if name.last == "n" else None)  # fmt: skip
+    source = "void f() { int got = take(&n) + take(&other); }\n"
+    assert "take(where_is('n'))" in translate(source, "f.cxx", asked)
+    assert "take(LAB.other)" in translate(source, "f.cxx", asked)
+    assert "take(LAB.n)" in translate(source, "f.cxx", LAB)
+
+
 def test_plain_cpp_neither_knows_the_librarys_names_nor_prints_an_entrys_value(
     tmp_path, capsys
 ) -> None:
@@ -206,6 +218,22 @@ def test_a_macro_the_dialect_refuses_is_defined_and_refused_where_it_is_used() -
     source = '#include "lab/units.h"\n#ifdef FURLONGS\nint f() { return FURLONGS(2); }\n#endif\n'
     with pytest.raises(Refusal, match="FURLONGS, a unit no lab measures in"):
         translate(source, "t.cxx", dialect=LAB)
+
+
+def test_has_include_finds_the_files_beside_a_program_and_the_headers_its_library_has(tmp_path):
+    """``__has_include("header")``: a library's headers are not files here, so it is asked."""
+    (tmp_path / "beside.h").write_text("")
+    source = tmp_path / "t.cxx"
+    asked = [f'#if __has_include("{name}")\n{name.partition(".")[0]}_found = 1;\n#endif'
+             for name in ("beside.h", "LabBench.h", "LabChair.h")]  # fmt: skip
+    text = "\n".join(["int f() {", "int beside_found = 0, LabBench_found = 0, LabChair_found = 0;",
+                      *asked, "return beside_found + 10*LabBench_found + 100*LabChair_found;", "}"])
+    source.write_text(text)
+    furnished = replace(LAB, has_header=lambda header: header == "LabBench.h")
+    for dialect, found in ((furnished, 11), (LAB, 1)):
+        module: dict[str, Any] = {}
+        exec(translate(text, str(source), dialect=dialect), module)
+        assert module["f"]() == found
 
 
 # -- what a library template's member aliases stand for ------------------------------------
@@ -398,3 +426,16 @@ def test_a_method_call_the_dialect_writes_itself_is_not_the_library_object_s() -
     written = replace(LAB, member_calls={"Print": _printed})
     assert "printed(1)" in translate(source, "p.cxx", written)
     assert "print" not in translate(source, "p.cxx", LAB).split("def f")[1]
+
+
+def test_a_host_may_write_a_do_loop_its_own_way() -> None:
+    def once(emitter: Any, node: Any) -> bool:
+        if isinstance(node.cond, Literal):
+            return False
+        emitter.out.line("again = False", node.where)
+        return True
+
+    source = "void f(int n) { do n--; while (n > 0); do n++; while (0); }"
+    with using(replace(Dialect(), do_loop=once)):
+        made = translate(source)
+    assert "    again = False\n" in made and "n -= 1" not in made and "n += 1" in made

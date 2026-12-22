@@ -76,6 +76,8 @@ from .nodes import (
 )
 from .operators import _dunder_of as _dunder_of
 from .operators import conversion as conversion
+from .passing import needs_converting as needs_converting
+from .passing import parameter_kinds as parameter_kinds
 from .program import ClassInfo as ClassInfo
 from .program import _same_type as _same_type
 from .program import by_reference as by_reference
@@ -163,6 +165,8 @@ def _plain(node: Expr) -> bool:
 #: The methods that add the one element they are given to a container: a braced list given
 #: to one is an element, built as the container's element type.
 PUSHES = frozenset({"push_back", "push_front"})
+#: The methods that answer an element a container goes on holding.
+ELEMENTS = frozenset({"at", "front", "back"})
 
 
 def _piecewise(args: list[Expr]) -> bool:
@@ -185,9 +189,13 @@ class CallEmitter(ExprEmitter):
     # -- arguments -------------------------------------------------------------
 
     def arguments(self, node: Call) -> str:
-        """A call's arguments, with those passed by reference passed as something writable
-        and a braced list built as the parameter of the program's own it is given to."""
-        built = self._braced_arguments(node.args, self._parameter_types(node))
+        """A call's arguments, with those passed by reference passed as something writable, a
+        braced list built as the parameter of the program's own it is given to, and a number
+        as the number that parameter holds."""
+        built = {
+            **self._converted_arguments(node.args, self._callees(node.func)),
+            **self._braced_arguments(node.args, self._parameter_types(node)),
+        }
         return self.argument_list(node.args, self.program.reference_positions(node), built)
 
     def constructor_arguments(self, ctype: CType, args: list[Expr]) -> str:
@@ -203,7 +211,52 @@ class CallEmitter(ExprEmitter):
             args = clauses
         positions = self.program.constructor_positions(ctype.name, len(args))
         types = self.program.braced_types(self.own_class(ctype) or "", len(args))
-        return self.argument_list(args, positions, self._braced_arguments(args, types))
+        built = {
+            **self._converted_arguments(args, self._built_by(ctype)),
+            **self._braced_arguments(args, types),
+        }
+        return self.argument_list(args, positions, built)
+
+    def _built_by(self, ctype: CType) -> list[Function]:
+        """The constructors of the program's class ``ctype`` is, or is an instance of."""
+        info = self.program.classes.get(self.own_class(ctype) or "")
+        return [] if info is None else info.methods.get(info.name, [])
+
+    def _callees(self, func: Expr) -> list[Function]:
+        """The program's own functions a call of ``func`` may reach: an overload set, a class's
+        constructors, or the methods of that name the object's class - or a base of it - has."""
+        if isinstance(func, Member):
+            owner = self.typeof(func.obj)
+            held = owner.args[0] if owner is not None and owner.is_smart and owner.args else owner
+            return self._methods_named(held, func.name) if isinstance(held, CType) else []
+        symbol = self.symbol(func) if isinstance(func, Name) else None
+        if symbol is None:
+            return []
+        if symbol.kind == "class":
+            return self._built_by(CType(symbol.name))
+        if symbol.kind in ("method", "member", "static"):
+            return self._methods_named(CType(symbol.owner or ""), symbol.name)
+        if symbol.kind != "function" or symbol.name in self.shared:
+            return []  # no function of the program's, or one overloaded out of its sight
+        return self.program.overloads(symbol.name)
+
+    def _methods_named(self, ctype: CType, name: str) -> list[Function]:
+        """The methods ``name`` of the nearest class with any: ``ctype``'s own, or a base's."""
+        info = self.program.classes.get(self.own_class(ctype) or "")
+        if info is None or name in info.methods:
+            return [] if info is None else info.methods[name]
+        found = (self._methods_named(base.ctype, name) for base in info.decl.bases)
+        return next(filter(None, found), [])
+
+    def _converted_arguments(self, args: list[Expr], funcs: list[Function]) -> dict[int, str]:
+        """The numbers among ``args`` that are others once passed, by index: what is given for a
+        ``Float_t`` to single precision, 2.7 for an ``int`` as 2."""
+        kinds = parameter_kinds(funcs, [self.typeof(arg) for arg in args]) if funcs else []
+        return {
+            index: self._arithmetic_store(kind, arg)
+            for index, (kind, arg) in enumerate(zip(kinds, args, strict=False))
+            if kind is not None and needs_converting(kind, self.typeof(arg), arg)
+        }
 
     def _one_list_of_fields(self, ctype: CType, args: list[Expr]) -> list[Expr] | None:
         """The clauses of a braced list given as the only argument of an aggregate of the
@@ -278,7 +331,7 @@ class CallEmitter(ExprEmitter):
         klass = self.own_class(owner) or ""
         return self.program.method_types(klass, func.name, len(node.args))
 
-    def _braced_arguments(self, args: list[Expr], types: list[CType]) -> dict[int, str] | None:
+    def _braced_arguments(self, args: list[Expr], types: list[CType]) -> dict[int, str]:
         """The braced lists among ``args`` that C++ builds an object of: each as the class of
         the program's, or the container, its parameter is - by index, for the others to be
         passed as they are."""
@@ -292,7 +345,7 @@ class CallEmitter(ExprEmitter):
                 given = self.typeof(arg)
                 if given is not None and given.scalar and given.name != "bool":
                     found[index] = f"bool({self.value(arg)})"
-        return found or None
+        return found
 
     def own_class(self, ctype: CType) -> str | None:
         """The class of the program's that ``ctype`` names, by the name it is kept under."""
@@ -365,8 +418,38 @@ class CallEmitter(ExprEmitter):
         if isinstance(func, Name):
             return self.named_call(func, node)
         if isinstance(func, Member):
-            return self.method_call(func, node)
+            moved = self._moved_in(func, node)
+            return (moved, P.POSTFIX) if moved is not None else self.method_call(func, node)
         return f"{self.at(func, P.POSTFIX)}({self.arguments(node)})", P.POSTFIX
+
+    def _moved_in(self, func: Member, node: Call) -> str | None:
+        """``v.push_back(T())``: an object made for the call, which C++ moves into the container
+        where ``T`` says how it moves - so that a copy constructor that prints, or counts, is
+        not run. A class with a copy constructor alone is copied, as C++ copies it."""
+        if func.name not in PUSHES or len(node.args) != 1:
+            return None
+        arg, kinds = node.args[0], self._parameter_types(node)
+        if not kinds or not self._has_default_move(kinds[0]) or not self._made_here(arg, kinds[0]):
+            return None
+        return f"moved_in({self.at(func, P.POSTFIX)}, {self.braced(kinds[0], arg)})"
+
+    def _has_default_move(self, ctype: CType) -> bool:
+        """Has the program's class ``ctype`` a move constructor it leaves to the compiler,
+        ``T(T &&) = default``?"""
+        for func in [] if ctype.pointer else self._built_by(ctype):
+            given = func.params[0].ctype if len(func.params) == 1 else None
+            if given is not None and given.reference and not given.const:
+                return func.special == "default"
+        return False
+
+    def _made_here(self, node: Expr, ctype: CType) -> bool:
+        """Is ``node`` a ``ctype`` made where it is written - ``T(1)``, ``T{1}`` or ``{1}``?"""
+        if isinstance(node, InitList):
+            return node.ctype is None or _same_type(node.ctype, ctype)
+        if not isinstance(node, Call) or not isinstance(node.func, Name):
+            return False
+        named = self.own_class(CType("::".join(node.func.parts)))
+        return named is not None and named == self.own_class(ctype)
 
     def named_call(self, func: Name, node: Call) -> Out:
         symbol = self.symbol(func)
@@ -439,8 +522,22 @@ class CallEmitter(ExprEmitter):
         written = self.text_written(func, node)
         if written is not None:
             return written, P.POSTFIX
+        if func.parts in (["string"], ["std", "string"]) and len(node.args) > 1:
+            return self._string_of(node.args), P.MUL
         text = self._text_of_characters(CType(func.last), node.args)
         return f"{self.library(func)[0]}({text or self.arguments(node)})", P.POSTFIX
+
+    def _string_of(self, args: list[Expr]) -> str:
+        """``std::string(n, c)``, ``n`` of ``c``; ``std::string(p, n)``, ``n`` characters from
+        ``p``; ``std::string(istreambuf_iterator<char>(f), {})``, the rest of the stream ``f``."""
+        stream = _streambuf(args[0])
+        if stream is not None:
+            return f"stream_rest({self.value(stream)})"
+        found = self.typeof(args[0])
+        if found is not None and (found.is_string or found.pointer or found.dims):
+            return f"chars_of({', '.join(self.value(arg) for arg in args)})"
+        count, char = (self.value(arg) for arg in args[:2])
+        return f"chr({char}) * {count}"
 
     def _alias_call(self, func: Name, node: Call) -> str | None:
         """``cv_milli_t(end - start)``: a name ``typedef`` or ``using`` gave a type *is* that type.
@@ -549,7 +646,7 @@ class CallEmitter(ExprEmitter):
         arguments."""
         positions = tuple(
             index for index, param in enumerate(written.params) if by_reference(param.ctype))
-        replaced = self._converted_arguments(node, written)
+        replaced = self._converted_arguments(node.args, [written])
         given_back: list[str] = []
         for index in positions:
             arg = node.args[index] if index < len(node.args) else None
@@ -565,17 +662,6 @@ class CallEmitter(ExprEmitter):
             replaced[index] = f"{held} := Cell({self.value(arg)})"
             given_back.append(f"{variable} := {held}.value")
         return self.argument_list(node.args, positions, replaced), ", ".join(given_back)
-
-    def _converted_arguments(self, node: Call, written: Function) -> dict[int, str]:
-        """Explicit template arguments may fix a parameter type different from its input."""
-        converted = {}
-        for i, (arg, param) in enumerate(zip(node.args, written.params, strict=False)):
-            target = param.ctype
-            if target.scalar and not by_reference(target):
-                kind = self.typeof(arg)
-                if kind is not None and kind.scalar and kind.name != target.name:
-                    converted[i] = self.store(target, arg)
-        return converted
 
     def method_instance(self, owner: CType | None, func: Member, node: Call) -> str | None:
         """The instance of a member template a call of a method calls, if it is one."""
@@ -1598,8 +1684,6 @@ class CallEmitter(ExprEmitter):
         form of the same construction already answered (``emit_vars._string_of``)."""
         if ctype.pointer or not ctype.is_string or not isinstance(node, Call) or not node.args:
             return None
-        from .emit_vars import _streambuf  # the two emitters are one module apart
-
         stream = _streambuf(node.args[0])
         return None if stream is None else f"stream_rest({self.value(stream)})"
 
@@ -1683,7 +1767,24 @@ class CallEmitter(ExprEmitter):
 
     def _copied(self, ctype: CType, node: Expr) -> bool:
         """Is ``T b = a`` a copy of an object - which Python would otherwise share, not copy?"""
-        return _copy_store(ctype, node, self.typeof(node))
+        return _copy_store(ctype, node, self.typeof(node)) or self._held_by_value(ctype, node)
+
+    def _held_by_value(self, ctype: CType, node: Expr) -> bool:
+        """Is ``node`` an element - ``v[0]``, ``v.at(0)``, ``v.front()`` - of a container of the
+        program's class ``ctype``? The container has the element still, so a variable made of
+        it is another object."""
+        if isinstance(node, Call) and isinstance(node.func, Member):
+            holder = node.func.obj if node.func.name in ELEMENTS else None
+        else:
+            holder = node.obj if isinstance(node, Index) else None
+        owner = self.typeof(holder) if holder is not None else None
+        if owner is None or owner.pointer or owner.dims or not is_container(owner):
+            return False
+        kind = owner.args[-1 if owner.name.endswith("map") else 0] if owner.args else None
+        if not isinstance(kind, CType) or kind.pointer or ctype.pointer or ctype.reference:
+            return False
+        named = self.own_class(kind)
+        return named is not None and named == self.own_class(ctype)
 
     def _arithmetic_store(self, ctype: CType, node: Expr) -> str:
         source = self.typeof(node)
@@ -1814,6 +1915,13 @@ def _runtime_method(name: str) -> Callable[[str, list[str]], str]:
     return lambda obj, args: f"{name}({', '.join([obj, *args])})"
 
 
+def _streambuf(node: Expr) -> Expr | None:
+    """The stream ``std::istreambuf_iterator<char>(f)`` iterates over, if ``node`` is one."""
+    if not (isinstance(node, Call) and isinstance(node.func, Name) and len(node.args) == 1):
+        return None
+    return node.args[0] if node.func.last.split("<")[0] == "istreambuf_iterator" else None
+
+
 #: ``std::string``'s members, as the Python over a ``str`` that does what each does.
 STRING_METHODS: dict[str, Callable[[str, list[str]], str]] = {
     "c_str": lambda obj, args: obj,
@@ -1829,8 +1937,7 @@ STRING_METHODS: dict[str, Callable[[str, list[str]], str]] = {
         name: _runtime_method(name)
         for name in ("find_first_of", "find_last_of", "find_first_not_of", "find_last_not_of")
     },
-    "compare": lambda obj, args: (f"strcmp(substr({obj}, {args[0]}, {args[1]}), {args[2]})"
-                                 if len(args) == 3 else f"strcmp({obj}, {args[0]})"),
+    "compare": lambda obj, args: f"str_compare({', '.join([obj, *args])})",
     "at": lambda obj, args: f"char_at({obj}, {args[0]})",
     "front": lambda obj, args: f"char_at({obj}, 0)",
     "back": lambda obj, args: f"char_at({obj}, len({obj}) - 1)",

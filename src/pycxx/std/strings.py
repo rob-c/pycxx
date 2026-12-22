@@ -15,12 +15,17 @@ import string as characters_of
 from collections.abc import Callable as Callable
 from typing import Any as Any
 
+import numpy as np
+
 from pycxx.platform import active as _platform_active
 
 from .buffers import CharBuffer as CharBuffer
 from .buffers import memory_bytes as memory_bytes
 from .buffers import pointer_diff as pointer_diff
+from .buffers import pointer_moved as pointer_moved
+from .buffers import pointer_order as pointer_order
 from .buffers import put_char as put_char
+from .buffers import same_pointer as same_pointer
 from .buffers import text_into as text_into
 from .ranges import combined_at_once, copied_at_once
 
@@ -30,6 +35,9 @@ __all__ = [
     "text_into",
     "std_member",
     "pointer_diff",
+    "pointer_moved",
+    "pointer_order",
+    "same_pointer",
     "strlen",
     "strcmp",
     "strncmp",
@@ -45,6 +53,8 @@ __all__ = [
     "stod",
     "to_string",
     "char_at",
+    "chars_of",
+    "str_compare",
     "npos",
     "find",
     "rfind",
@@ -177,6 +187,30 @@ def memcmp(a: Any, b: Any, count: Any) -> int:
 def _bytes_of(value: Any) -> bytes:
     """The bytes a value of memory or text holds - what ``memcpy`` of it would read."""
     return memory_bytes(value)
+
+
+def str_compare(text: Any, *given: Any) -> int:
+    """``s.compare(t)``, ``s.compare(pos, n, t)`` and ``s.compare(pos, n, t, tpos, tn)``; with a
+    count last and no place before it, the first ``tn`` characters of ``t``."""
+    if len(given) == 1:
+        return strcmp(text, given[0])
+    start, count, other, *part = given
+    if part:
+        begins, size = part if len(part) == 2 else (0, part[0])
+        other = substr(other, begins, size)
+    return strcmp(substr(text, start, count), other)
+
+
+def chars_of(text: Any, *given: Any) -> str:
+    """``std::string(p, n)``, the ``n`` characters from where ``p`` points, a NUL no end to them;
+    and ``std::string(s, pos, n)`` of a string, ``n`` of it from ``pos``."""
+    if len(given) == 2:
+        return substr(text, *given)
+    count = int(given[0])
+    if isinstance(text, np.ndarray):
+        raw: bytes = np.asarray(text[:count]).astype(np.uint8).tobytes()
+        return raw.decode("latin-1")
+    return cstr(text)[:count]
 
 
 def strcasecmp(a: Any, b: Any) -> int:

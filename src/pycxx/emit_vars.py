@@ -21,6 +21,7 @@ from typing import Any as Any
 from .ctype import SMART as SMART
 from .ctype import CType as CType
 from .dialect import active as active
+from .emit_calls import _streambuf as _streambuf
 from .emit_ctad import copies, deduced_type
 from .emit_expr import _is_null as _is_null
 from .emit_expr import is_container as is_container
@@ -544,15 +545,6 @@ class VariableEmitter(StmtEmitter):
             return self.value(args[0])
         return f"cstr({self.value(args[0])})" if len(args) == 1 else self._string_of(args)
 
-    def _string_of(self, args: list[Expr]) -> str:
-        """``std::string(n, c)``, ``n`` of ``c``; ``std::string(istreambuf_iterator<char>(f),
-        {})``, the rest of the stream ``f``."""
-        stream = _streambuf(args[0])
-        if stream is not None:
-            return f"stream_rest({self.value(stream)})"
-        count, char = (self.value(arg) for arg in args[:2])
-        return f"chr({char}) * {count}"
-
     def assigned_initial(self, ctype: CType, init: Expr) -> str:
         """``T x = init``: converted, wrapped in its class, or copied, as C++'s rules say."""
         if isinstance(init, InitList) and init.ctype is None:
@@ -837,10 +829,3 @@ def _holds_an_address(decl: VarDecl, ctype: CType | None, address: Callable[[Exp
     if ctype is None or not ctype.is_string or not ctype.pointer or ctype.dims:
         return False
     return decl.init is not None and address(decl.init)
-
-
-def _streambuf(node: Expr) -> Expr | None:
-    """The stream ``std::istreambuf_iterator<char>(f)`` iterates over, if ``node`` is one."""
-    if not (isinstance(node, Call) and isinstance(node.func, Name) and len(node.args) == 1):
-        return None
-    return node.args[0] if node.func.last.split("<")[0] == "istreambuf_iterator" else None

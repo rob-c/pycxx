@@ -159,6 +159,9 @@ DIVISIONS = {
 #: The operators whose result in ``float`` is rounded to a float.
 SINGLE = frozenset({"+", "-", "*", "/"})
 
+#: The operators that change what they are applied to.
+STEPS = frozenset({"++", "--"})
+
 #: The shape of a multiply-add that ``fmuladd_any`` takes when told no other: its default.
 PLAIN_FORM = "a*b+c"
 
@@ -173,6 +176,19 @@ PLAIN = {
     "<<": P.SHIFT,
     ">>": P.SHIFT,
 }
+
+
+def _acts(node: Expr) -> bool:
+    """Is there a call in ``node``, or anything else that may change what another reads?"""
+    return any(
+        isinstance(one, (Call, New, Assign)) or (isinstance(one, Unary) and one.op in STEPS)
+        for one in walk(node)
+    )
+
+
+def _addend_leading(first: str, second: str, addend: str) -> list[str]:
+    """A multiply-add's operands by name, which Python works out in the order written."""
+    return [f"c={addend}", f"a={first}", f"b={second}"]
 
 
 def is_container(ctype: CType) -> bool:
@@ -205,6 +221,14 @@ def _addressing(ctype: CType | None) -> bool:
 def _takes_an_address(node: Expr) -> bool:
     """Is this expression ``&x`` itself, the address of a variable rather than its value?"""
     return isinstance(node, Unary) and node.op == "&"
+
+
+def _into_numbers(ctype: CType | None) -> bool:
+    """Is a value of this type a pointer into an array of numbers or characters, or such an
+    array: what the runtime keeps as a view, whose own ``==`` and ``<`` ask about its elements?"""
+    if ctype is None or not _addressing(ctype) or ctype.is_object_pointer:
+        return False
+    return ctype.element().scalar
 
 
 def _c_string(ctype: CType) -> bool:
@@ -508,6 +532,8 @@ class ExprEmitter(NameEmitter):
         call = "fmuladdf" if found is not None and found.name == "float" else "fmuladd"
         pick = self._doubled if call == "fmuladd" else self._signed
         operands = [pick(*first), pick(second, False), pick(*addend)]
+        if self._addend_first(node, addend[0]):
+            operands = _addend_leading(*operands)
         return f"{call}({', '.join(operands)})", P.POSTFIX
 
     def _loosely_contracted(self, node: Binary) -> Out | None:
@@ -523,9 +549,27 @@ class ExprEmitter(NameEmitter):
             return None
         first, second, addend, form = parts
         operands = [self.value(first), self.value(second), self.value(addend)]
-        if form != PLAIN_FORM:
+        if self._addend_first(node, addend):
+            operands = [*_addend_leading(*operands), f'form="{form}"']
+        elif form != PLAIN_FORM:
             operands.append(f'"{form}"')
         return f"fmuladd_any({', '.join(operands)})", P.POSTFIX
+
+    def _addend_first(self, node: Binary, addend: Expr) -> bool:
+        """Must the ``addend`` of a multiply-add be worked out before its factors? It is where
+        it is written first, as clang goes from left to right, and where what the product
+        calls may make a difference to it: ``r->Exp(t) + r->Rndm() * w`` takes two draws of
+        one stream, and the first is the exponential's."""
+        if node.compound or addend is not node.left or not _acts(node.right):
+            return False
+        return _acts(addend) or any(self._shared(one) for one in walk(addend))
+
+    def _shared(self, node: object) -> bool:
+        """Does ``node`` read what a function called may write: anything but a local's value?"""
+        if isinstance(node, Name):
+            symbol = self.lookup(node.last)
+            return symbol is not None and symbol.kind not in ("local", "param")
+        return isinstance(node, (Member, Index))
 
     def loose_contraction(self, node: Binary) -> tuple[Expr, Expr, Expr, str] | None:
         """The two factors, the addend and the shape of a multiply-add clang may have fused
@@ -696,6 +740,8 @@ class ExprEmitter(NameEmitter):
         if node.op in ("==", "!=") and self._null_test(left, right):
             subject = right if _is_null(left) else left
             return self._null_compared(subject, node.op), P.COMPARE
+        if _into_numbers(self.typeof(left)) and _into_numbers(self.typeof(right)):
+            return self._pointers_compared(node)
         if node.op in ("==", "!=") and self._addresses_compared(left, right):
             same = f"same_address({self.value(left)}, {self.value(right)})"
             return (same if node.op == "==" else f"not {same}"), P.COMPARE
@@ -743,6 +789,15 @@ class ExprEmitter(NameEmitter):
         found = self.typeof(node)
         return _addressing(found) and not (found is not None and _c_string(found))
 
+    def _pointers_compared(self, node: Binary) -> Out:
+        """``p != end`` and ``p < end`` of two pointers into arrays: of where they point."""
+        both = f"({self.value(node.left)}, {self.value(node.right)})"
+        if node.op == "==":
+            return f"same_pointer{both}", P.POSTFIX
+        if node.op == "!=":
+            return f"not same_pointer{both}", P.NOT
+        return f"pointer_order{both} {node.op} 0", P.COMPARE
+
     def _null_compared(self, subject: Expr, op: str) -> str:
         """``p == nullptr``: is ``p`` the ``None`` a null pointer is here - or, of an object
         that holds a result and has an ``operator==`` for ``nullptr``, what the object says.
@@ -761,8 +816,8 @@ class ExprEmitter(NameEmitter):
             return True
         if isinstance(right, Literal) and right.kind == "null":
             return True
-        return (_is_null(right) and self.is_pointer(left)) or (
-            _is_null(left) and self.is_pointer(right)
+        return (_is_null(right) and self._null_tested(left)) or (
+            _is_null(left) and self._null_tested(right)
         )
 
     def _divide(self, node: Binary) -> Out:
@@ -836,9 +891,11 @@ class ExprEmitter(NameEmitter):
         text = self._text_offset(node, left)
         if text is not None:
             return text, P.POSTFIX
-        if node.op == "-" or left.is_string or not left.element().scalar:
+        back = node.op == "-"
+        if (back and left.is_array) or left.is_string or not left.element().scalar:
             raise self.refuse(f"pointer arithmetic on a {_spelled(left)}", node)
-        return f"{self.at(node.left, P.POSTFIX)}[{self.value(node.right)}:]", P.POSTFIX
+        count = f"-{self.at(node.right, P.UNARY)}" if back else self.value(node.right)
+        return f"pointer_moved({self.value(node.left)}, {count})", P.POSTFIX
 
     def _text_offset(self, node: Binary, left: CType) -> str | None:
         """A ``char *`` moved by a number: the bytes, when it holds an object's address; the
@@ -1014,7 +1071,7 @@ class ExprEmitter(NameEmitter):
     def _name_address(self, operand: Name) -> Out:
         symbol = self.symbol(operand)
         if symbol is None:
-            return self.expr(operand)
+            return self._undeclared_address(operand)
         found = self.typeof(operand)
         if symbol.cell and symbol.alias is None and not _object_value(found):
             prefix = "self." if symbol.kind == "field" else ""
@@ -1023,6 +1080,13 @@ class ExprEmitter(NameEmitter):
             # A pointer's own address too, ``&fBranch``: whoever is given it sets the member.
             return f"AttrRef(self, {symbol.py!r})", P.POSTFIX
         return self.expr(operand)
+
+    def _undeclared_address(self, operand: Name) -> Out:
+        """``&x`` of a name that is none of the program's: the library's object - unless the
+        library says it may be a variable, and writes what its address is."""
+        written = active().undeclared_address
+        text = written(self, operand) if written is not None else None
+        return self.expr(operand) if text is None else (text, P.POSTFIX)
 
     def _member_address(self, operand: Member) -> Out:
         found = self.typeof(operand) or self._half(operand)
@@ -1305,8 +1369,8 @@ class ExprEmitter(NameEmitter):
 
     def _pointer_step(self, node: Unary) -> Out | None:
         """``p++`` in an expression, of a pointer into an array: the view one element on - not
-        Python's ``+``, which adds to every element - and ``p--``, refused, as no view goes
-        back; ``None`` for anything else.
+        Python's ``+``, which adds to every element - and ``p--`` the one before it, refused of
+        text, as a string has nothing behind it; ``None`` for anything else.
 
         The view a member or an element holds - ``_iter->ptr++`` of an iterator's own data - is
         written through that place, as a variable's is written through its name: C++'s
@@ -1315,7 +1379,7 @@ class ExprEmitter(NameEmitter):
         found = self.typeof(node.operand)
         if found is None or not found.is_pointer or found.is_object_pointer:
             return None
-        if node.op == "--":
+        if node.op == "--" and _c_string(found):
             raise self.refuse(f"moving a {_spelled(found)} back with --", node)
         name = self.local_name(node.operand)
         if name is None and isinstance(node.operand, (Member, Index)):
@@ -1324,7 +1388,7 @@ class ExprEmitter(NameEmitter):
             return f"{call}({reference})", P.POSTFIX if node.postfix else P.ATOM
         if name is None:
             raise self.refuse(f"{_spelled(found)}++ of a pointer that is not a variable", node)
-        step = f"({name} := {name}[1:])"
+        step = f"({name} := pointer_moved({name}, {'-1' if node.op == '--' else '1'}))"
         return (f"({name}, {step})[0]", P.POSTFIX) if node.postfix else (step, P.ATOM)
 
     # -- assignment inside an expression -------------------------------------
@@ -1469,7 +1533,7 @@ class ExprEmitter(NameEmitter):
         """What an assignment stores, compound operators applied and C's conversion made."""
         value: Expr = node.value
         if node.op != "=":
-            value = Binary(node.where, node.op[:-1], node.target, node.value)
+            value = Binary(node.where, node.op[:-1], node.target, node.value, compound=True)
         elif _is_variant(self.typeof(node.target)):
             # ``v = x`` of a ``std::variant``: C++'s ``operator=(T&&)`` takes the value as the
             # alternative it is and copies it into the variant already there, so no second

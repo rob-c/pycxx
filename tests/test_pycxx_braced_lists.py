@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pycxx import run_program, translate
+from pycxx.runtime import moved_in
 
 #: A fixture as ROOT's ``dataframe_datasetspec.cxx`` writes its own: samples of file globs
 #: and, per glob, the trees it matches - a class with a constructor holding an aggregate.
@@ -224,3 +225,88 @@ int main() {
 """)
     assert run_program([source], use_cache=False) == 0
     assert capsys.readouterr().out == "2 1.0 2.0 1 2.0 1 3 0\n"
+
+
+#: Each class says when it is copied; what each line prints is what clang's program prints,
+#: with room reserved so that no vector moves what it holds to a bigger place.
+MOVED = r"""
+#include <cstdio>
+#include <vector>
+struct Moves {
+   int n = 0;
+   Moves() = default;
+   Moves(int i) : n(i) {}
+   Moves(Moves &&) = default;
+   Moves(const Moves &o) : n(o.n) { printf("copy %d\n", n); }
+};
+struct Copies {
+   int n = 0;
+   Copies() = default;
+   Copies(int i) : n(i) {}
+   Copies(const Copies &o) : n(o.n) { printf("only copy %d\n", n); }
+};
+int main()
+{
+   std::vector<Moves> v(2);
+   v.reserve(9);
+   v.push_back(Moves(1));
+   v.push_back(Moves{2});
+   v.push_back({3});
+   Moves kept(4);
+   v.push_back(kept);
+   kept.n = 5;
+   printf("%zu %d %d %d %d\n", v.size(), v[2].n, v[3].n, v[4].n, v[5].n);
+   Moves again = v[2];
+   std::vector<Copies> w;
+   w.reserve(9);
+   w.push_back(Copies(6));
+   printf("%d %d\n", again.n, w[0].n);
+   return 0;
+}
+"""
+
+
+def test_an_object_made_for_a_container_is_moved_in_and_one_with_a_name_is_copied(
+    tmp_path: Path, capsys
+) -> None:
+    source = tmp_path / "moved.cxx"
+    source.write_text(MOVED)
+    assert run_program([source], use_cache=False) == 0
+    assert capsys.readouterr().out == "copy 4\n6 1 2 3 4\ncopy 1\nonly copy 6\n1 6\n"
+
+
+def test_what_has_no_attributes_is_stored_as_the_container_stores_it() -> None:
+    held: list[object] = []
+    moved_in(held.append, 3)
+    assert held == [3]
+
+
+#: As ``clang++`` prints it.
+TAKEN = r"""
+#include <cstdio>
+#include <map>
+#include <vector>
+struct Held { int n = 1; };
+int main()
+{
+   std::vector<Held> v(3);
+   std::map<int, Held> m;
+   Held four;
+   four.n = 4;
+   m[7] = four;
+   Held a = v[0], b = v.at(1), c = v.back(), d = m[7];
+   a.n = b.n = c.n = d.n = 9;
+   Held &there = v[0];
+   there.n = 5;
+   printf("%d %d %d %d\n", v[0].n, v[1].n, v[2].n, m[7].n);
+   return 0;
+}
+"""
+
+
+def test_a_variable_made_of_a_containers_element_is_another_object(tmp_path: Path, capsys) -> None:
+    source = tmp_path / "taken.cxx"
+    source.write_text(TAKEN)
+    assert run_program([source], use_cache=False) == 0
+    assert capsys.readouterr().out == "5 1 1 4\n"
+>>>>>>> local-next/main
