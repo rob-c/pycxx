@@ -740,6 +740,13 @@ class ExprEmitter(NameEmitter):
         if node.op in ("==", "!=") and self._null_test(left, right):
             subject = right if _is_null(left) else left
             return self._null_compared(subject, node.op), P.COMPARE
+        if (
+            node.op in ("==", "!=")
+            and (_owner_of_data(left) is not None or _owner_of_data(right) is not None)
+            and self._addresses_compared(left, right)
+        ):
+            same = f"same_address({self.value(left)}, {self.value(right)})"
+            return (same if node.op == "==" else f"not {same}"), P.COMPARE
         if _into_numbers(self.typeof(left)) and _into_numbers(self.typeof(right)):
             return self._pointers_compared(node)
         if node.op in ("==", "!=") and self._addresses_compared(left, right):

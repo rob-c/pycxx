@@ -398,7 +398,8 @@ int main() {
    pos += 2;
    *pos = 9;
    int apart = (int)(pos - buffer);
-   printf("%d %d %d %d %d\\n", (int)buffer[0], (int)buffer[1], (int)buffer[2], (int)buffer[3], apart);
+   printf("%d %d %d %d %d\\n",
+          (int)buffer[0], (int)buffer[1], (int)buffer[2], (int)buffer[3], apart);
    return 0;
 }
 """

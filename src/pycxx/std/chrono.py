@@ -78,13 +78,6 @@ class Duration:
     def __sub__(self, other: Any) -> Duration:
         return self._combined(self.seconds - _seconds(other), other)
 
-    def __mul__(self, other: Any) -> Duration:
-        """``d * n``, and ``n * d``: ``n`` times its count, in the same tick - ``2 *
-        milliseconds(5)`` is ``milliseconds(10)``, as C++ scales a duration by a rep."""
-        return Duration(self.count() * other, self.period, self.real)
-
-    __rmul__ = __mul__
-
     def _combined(self, seconds: float, other: Any) -> Duration:
         """A sum or a difference, counted in the finer of the two ticks - the tick the
         common type of two durations keeps, so ``milliseconds(5) + microseconds(500)``
@@ -106,11 +99,6 @@ class Duration:
     def zero(self) -> Duration:
         """``d.zero()``: the duration of no time at all, in this one's own tick."""
         return Duration(0, self.period, self.real)
-
-    def __mul__(self, times: Any) -> Duration:
-        return Duration(self.seconds * float(times) / self.period, self.period, self.real)
-
-    __rmul__ = __mul__
 
     def __truediv__(self, other: Any) -> Any:
         """A duration over a number is a duration; over another, how many times it goes in."""
@@ -156,17 +144,6 @@ class TimePoint:
             return Duration((self.seconds - other.seconds) / 1e-9, 1e-9, real=False)
         return TimePoint(self.seconds - _seconds(other))
 
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, TimePoint) and self.seconds == other.seconds
-
-    def __lt__(self, other: TimePoint) -> bool:
-        return self.seconds < other.seconds
-
-    def __le__(self, other: TimePoint) -> bool:
-        return self.seconds <= other.seconds
-
-    __hash__ = None  # type: ignore[assignment]
-
     def time_since_epoch(self) -> Duration:
         return Duration(self.seconds / 1e-9, 1e-9, real=False)
 
@@ -178,6 +155,8 @@ class TimePoint:
 
     def __le__(self, other: TimePoint) -> bool:
         return self.seconds <= other.seconds
+
+    __hash__ = None  # type: ignore[assignment]
 
     def __gt__(self, other: TimePoint) -> bool:
         return self.seconds > other.seconds

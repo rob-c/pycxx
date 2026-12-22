@@ -10,7 +10,6 @@ from __future__ import annotations
 import atexit as atexit
 import functools
 import operator
-from collections.abc import Callable
 from typing import Any as Any
 
 import numpy as np
@@ -170,7 +169,6 @@ __all__ = [
     "what_of",
     "char_joined",
     "default_filled",
-    "moved_in",
     "inherited",
     "base_member",
     "release",
@@ -425,24 +423,6 @@ def default_filled(made: Any, default: Any) -> Any:
         if made[index] is None:
             moved_in(functools.partial(operator.setitem, made, index), default())
     return made
-
-
-def moved_in(store: Callable[[Any], Any], made: Any) -> Any:
-    """``made`` given to a container's ``store``, which keeps that very object.
-
-    A container copies what it is given, since its caller may go on changing it; nothing else
-    has an object made for the call, and C++ moves it in. So for as long as ``store`` runs,
-    a copy of the object is the object - of one with attributes; any other has no copy
-    constructor of the program's to be spared.
-    """
-    own = getattr(made, "__dict__", None)
-    if not isinstance(own, dict):
-        return store(made)
-    own["__deepcopy__"] = lambda memo: made
-    try:
-        return store(made)
-    finally:
-        del own["__deepcopy__"]
 
 
 def sizeof_value(value: Any) -> int:

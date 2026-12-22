@@ -198,7 +198,6 @@ def test_a_namespace_a_program_uses_comes_before_those_the_host_has_by_itself():
     assert host.join() == "asked" and host.only() == "only"
 
 
-<<<<<<< HEAD
 def test_a_used_namespace_that_refuses_a_name_does_not_stop_the_search_for_it() -> None:
     """A library's namespace may answer a name it has not got by saying so - it knows the
     part of the library that is missing, and that answer is about that namespace only. The

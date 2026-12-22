@@ -309,4 +309,3 @@ def test_a_variable_made_of_a_containers_element_is_another_object(tmp_path: Pat
     source.write_text(TAKEN)
     assert run_program([source], use_cache=False) == 0
     assert capsys.readouterr().out == "5 1 1 4\n"
->>>>>>> local-next/main

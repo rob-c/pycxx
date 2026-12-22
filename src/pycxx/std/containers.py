@@ -2145,7 +2145,7 @@ class _ObjectSet(_Set):
 
     def _ordered(self) -> list[Any]:
         """The elements in the ``<`` order the class declares."""
-        return sorted(self._items)
+        return _by_less(self._items)
 
     def _tally(self) -> dict[Any, int]:
         return dict.fromkeys(range(len(self._items)), 1)
@@ -2506,7 +2506,12 @@ def _by_less(items: Iterable[Any]) -> list[Any]:
     that do not is in the order of their addresses in C++, which is whatever the allocations
     came to: here it is the order the elements were put in."""
     held = list(items)
-    return sorted(held) if _ordered_by_less(held) else held
+    if _ordered_by_less(held):
+        return sorted(held)
+    try:
+        return sorted(held, key=_ordered_key)
+    except TypeError:
+        return held
 
 
 def _ordered_by_less(items: list[Any]) -> bool:

@@ -1598,15 +1598,22 @@ def replace_if_range(container: Any, start: Any, stop: Any, test: Any, value: An
 
 
 
-def moved_in(*arguments: Any) -> Any:
-    """A value moved into a container or a holder: the value itself - the last argument -
-    which handing it on in Python already gives away, as ``std::move`` does.
+def moved_in(store: Callable[[Any], Any], made: Any) -> Any:
+    """``made`` given to a container's ``store``, which keeps that very object.
 
-    One or two arguments reach the same value: the moved thing alone, or the place it
-    was moved into and the thing.  The name is wired for the xrdroot runtime's import;
-    its semantics there reconcile with the caller's at the pin bump.
+    A container copies what it is given, since its caller may go on changing it; nothing else
+    has an object made for the call, and C++ moves it in. So for as long as ``store`` runs,
+    a copy of the object is the object - of one with attributes; any other has no copy
+    constructor of the program's to be spared.
     """
-    return arguments[-1] if arguments else None
+    own = getattr(made, "__dict__", None)
+    if not isinstance(own, dict):
+        return store(made)
+    own["__deepcopy__"] = lambda memo: made
+    try:
+        return store(made)
+    finally:
+        del own["__deepcopy__"]
 
 
 def shared_from(held: Any) -> Any:

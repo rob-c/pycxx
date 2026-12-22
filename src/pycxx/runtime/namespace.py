@@ -183,7 +183,7 @@ class HostNamespace:
         for used in self._namespaces:
             try:
                 found = getattr(_member(namespace, used), name, None)
-            except tuple(REFUSED) as why:
+            except (NotImplementedError, *REFUSED) as why:
                 refused = refused or why
                 continue
             if found is not None:

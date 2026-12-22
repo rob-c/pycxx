@@ -212,6 +212,8 @@ def chars_of(text: Any, *given: Any) -> str:
     if len(given) == 2:
         return substr(text, *given)
     count = int(given[0])
+    if isinstance(text, str):
+        return text[:count]
     if isinstance(text, np.ndarray):
         raw: bytes = np.asarray(text[:count]).astype(np.uint8).tobytes()
         return raw.decode("latin-1")
@@ -321,14 +323,13 @@ def char_at(text: Any, index: Any) -> int:
         # A buffer of characters that is neither of the two above: what a cast of a numeric
         # buffer gives - an array of bytes - which is indexed as the two above are.
         return int(text[int(index)])
-    string = cstr(text)
     at = int(index)
-    if at < len(string):
-        return ord(string[at])
-    if at == len(string):
+    if at < len(text):
+        return ord(text[at])
+    if at == len(text):
         return 0
     raise IndexError(
-        f"basic_string::at: __n (which is {at}) >= this->size() (which is {len(string)})"
+        f"basic_string::at: __n (which is {at}) >= this->size() (which is {len(text)})"
     )
 
 

@@ -212,7 +212,8 @@ TYPED_TEST_SUITE(Packing, PackingTypes);
 
 TYPED_TEST(Packing, Splits)
 {
-   EXPECT_EQ(TestFixture::Helper_t::kColumnType, 12 + sizeof(typename TestFixture::Helper_t::Pod_t));
+   EXPECT_EQ(
+      TestFixture::Helper_t::kColumnType, 12 + sizeof(typename TestFixture::Helper_t::Pod_t));
 }
 """
 

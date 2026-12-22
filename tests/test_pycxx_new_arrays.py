@@ -38,7 +38,6 @@ def test_an_array_made_with_values_begins_with_them(capsys: pytest.CaptureFixtur
     )
 
 
-<<<<<<< HEAD
 #: Placement new writes into memory a program already holds: a slot of an array, an object's
 #: cell, a ``void *`` a library handed on. What clang 17 prints of it compiled is expected.
 PLACED = r"""
