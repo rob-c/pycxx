@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -530,3 +531,75 @@ def test_a_layer_above_answers_first_and_the_installed_resolver_answers_the_rest
     assert ("below", "CppstdPureAboveName") not in asked  # and not asked again for its own
     containers.set_type_resolver(None)
     containers.ABOVE_RESOLVERS.clear()
+
+
+def test_a_container_compares_lexicographically_as_c_plus_plus_does() -> None:
+    """Every standard container has ``operator<``: its elements in order, the first
+    difference deciding and the shorter of two equal prefixes the lesser - which is what
+    orders a ``std::set<std::set<char>>``, whose elements are sets."""
+    std = containers.std
+    short, long = std.set["char"](["a", "b"]), std.set["char"](["a", "c"])
+    assert short < long and long > short and not long < short
+    assert short <= short and short >= short
+    nested = std.set[type(short)]([long, short])
+    assert list(nested) == [short, long]
+
+
+def test_a_multiset_of_objects_is_compared_by_the_copies_in_order() -> None:
+    """Two multisets holding the same elements are equal however each was filled, since the
+    ``<`` order decides what they hold rather than the order they were inserted in - which
+    is what a ``std::multiset<CustomStruct>`` read from a file is compared by."""
+
+    class Held:
+        _cxx_layout_ = ("Held", [])
+
+        def __init__(self, value: int = 0) -> None:
+            self.value = value
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Held) and other.value == self.value
+
+        def __lt__(self, other: Held) -> bool:
+            return self.value < other.value
+
+        __hash__ = None  # type: ignore[assignment]
+
+    ordered = containers.std.multiset[Held]
+    first, second = ordered([Held(3), Held(2), Held(2)]), ordered([Held(2), Held(3), Held(2)])
+    assert first == second
+    assert second == ordered([Held(2), Held(2), Held(3)])
+    assert first != ordered([Held(2), Held(2)])
+    assert first.count(Held(2)) == 2
+
+
+def test_an_unordered_multiset_holds_every_copy_of_its_elements() -> None:
+    """An unordered multiset holds each element as often as it was inserted: what it is
+    compared by is every copy, not the distinct elements a set keeps."""
+    std = containers.std
+    hashed = std.unordered_multiset["int"]([2, 2, 3])
+    ordered = std.multiset["int"]([3, 2, 2])
+    assert list(hashed) == [2, 2, 3]
+    assert hashed == ordered and ordered == hashed
+
+
+def test_a_braced_map_keeps_the_value_its_key_was_first_given() -> None:
+    """``std::map<int,std::string> m{{0,"a"},{0,"b"}}`` inserts each pair, and an insert of a
+    key already there changes nothing: the map holds ``a``, where ``m[0] = "b"`` would
+    replace it."""
+    mapping = containers.std.map["int", "std::string"]([(0, "a"), (0, "b")])
+    assert mapping[0] == "a"
+    mapping[0] = "b"
+    assert mapping[0] == "b"
+
+
+def test_an_unordered_container_is_copied_into_the_ordered_one_of_its_kind() -> None:
+    """An unordered spelling holds the same elements in an order C++ promises nothing of, so
+    ``m = w`` of one ``std::multiset`` and one ``std::unordered_multiset`` inserts each
+    element, as the copy assignment of one container into the other does."""
+    std = containers.std
+    kept: Any = std.multiset["float"]()
+    references.assign_into(kept, std.unordered_multiset["float"]([1.0, 1.0, 2.0]))
+    assert kept.count(1.0) == 2 and len(list(kept)) == 3
+    pairs: Any = std.multimap["std::string", "float"]()
+    references.assign_into(pairs, std.unordered_multimap["std::string", "float"]([("a", 1.0)]))
+    assert pairs.count("a") == 1

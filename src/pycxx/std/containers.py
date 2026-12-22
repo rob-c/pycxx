@@ -1646,6 +1646,11 @@ class _Map(_Container):
         if items is not None:
             pairs = items.items() if isinstance(items, dict) else items
             for key, value in pairs:
+                # A braced list is C++'s ``map(initializer_list)``, which *inserts* each pair:
+                # a key written twice keeps the value it was first given, where ``m[k] = v``
+                # replaces it. ``std::map<int,std::string> m{{0,"a"},{0,"b"}}`` holds ``a``.
+                if self._key(key) in self._items:
+                    continue
                 self[key] = value
 
     def _key(self, key: Any) -> Any:
@@ -1978,6 +1983,51 @@ class _Set(_Container):
         """The elements, hashed without an order - the same tally ``__eq__`` compares."""
         return hash(frozenset(self._items))
 
+    def _lexicographical(self, other: object) -> int | None:
+        """How this set compares with ``other`` as a sequence, or ``None`` for another kind.
+
+        C++ gives every standard container ``operator<``: the elements in order, compared
+        one with the next and the first difference deciding, and the shorter of two equal
+        prefixes the lesser - ``std::set<std::set<char>>`` holds sets, so it is their
+        ``<`` that orders it, and a set of its own holds none.
+        """
+        if not isinstance(other, _Set):
+            return None
+        mine, theirs = self._ordered(), other._ordered()
+        for one, two in zip(mine, theirs, strict=False):
+            if one == two:
+                continue
+            return -1 if one < two else 1
+        return (len(mine) > len(theirs)) - (len(mine) < len(theirs))
+
+    def __lt__(self, other: object) -> bool:
+        """``a < b``: lexicographically, as C++'s ``operator<`` of two sets compares them."""
+        found = self._lexicographical(other)
+        if found is None:
+            return NotImplemented
+        return found < 0
+
+    def __le__(self, other: object) -> bool:
+        """``a <= b``: lexicographically, as C++'s ``operator<=`` of two sets compares them."""
+        found = self._lexicographical(other)
+        if found is None:
+            return NotImplemented
+        return found <= 0
+
+    def __gt__(self, other: object) -> bool:
+        """``a > b``: lexicographically, as C++'s ``operator>`` of two sets compares them."""
+        found = self._lexicographical(other)
+        if found is None:
+            return NotImplemented
+        return found > 0
+
+    def __ge__(self, other: object) -> bool:
+        """``a >= b``: lexicographically, as C++'s ``operator>=`` of two sets compares them."""
+        found = self._lexicographical(other)
+        if found is None:
+            return NotImplemented
+        return found >= 0
+
 
 class _ObjectSet(_Set):
     """``std::set`` of a class's objects: a list, keyed by the class's own ``==`` and ``<``.
@@ -2108,9 +2158,12 @@ class _ObjectMultiset(_ObjectSet):
         return dict(enumerate(self._counts))
 
     def __eq__(self, other: object) -> bool:
+        """``a == b``: the same copies in the same order, which for a multiset is the ``<``
+        order C++ keeps its elements in - not the order they were inserted in, which two
+        multisets holding the same elements may disagree about."""
         if not isinstance(other, _Set):
             return NotImplemented
-        mine, theirs = self._flat(), other._ordered()
+        mine, theirs = self._ordered(), other._ordered()
         if len(mine) != len(theirs):
             return False
         pairs = zip(mine, theirs, strict=False)
@@ -2367,6 +2420,15 @@ def _hashed_tally(self: Any) -> list[Any]:
     return sorted(items) if _ordered_by_less(items) else items
 
 
+def _hashed_copies(self: Any) -> list[Any]:
+    """The copies a multiset of a class's objects holds, in the order the hash table keeps
+    them - or the ``<`` order, when the class orders itself. An unordered multiset holds
+    each element as often as it was inserted, so what it is compared by is every copy, not
+    the distinct elements its ``_items`` names."""
+    items = self._flat()
+    return sorted(items) if _ordered_by_less(items) else items
+
+
 def _ordered_by_less(items: list[Any]) -> bool:
     """Do these elements order themselves - a ``<`` their own kind defines, as a number's, a
     string's and a ROOT object's do, and a container of objects does not?  The elements of
@@ -2404,6 +2466,10 @@ def _renamed(word: str, build: Callable[..., type]) -> Callable[..., type]:
         members: dict[str, Any] = {"__slots__": (), "__cpp_name__": name}
         if issubclass(base, _Multiset):
             members["_flat"] = _hashed_tally
+        elif issubclass(base, _ObjectMultiset):
+            # A multiset of a class's objects keeps a count beside each distinct element, so
+            # the copies are what it holds - the distinct elements are not all of them.
+            members["_ordered"] = _hashed_copies
         elif issubclass(base, _Set):
             members["_ordered"] = _hashed_elements
         return type(name, (base,), members)
