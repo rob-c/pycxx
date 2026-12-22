@@ -145,6 +145,9 @@ DTYPES = {
     "uint64_t": np.uint64,
     "std::size_t": np.uint64,
     "size_t": np.uint64,
+    # ``std::byte`` is an enumeration of ``unsigned char``: its array is the memory a
+    # page sink fills, one byte an element, and not a list of objects.
+    "std::byte": np.uint8,
 }
 
 

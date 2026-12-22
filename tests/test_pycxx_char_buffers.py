@@ -434,3 +434,10 @@ def test_a_memcpy_into_a_librarys_array_writes_its_items() -> None:
     held = std.array["uint8_t", 4]()
     copied(held, array("unsigned char", 4, [110, 116, 112, 108]), 4, 0)
     assert list(held) == [110, 116, 112, 108]
+
+
+def test_an_array_of_bytes_is_the_memory_a_page_sink_fills() -> None:
+    """``new std::byte[n]`` is memory and not a list of objects: ``std::byte`` is an
+    enumeration of ``unsigned char``, so its array is that many bytes."""
+    held = array("std::byte", 4)
+    assert held.dtype == np.dtype("uint8") and held.nbytes == 4
