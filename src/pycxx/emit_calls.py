@@ -198,9 +198,31 @@ class CallEmitter(ExprEmitter):
             return text
         if _piecewise(args):
             return self._piecewise_arguments(ctype, args)
+        clauses = self._one_list_of_fields(ctype, args)
+        if clauses is not None:
+            args = clauses
         positions = self.program.constructor_positions(ctype.name, len(args))
         types = self.program.braced_types(self.own_class(ctype) or "", len(args))
         return self.argument_list(args, positions, self._braced_arguments(args, types))
+
+    def _one_list_of_fields(self, ctype: CType, args: list[Expr]) -> list[Expr] | None:
+        """The clauses of a braced list given as the only argument of an aggregate of the
+        macro's, which C++ initialises field by field from it - or ``None``.
+
+        A braced list handed to a class with no constructor of its own is not one value the
+        constructor takes but the fields one after another, so ``P({1, 2.0})`` is
+        ``P(1, 2.0)`` here: the arguments the class's member-wise ``__init__`` takes. One
+        clause per field it is, and more than one field, since a lone clause is the one
+        field's own value, built from the list by the caller's own rules.
+        """
+        if len(args) != 1 or not isinstance(args[0], InitList) or args[0].ctype is not None:
+            return None
+        name = self.own_class(ctype)
+        info = None if name is None else self.program.classes.get(name)
+        if info is None or info.methods.get(name) or len(info.fields) < 2:
+            return None
+        clauses = list(args[0].items)
+        return clauses if len(clauses) == len(info.fields) else None
 
     def _piecewise_arguments(self, ctype: CType, args: list[Expr]) -> str:
         """``pair<A, B> p(piecewise_construct, forward_as_tuple(x), forward_as_tuple(y, z))``:
@@ -381,7 +403,15 @@ class CallEmitter(ExprEmitter):
     def _named_symbol_call(self, func: Name, node: Call, symbol: Symbol) -> str:
         """A call of a name the program declared: a member function named through its class is
         called on the object C++ gives it implicitly, ``Base::Init()`` in a method being
-        ``Base.Init(self)``, because the plain function is bound to nothing."""
+        ``Base.Init(self)``, because the plain function is bound to nothing.
+
+        A class's name called - ``P(1, 2.0)``, or ``P({1, 2.0})`` of an aggregate - is its
+        constructor, which is asked for its arguments the way any constructed object is: a
+        braced list given as the only one of those is the fields one after another.
+        """
+        if symbol.kind == "class":
+            built = self.constructor_arguments(CType(symbol.name), node.args)
+            return f"{self.use(symbol)[0]}({built})"
         own = ["self"] if symbol.kind == "member" else []
         given = [*own, self.arguments(node), self._template_values(func, symbol)]
         return f"{self.use(symbol)[0]}({', '.join(filter(None, given))})"
