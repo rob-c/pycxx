@@ -104,12 +104,14 @@ class Model:
         platform's pointer, which is ``long`` on the Unixes and the 64-bit
         ``long long`` on LLP64; and POSIX's sizes track ``long`` as the
         Unixes' headers have them. Each standard name is spelled under
-        ``std::`` as well, and ``std::byte`` is the byte it is everywhere.
+        ``std::`` as well. ``std::byte`` is not one of them: it is an
+        enumeration of its own, ``enum class byte : unsigned char``, and a
+        name that is not the type it holds - a field of it is a byte and not
+        an ``unsigned char``, and a library names it ``std::byte``.
         """
         aliases = self.aliases()
         found = dict(aliases)
         found.update({f"std::{name}": spelled for name, spelled in aliases.items()})
-        found["std::byte"] = "unsigned char"
         found.update(self.posix or _UNIX_SYS_TYPES)
         return found
 
