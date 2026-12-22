@@ -18,6 +18,7 @@ from typing import Any as Any
 from pycxx.platform import active as _platform_active
 
 from .buffers import CharBuffer as CharBuffer
+from .buffers import memory_bytes as memory_bytes
 from .buffers import pointer_diff as pointer_diff
 from .buffers import put_char as put_char
 from .buffers import text_into as text_into
@@ -174,16 +175,8 @@ def memcmp(a: Any, b: Any, count: Any) -> int:
 
 
 def _bytes_of(value: Any) -> bytes:
-    """The bytes a value of memory or text holds: a buffer's own array, or the one-for-one
-    text a ``str`` is."""
-    if isinstance(value, str):
-        return value.encode("latin-1", "replace")
-    if isinstance(value, (bytes, bytearray)):
-        return bytes(value)
-    held = getattr(value, "value", value)  # a cell, whose value is the string it stands for
-    if isinstance(held, str):
-        return held.encode("latin-1", "replace")
-    return held.tobytes()  # a buffer's own bytes, whichever width the array was made of
+    """The bytes a value of memory or text holds - what ``memcpy`` of it would read."""
+    return memory_bytes(value)
 
 
 def strcasecmp(a: Any, b: Any) -> int:

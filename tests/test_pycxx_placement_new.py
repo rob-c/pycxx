@@ -8,6 +8,8 @@ as ``new T[n]{a, b}`` does, less the allocation.
 
 from __future__ import annotations
 
+import numpy as np
+
 from pycxx.dialect import Dialect, using
 from pycxx.nodes import ExprStmt, Function, New
 from pycxx.parse_decl import parse
@@ -54,3 +56,15 @@ def test_a_placement_new_of_an_object_reads_as_it_did_before() -> None:
     assert not found.braces
     assert found.args == []
     assert found.place is not None
+
+
+def test_a_placement_new_of_an_array_writes_the_items_of_a_librarys_own_array() -> None:
+    """A field's entry holds its ``std::array``, and the placement new writes into that
+    array rather than into a copy of it: the library's array keeps its items where they
+    are, so each item is given the value it takes."""
+    from pycxx.runtime.objects import construct_array_into
+    from pycxx.std.containers import std
+
+    held = std.array["uint8_t", 4]()
+    construct_array_into(held, np.asarray([0, 1, 2, 3], np.uint8))
+    assert list(held) == [0, 1, 2, 3]

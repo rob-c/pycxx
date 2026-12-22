@@ -180,11 +180,54 @@ def copied(buffer: Any, source: Any, count: Any, offset: Any = 0) -> Any:
         # A cell: the bitwise copy of the source's bytes, as memcpy of a value makes.
         buffer.value = _bits_into(buffer, source, count)
         return buffer
-    text = str(source)[: int(count)]
+    data = memory_bytes(source)[: int(count)]
+    if not isinstance(buffer, np.ndarray) and _item_memory(buffer):
+        # A library's fixed-size array - what a field's entry holds - is its items where
+        # they are, so the bytes go in one item at a time rather than into a copy.
+        _written_items(buffer, data, int(offset))
+        return buffer
     if not isinstance(buffer, np.ndarray):
         kept = str(buffer)
-        return kept[: int(offset)] + text + kept[int(offset) + int(count):]
-    data = text.encode("latin-1", "replace")[: len(buffer) - int(offset)]
+        text = data.decode("latin-1", "replace")
+        return kept[: int(offset)] + text + kept[int(offset) + len(data):]
+    data = data[: len(buffer) - int(offset)]
     buffer[int(offset): int(offset) + len(data)] = np.frombuffer(
         data, dtype=np.uint8).astype(buffer.dtype)
     return buffer
+
+
+def memory_bytes(value: Any) -> bytes:
+    """The bytes a value of memory or text holds: a buffer's own array, or the one-for-one
+    text a ``str`` is.
+
+    A ``CharBuffer`` written from numbers keeps them as its items, with no text of its
+    own, and a library's fixed-size array keeps them in the width its type gives them;
+    both are the memory a ``memcpy`` reads.
+    """
+    if isinstance(value, str):
+        return value.encode("latin-1", "replace")
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    held = getattr(value, "value", value)  # a cell, whose value is the string it stands for
+    if isinstance(held, str):
+        return held.encode("latin-1", "replace")
+    tobytes = getattr(held, "tobytes", None)
+    if tobytes is not None:
+        return tobytes()  # a buffer's own bytes, whichever width the array was made of
+    dtype = getattr(held, "dtype", None)
+    if dtype is not None:
+        return np.asarray(list(held), dtype=dtype).tobytes()
+    return bytes(held)
+
+
+def _item_memory(value: Any) -> bool:
+    """Whether a value is memory held as items a store can write to, one at a time."""
+    return hasattr(value, "dtype") and hasattr(value, "__setitem__") and not hasattr(
+        value, "tobytes"
+    )
+
+
+def _written_items(buffer: Any, data: bytes, offset: int) -> None:
+    """``memcpy`` into a value that keeps its items where they are."""
+    for at, byte in enumerate(np.frombuffer(data, dtype=np.uint8).astype(buffer.dtype)):
+        buffer[offset + at] = byte

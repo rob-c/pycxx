@@ -415,3 +415,22 @@ def test_a_pointer_at_an_element_measures_its_way_back_along_the_array() -> None
     assert third.value == 3
     with pytest.raises(TypeError, match="within one array"):
         pointer_diff(third, "text")
+
+
+def test_a_buffer_written_from_numbers_gives_its_bytes_to_a_memcpy() -> None:
+    """A ``char[]`` built from the numbers ``0x00 0x01 0x02 0x03`` holds those bytes and no
+    text of its own: a ``memcpy`` of it reads them one for one, as the memory does."""
+    from pycxx.std.buffers import memory_bytes
+
+    assert memory_bytes(array("unsigned char", 4, [0, 1, 2, 3])) == b"\x00\x01\x02\x03"
+
+
+def test_a_memcpy_into_a_librarys_array_writes_its_items() -> None:
+    """The array a field's entry holds keeps its items where they are, so the bytes of a
+    ``memcpy`` go in one item at a time - into that array, not into a copy of it."""
+    from pycxx.std.buffers import copied
+    from pycxx.std.containers import std
+
+    held = std.array["uint8_t", 4]()
+    copied(held, array("unsigned char", 4, [110, 116, 112, 108]), 4, 0)
+    assert list(held) == [110, 116, 112, 108]

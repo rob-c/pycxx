@@ -310,9 +310,16 @@ def construct_array_into(pointer: Any, values: Any) -> Any:
     so the values go in one at a time, as many as were given.
     """
     target = _designated(pointer)
+    flat = values.reshape(-1) if isinstance(values, np.ndarray) else list(values)
     if isinstance(target, (np.ndarray, list)):
-        flat = values.reshape(-1) if isinstance(values, np.ndarray) else values
         target[: len(flat)] = flat
+        return values
+    assign = getattr(target, "assign", None)
+    if callable(assign) and not hasattr(target, "_assign"):
+        # A library's fixed-size array - a ``std::array`` a field's entry holds - keeps
+        # its items where they are: its own ``assign`` writes them one by one, where a
+        # slice of it would be a copy that writes nothing back.
+        assign(flat)
         return values
     return _store_through(pointer, values)
 
