@@ -190,6 +190,40 @@ def test_a_typed_test_suite_runs_for_the_types_it_is_instantiated_with(tmp_path,
     assert "[  PASSED  ] 4 tests." in out
 
 
+#: A typed test whose body reaches a static member through an alias of its fixture's - the
+#: ``TestFixture::Helper_t::kColumnType`` of a test that is run for each of its parameters.
+CHAINED = r"""
+#include <gtest/gtest.h>
+
+template <typename PodT, int ColumnT>
+struct Helper {
+   using Pod_t = PodT;
+   static constexpr int kColumnType = ColumnT;
+};
+
+template <typename HelperT>
+class Packing : public testing::Test {
+public:
+   using Helper_t = HelperT;
+};
+
+using PackingTypes = testing::Types<Helper<double, 20>, Helper<float, 16>>;
+TYPED_TEST_SUITE(Packing, PackingTypes);
+
+TYPED_TEST(Packing, Splits)
+{
+   EXPECT_EQ(TestFixture::Helper_t::kColumnType, 12 + sizeof(typename TestFixture::Helper_t::Pod_t));
+}
+"""
+
+
+def test_a_static_member_is_reached_through_an_alias_of_the_fixture(tmp_path, capsys) -> None:
+    assert run_program([_written(tmp_path, "chained_test.cxx", CHAINED)], use_cache=False) == 0
+    out = capsys.readouterr().out
+    assert "[       OK ] Packing/0.Splits" in out and "[       OK ] Packing/1.Splits" in out
+    assert "[  PASSED  ] 2 tests." in out
+
+
 def test_unordered_elements_are_matches_the_elements_in_any_order() -> None:
     from pycxx.runtime.gtest.matchers import UnorderedElementsAre
 

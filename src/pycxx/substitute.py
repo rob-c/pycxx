@@ -223,18 +223,38 @@ def _named(node: Name, bindings: Bindings) -> Node:
         return Name(node.where, parts, targs, node.rooted)
     if len(node.parts) == 1 and bound is not None and not isinstance(bound, CType):
         return as_literal(bound, node.where)
+    alias = _reached_alias(node, bindings) if len(node.parts) > 2 else None
+    if alias is not None:
+        return _typed_name(node, alias[0], targs, alias[1])
     if isinstance(bound, CType) and not bound.pointer:
         return _typed_name(node, bound, targs)
     return Name(node.where, list(node.parts), targs, node.rooted)
 
 
-def _typed_name(node: Name, bound: CType, targs: Any) -> Name:
+def _reached_alias(node: Name, bindings: Bindings) -> tuple[CType, int] | None:
+    """The longest run of ``node``'s leading parts that an alias of a class of this instance's
+    names, and how many parts that is - ``TestFixture::Helper_t`` of
+    ``TestFixture::Helper_t::kColumnType`` when ``TestFixture`` is one of the copy's own.
+
+    C++ looks in the class an alias is of and then reaches the member through the class it
+    answers, so ``TestFixture::Helper_t::kColumnType`` is a static member of the class
+    ``Helper_t`` is here. Every run is asked longest first, each one the whole of a name.
+    """
+    for size in range(len(node.parts) - 1, 1, -1):
+        bound = bindings.get("::".join(node.parts[:size]))
+        if isinstance(bound, CType) and not bound.pointer and bound.name:
+            return bound, size
+    return None
+
+
+def _typed_name(node: Name, bound: CType, targs: Any, used: int = 1) -> Name:
     """``T`` or ``T::member`` with ``T`` a type: the type's name - and its arguments, for
-    ``T(...)`` of a class template's instance not made yet."""
-    parts = [*bound.name.split("::"), *node.parts[1:]]
-    given = bound.args if len(node.parts) == 1 and bound.args else targs
+    ``T(...)`` of a class template's instance not made yet. ``used`` is how many of the
+    name's own leading parts ``bound`` was reached through."""
+    parts = [*bound.name.split("::"), *node.parts[used:]]
+    given = bound.args if len(node.parts) == used and bound.args else targs
     found = Name(node.where, parts, list(given) if given else None, node.rooted)
-    if len(node.parts) == 2 and bound.args:
+    if len(node.parts) == used + 1 and bound.args:
         found.scope_targs = list(bound.args)  # ``T::count`` of ``Box<int>``: its instance's
     return found
 
