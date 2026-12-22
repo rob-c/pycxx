@@ -47,6 +47,8 @@ from typing import cast as cast
 
 import numpy as np
 
+from pycxx.platform import active as _platform_active
+
 from . import bitset as _bitset
 from . import cells as _cells
 from . import filesystem as _filesystem
@@ -74,40 +76,12 @@ _ARRAY_TYPE = np.ndarray
 #: What ``find`` gives back when there is nothing to find: ``std::string::npos``.
 NPOS = 2**64 - 1
 
-#: Standard C++ numeric names and their NumPy storage.
-NUMBERS: dict[str, str] = {
-    "float": "float32",
-    "double": "float64",
-    "long double": "float64",
-    "char": "int8",
-    "signed char": "int8",
-    "int8_t": "int8",
-    "unsigned char": "uint8",
-    "uint8_t": "uint8",
-    "short": "int16",
-    "int16_t": "int16",
-    "unsigned short": "uint16",
-    "uint16_t": "uint16",
-    "int": "int32",
-    "int32_t": "int32",
-    "unsigned int": "uint32",
-    "unsigned": "uint32",
-    "uint32_t": "uint32",
-    "long": "int64",
-    "long long": "int64",
-    "int64_t": "int64",
-    "unsigned long": "uint64",
-    "unsigned long long": "uint64",
-    "uint64_t": "uint64",
-    "size_t": "uint64",
-    "ssize_t": "int64",
-    "ptrdiff_t": "int64",
-    "intptr_t": "int64",
-    "uintptr_t": "uint64",
-    "intmax_t": "int64",
-    "uintmax_t": "uint64",
-    "bool": "bool",
-}
+#: Standard C++ numeric names and their NumPy storage, as the platform in force has them -
+#: :mod:`pycxx.platform` is the authority, and a switch rewrites this table in place, so a
+#: container built after it stores its elements at the new platform's widths. On the
+#: reference platform a ``long`` is 64 bits; the fixed-width aliases are their widths on
+#: every platform, as they are spelled to be.
+NUMBERS: dict[str, str] = _platform_active().storages()
 
 #: The C++ name each NumPy type is printed with, as ROOT prints a vector's class.
 CPP_NAMES: dict[str, str] = {
@@ -168,6 +142,35 @@ def set_type_resolver(resolver: Callable[[str], type | None] | None) -> None:
     TYPE_RESOLVER = resolver
 
 
+#: Resolvers of layers above the one that installed :data:`TYPE_RESOLVER`, asked first and
+#: in the order they were installed: an interpreter's classes are not the library's, and it
+#: is loaded after the library installs the resolver that walks the library's names.
+ABOVE_RESOLVERS: list[Callable[[str], type | None]] = []
+
+
+def extend_type_resolver(resolver: Callable[[str], type | None]) -> None:
+    """One more resolver, asked before the one the library installed.
+
+    ``xrdroot.pyroot`` installs the resolver that walks ROOT's names, and the interpreter
+    above it declares classes of its own - ``ROOT::TestSupport::FileRaii`` is a name of a
+    unit test's environment and no class of the library - so a container of one of those is
+    typed only when the interpreter's resolver is asked too. The two are kept apart rather
+    than chained into one callable so that the order the two layers are imported in cannot
+    lose either of them.
+    """
+    if resolver not in ABOVE_RESOLVERS:
+        ABOVE_RESOLVERS.insert(0, resolver)
+
+
+def resolved_type(name: str) -> type | None:
+    """The class a declared element type names, asked of every resolver in turn."""
+    for resolver in (*ABOVE_RESOLVERS, *([TYPE_RESOLVER] if TYPE_RESOLVER is not None else [])):
+        found = resolver(name)
+        if found is not None:
+            return found
+    return None
+
+
 def _spelled(name: str) -> str:
     """A C++ type name with its ``std::`` and spare spaces taken out."""
     text = " ".join(name.replace("std::", "").split())
@@ -218,11 +221,11 @@ def _emplaced(text: str) -> Any:
 
 
 def _resolved_class(element: Any) -> Any:
-    """Resolve a declared opaque element through the caller's explicitly supplied adapter."""
+    """Resolve a declared opaque element through the callers' explicitly supplied adapters."""
     if not getattr(element, "opaque", False):
         return None
     # A host may reload its dictionaries between calls, replacing this class.
-    return TYPE_RESOLVER(str(element.__cpp_name__)) if TYPE_RESOLVER is not None else None
+    return resolved_type(str(element.__cpp_name__))
 
 
 def _templated(text: str) -> Any:
@@ -610,6 +613,29 @@ class _Typedef:
         return f"<std::{self.__cpp_name__} typedef>"
 
 
+class _PointerCast:
+    """``std::static_pointer_cast<T>(p)``: the pointer ``p``, seen as a ``T*``.
+
+    A cast between pointers to one object changes nothing of what a program can ask of the
+    answer: ``*cast`` and ``cast->member`` reach the object ``p`` points at, which is what
+    this kit holds a smart pointer as. So ``static_pointer_cast``, ``dynamic_pointer_cast``
+    and ``const_pointer_cast`` all answer the pointer they are handed, and the type the cast
+    names - ``static_pointer_cast<std::vector<float>>`` - is asked for and kept no further.
+    """
+
+    __slots__ = ()
+
+    def __getitem__(self, kind: Any) -> _PointerCast:
+        """The type the cast names, which decides nothing the answer differs by."""
+        return self
+
+    def __call__(self, value: Any = None) -> Any:
+        return value
+
+    def __repr__(self) -> str:
+        return "<std pointer cast>"
+
+
 class _Template:
     """``std.vector``: a class for each element type, by ``[...]`` or by ``(...)``.
 
@@ -753,10 +779,19 @@ def _ranged_vector(template: _Template, first: Any, last: Any) -> Any:
     return template[deduced(values) if plain else type(values[0]).__name__](values)
 
 
+def _bounds(dtype: Any) -> tuple[int, int, int] | None:
+    """An integer storage's wrap bounds - least, greatest and its width in bits - or ``None``
+    for a floating one, which NumPy keeps however wide the value (too large an infinity)."""
+    if dtype.kind not in "iu":
+        return None
+    info = np.iinfo(dtype)
+    return info.min, info.max, dtype.itemsize * 8
+
+
 class _Vector(_Container):
     """``std::vector`` of numbers: a NumPy array that grows by doubling, as C++'s does."""
 
-    __slots__ = ("_data", "_size")
+    __slots__ = ("_bounds", "_data", "_size")
     #: The element type, as NumPy calls it.
     dtype: np.dtype[Any] = np.dtype("float64")
     value_type = "double"
@@ -766,6 +801,7 @@ class _Vector(_Container):
 
     def __init__(self, *arguments: Any) -> None:
         self._data = np.zeros(0, dtype=self.dtype)
+        self._bounds = _bounds(self.dtype)
         self._size = 0
         if arguments:
             self._construct(*arguments)
@@ -779,10 +815,22 @@ class _Vector(_Container):
             self.assign(_ranged(first, rest))
 
     def _stored(self, value: Any) -> Any:
-        """A value as this vector keeps it: for a ``char``, the byte of the character it is."""
+        """A value as this vector keeps it: for a ``char``, the byte of the character it is;
+        a number wider than the platform's element wraps, as a C++ store to it does - a
+        64-bit Python int into a 32-bit platform's ``long``."""
         if self.chars and isinstance(value, str):
             return ord(value[0]) if value else 0
-        return value
+        bounds = self._bounds
+        if bounds is None or not isinstance(value, (int, float, np.integer, np.floating)):
+            return value
+        try:
+            plain = int(value)  # a float truncates toward zero, as C++ converts it
+        except (ValueError, OverflowError):
+            return value
+        if bounds[0] <= plain <= bounds[1]:
+            return value
+        bits = bounds[2]
+        return ((plain + 2 ** (bits - 1)) % 2**bits) - 2 ** (bits - 1)
 
     def _shown(self, value: Any) -> Any:
         """A stored element as a read of it gives it: a ``char``'s character, else the value."""
@@ -873,6 +921,15 @@ class _Vector(_Container):
             return False
         return bool(len(given) == self._size and np.array_equal(given, self._view()))
 
+    def __lt__(self, other: Any) -> bool:
+        """``v < w``: C++'s ``std::lexicographical_compare``, the first element that differs
+        deciding and a shorter prefix the lesser - so a ``std::sort`` of a
+        ``vector<vector<int>>`` has an order to sort by, as a translated macro's does."""
+        try:
+            return list(self) < list(other)
+        except TypeError:
+            return NotImplemented
+
     def __hash__(self) -> int:
         """What a hashed container hashing this one computes: the same read ``__eq__`` compares,
         so two sequences ``==`` says are equal hash the same. A number hashes as its value;
@@ -919,7 +976,7 @@ class _Vector(_Container):
         size = self._size
         if size >= len(self._data):
             self._room(size + 1)
-        self._data[size] = self._stored(value) if self.chars else value
+        self._data[size] = self._stored(value)
         self._size = size + 1
 
     def __iadd__(self, values: Any) -> Any:
@@ -929,7 +986,14 @@ class _Vector(_Container):
             self.push_back(value)
         return self
 
-    emplace_back = push_back
+    def emplace_back(self, value: Any) -> Any:
+        """``emplace_back(value)``: the element added, as C++ hands its reference back.
+
+        A macro takes it as a reference - ``auto &last = v.emplace_back(x)`` - so the
+        value just placed is what comes back, which for a number is the stored one.
+        """
+        self.push_back(value)
+        return self._shown(self._data[self._size - 1].item())
 
     def pop_back(self) -> None:
         self._checked(-1)
@@ -1041,13 +1105,18 @@ class _Vector(_Container):
 def reinterpreted(held: Any, kind: str, offset: Any = 0) -> Any:
     """``reinterpret_cast<float*>(pool.data() + 64)``: the bytes from there on, seen as numbers.
 
-    The view is into the same memory, so what is written through it is in the pool. Anything
-    but a vector or an array of numbers is handed back: an object is itself whatever the type
-    of the pointer to it.
+    The view is into the same memory, so what is written through it is in the pool. Bytes - a
+    page's raw memory, which a ``void *`` stands for - are read as the numbers they are laid
+    out as, and writable ones are written through. Anything else is handed back: an object is
+    itself whatever the type of the pointer to it.
     """
     block = held._data[: held._size] if isinstance(held, _Vector) else held
+    if isinstance(block, (bytearray, bytes, memoryview)):
+        block = np.frombuffer(block, dtype=np.uint8)
     if not isinstance(block, np.ndarray) or kind not in NUMBERS:
         return held
+    if block.itemsize == 0:  # an empty buffer has no width to step in
+        return block
     dtype = np.dtype(NUMBERS[kind])
     raw = np.asarray(block).view(np.uint8)[int(offset) * block.itemsize :]
     return raw[: len(raw) - len(raw) % dtype.itemsize].view(dtype)
@@ -1166,6 +1235,15 @@ class _ObjectVector(_Container):
         except TypeError:
             return False
 
+    def __lt__(self, other: Any) -> bool:
+        """``v < w`` of two vectors of objects: C++'s ``std::lexicographical_compare`` over
+        the elements, which orders two of these exactly when it orders their elements - a
+        vector of ``int``s, and not one of a class that has no ``<``."""
+        try:
+            return self._items < list(other)
+        except TypeError:
+            return NotImplemented
+
     def __hash__(self) -> int:
         """The items hashed one by one - the same elements ``__eq__`` compares - so that a
         hashed container can hold this one as an element."""
@@ -1180,17 +1258,22 @@ class _ObjectVector(_Container):
             self.push_back(value)
         return self
 
-    def emplace_back(self, *args: Any) -> None:
+    def emplace_back(self, *args: Any) -> Any:
         """``emplace_back(args...)``: an element made of ``args`` - a thread started from a
-        function, a four-vector of its components - or the one value given."""
+        function, a four-vector of its components - or the one value given.
+
+        C++ answers the element's reference, and a macro takes it as one - ``auto &guard =
+        guards.emplace_back(name)`` - so the very object the vector now holds is returned.
+        """
         made = getattr(self.element, "emplaced", None) or _resolved_class(self.element)
         if made is not None and not (len(args) == 1 and isinstance(args[0], made)):
             self._items.append(made(*args))
-            return
+            return self._items[-1]
         if len(args) != 1:
             self._items.append(self.element(*args))
-            return
+            return self._items[-1]
         self.push_back(*args)
+        return self._items[-1]
 
     def pop_back(self) -> None:
         self._items.pop()
@@ -1493,6 +1576,18 @@ class _Pair(_Container):
     def __repr__(self) -> str:
         return f"<{self.__cpp_name__} ({self.first!r}, {self.second!r})>"
 
+    def assign(self, value: Any) -> None:
+        """``p = {a, b}`` and ``p = q``: the two members filled, as ``operator=`` fills them.
+
+        A pair is an object - one a macro takes a reference to, or reaches through a
+        pointer - so C++ assigns into the pair the name stands for rather than making
+        another, and both members are converted to the pair's own two types.
+        """
+        one, two = self.kinds
+        first, second = value
+        self.first = _element(one, first)
+        self.second = _element(two, second)
+
     def __iter__(self) -> Iterator[Any]:
         return iter((self.first, self.second))
 
@@ -1565,6 +1660,11 @@ class _Map(_Container):
         if items is not None:
             pairs = items.items() if isinstance(items, dict) else items
             for key, value in pairs:
+                # A braced list is C++'s ``map(initializer_list)``, which *inserts* each pair:
+                # a key written twice keeps the value it was first given, where ``m[k] = v``
+                # replaces it. ``std::map<int,std::string> m{{0,"a"},{0,"b"}}`` holds ``a``.
+                if self._key(key) in self._items:
+                    continue
                 self[key] = value
 
     def _key(self, key: Any) -> Any:
@@ -1641,10 +1741,15 @@ class _Map(_Container):
         answers with an iterator and this one with what a program writes an ``if`` on."""
         return key in self
 
-    def insert(self, pair: Any) -> None:
+    def insert(self, pair: Any) -> _MapRange:
+        """``insert(pair)``: the element put in where its key belongs, or the one already
+        there left as it is - and the ``pair<iterator, bool>`` C++ answers with, the place
+        it is at and whether the key was new, which a loop counting what it inserted asks."""
         key, value = pair
-        if key not in self:
+        fresh = key not in self
+        if fresh:
             self[key] = value
+        return _MapRange(self.find(key), fresh)
 
     def insert_or_assign(self, key: Any, value: Any) -> None:
         """``insert_or_assign(key, value)``: the value put in whether or not the key was
@@ -1736,8 +1841,9 @@ class _Map(_Container):
 
 
 class _MapRange:
-    """``std::pair<map::iterator, map::iterator>``: what ``equal_range`` gives back - two
-    iterators, read by the members a pair's are, ``first`` and ``second``."""
+    """``std::pair`` of two things a map answers with: the two iterators of ``equal_range``,
+    or ``insert``'s iterator and whether its key was new - read by the members a pair's are,
+    ``first`` and ``second``."""
 
     __slots__ = ("first", "second")
 
@@ -1941,15 +2047,207 @@ class _Set(_Container):
         """The elements, hashed without an order - the same tally ``__eq__`` compares."""
         return hash(frozenset(self._items))
 
+    def _lexicographical(self, other: object) -> int | None:
+        """How this set compares with ``other`` as a sequence, or ``None`` for another kind.
+
+        C++ gives every standard container ``operator<``: the elements in order, compared
+        one with the next and the first difference deciding, and the shorter of two equal
+        prefixes the lesser - ``std::set<std::set<char>>`` holds sets, so it is their
+        ``<`` that orders it, and a set of its own holds none.
+        """
+        if not isinstance(other, _Set):
+            return None
+        mine, theirs = self._ordered(), other._ordered()
+        for one, two in zip(mine, theirs, strict=False):
+            if one == two:
+                continue
+            return -1 if one < two else 1
+        return (len(mine) > len(theirs)) - (len(mine) < len(theirs))
+
+    def __lt__(self, other: object) -> bool:
+        """``a < b``: lexicographically, as C++'s ``operator<`` of two sets compares them."""
+        found = self._lexicographical(other)
+        if found is None:
+            return NotImplemented
+        return found < 0
+
+    def __le__(self, other: object) -> bool:
+        """``a <= b``: lexicographically, as C++'s ``operator<=`` of two sets compares them."""
+        found = self._lexicographical(other)
+        if found is None:
+            return NotImplemented
+        return found <= 0
+
+    def __gt__(self, other: object) -> bool:
+        """``a > b``: lexicographically, as C++'s ``operator>`` of two sets compares them."""
+        found = self._lexicographical(other)
+        if found is None:
+            return NotImplemented
+        return found > 0
+
+    def __ge__(self, other: object) -> bool:
+        """``a >= b``: lexicographically, as C++'s ``operator>=`` of two sets compares them."""
+        found = self._lexicographical(other)
+        if found is None:
+            return NotImplemented
+        return found >= 0
+
+
+class _ObjectSet(_Set):
+    """``std::set`` of a class's objects: a list, keyed by the class's own ``==`` and ``<``.
+
+    C++ asks an ordered set for no hash - it is the ``operator<`` the class declares, and an
+    element already held is the one ``==`` calls equal - where a Python set hashes its
+    elements and a translated ``operator==`` leaves the class unhashable, as Python's own
+    rule has it.  The elements are kept in an order of that ``<``, so iteration is the
+    order a ``std::set`` promises, and no hash is asked of any of them.
+    """
+
+    __slots__ = ()
+
+    def __init__(self, items: Any = None) -> None:
+        self._items: list[Any] = []
+        for item in items if items is not None else ():
+            self.insert(item)
+
+    def _at(self, value: Any) -> int | None:
+        """Where the element equal to ``value`` is, or ``None`` - what a set's lookup asks."""
+        held = self._value(value)
+        return next((at for at, other in enumerate(self._items) if other == held), None)
+
+    def __contains__(self, value: Any) -> bool:
+        return self._at(value) is not None
+
+    def insert(self, value: Any) -> None:
+        held = _held(self.kind, self._value(value))
+        if self._at(held) is None:
+            self._items.append(held)
+
+    def erase(self, value: Any) -> int:
+        """``erase(value)``: whether it was there, taken out - one entry, as a set holds one."""
+        at = self._at(value)
+        if at is None:
+            return 0
+        del self._items[at]
+        return 1
+
+    def count(self, value: Any) -> int:
+        return int(self._at(value) is not None)
+
+    def _ordered(self) -> list[Any]:
+        """The elements in the ``<`` order the class declares."""
+        return sorted(self._items)
+
+    def _tally(self) -> dict[Any, int]:
+        return dict.fromkeys(range(len(self._items)), 1)
+
+    def __eq__(self, other: object) -> bool:
+        """``a == b``: the same elements, compared by the class's own ``==`` - an order the
+        ``<`` gives is compared by walking the two, since one may be ``<``-equal and not
+        ``==``-equal, as C++ allows."""
+        if not isinstance(other, _Set):
+            return NotImplemented
+        mine = self._ordered()
+        theirs = other._ordered()
+        if len(mine) != len(theirs):
+            return False
+        pairs = zip(mine, theirs, strict=False)
+        return all(one == two or not (one < two or two < one) for one, two in pairs)
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class _ObjectMultiset(_ObjectSet):
+    """``std::multiset`` of a class's objects: every insertion kept, and counted by ``==``."""
+
+    __slots__ = ("_counts",)
+
+    def __init__(self, items: Any = None) -> None:
+        self._items: list[Any] = []
+        self._counts: list[int] = []
+        for item in items if items is not None else ():
+            self.insert(item)
+
+    def __len__(self) -> int:
+        return sum(self._counts)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._flat())
+
+    def __bool__(self) -> bool:
+        return bool(self._items)
+
+    def size(self) -> int:
+        return len(self)
+
+    def empty(self) -> bool:
+        return not self._items
+
+    def clear(self) -> None:
+        self._items.clear()
+        self._counts.clear()
+
+    def _flat(self) -> list[Any]:
+        return [value for value, count in zip(self._items, self._counts, strict=True)
+                for _ in range(count)]
+
+    def _ordered(self) -> list[Any]:
+        """The copies in order, as many as there are of each - what an iterator steps over."""
+        pairs = sorted(zip(self._items, self._counts, strict=True), key=lambda pair: pair[0])
+        return [value for value, count in pairs for _ in range(count)]
+
+    def insert(self, value: Any) -> None:
+        held = _held(self.kind, self._value(value))
+        at = self._at(held)
+        if at is None:
+            self._items.append(held)
+            self._counts.append(1)
+            return
+        self._counts[at] += 1
+
+    def count(self, value: Any) -> int:
+        at = self._at(value)
+        return 0 if at is None else self._counts[at]
+
+    def erase(self, value: Any) -> int:
+        """``erase(value)``: how many copies were taken out - every one of them, as C++ does."""
+        at = self._at(value)
+        if at is None:
+            return 0
+        found = self._counts.pop(at)
+        del self._items[at]
+        return found
+
+    def _tally(self) -> dict[Any, int]:
+        return dict(enumerate(self._counts))
+
+    def __eq__(self, other: object) -> bool:
+        """``a == b``: the same copies in the same order, which for a multiset is the ``<``
+        order C++ keeps its elements in - not the order they were inserted in, which two
+        multisets holding the same elements may disagree about."""
+        if not isinstance(other, _Set):
+            return NotImplemented
+        mine, theirs = self._ordered(), other._ordered()
+        if len(mine) != len(theirs):
+            return False
+        pairs = zip(mine, theirs, strict=False)
+        return all(one == two or not (one < two or two < one) for one, two in pairs)
+
+    __hash__ = None  # type: ignore[assignment]
+
 
 def _set_class(kind: Any) -> type:
     name = f"set<{cpp_name(kind)}>"
     members: dict[str, Any] = {"kind": kind, "value_type": cpp_name(kind), "__cpp_name__": name}
+    base: type = _Set
     if not isinstance(kind, np.dtype):
         #: The element a class-valued set holds, as a vector's class holds one - what a
         #: complex of it is read from, and what a branch of it writes the records of.
         members["element"] = kind
-    return type(name, (_Set,), {"__slots__": (), **members})
+        #: A class's objects are keyed by the class's own ``==``: a translated
+        #: ``operator==`` leaves the class unhashable, and C++ asks an ordered set for none.
+        base = _ObjectSet
+    return type(name, (base,), {"__slots__": (), **members})
 
 
 class _Multiset(_Set):
@@ -2018,9 +2316,11 @@ class _Multiset(_Set):
 def _multiset_class(kind: Any) -> type:
     name = f"multiset<{cpp_name(kind)}>"
     members: dict[str, Any] = {"kind": kind, "value_type": cpp_name(kind), "__cpp_name__": name}
+    base: type = _Multiset
     if not isinstance(kind, np.dtype):
         members["element"] = kind
-    return type(name, (_Multiset,), {"__slots__": (), **members})
+        base = _ObjectMultiset
+    return type(name, (base,), {"__slots__": (), **members})
 
 
 #: The templates, by the name C++ gives each.
@@ -2184,6 +2484,15 @@ def _hashed_tally(self: Any) -> list[Any]:
     return sorted(items) if _ordered_by_less(items) else items
 
 
+def _hashed_copies(self: Any) -> list[Any]:
+    """The copies a multiset of a class's objects holds, in the order the hash table keeps
+    them - or the ``<`` order, when the class orders itself. An unordered multiset holds
+    each element as often as it was inserted, so what it is compared by is every copy, not
+    the distinct elements its ``_items`` names."""
+    items = self._flat()
+    return sorted(items) if _ordered_by_less(items) else items
+
+
 def _ordered_by_less(items: list[Any]) -> bool:
     """Do these elements order themselves - a ``<`` their own kind defines, as a number's, a
     string's and a ROOT object's do, and a container of objects does not?  The elements of
@@ -2191,7 +2500,22 @@ def _ordered_by_less(items: list[Any]) -> bool:
     kind's bases wrote, and none that only ``object``'s is."""
     if not items:
         return False
-    return any("__lt__" in vars(kind) for kind in type(items[0]).__mro__[:-1])
+    return _orders(type(items[0]))
+
+
+def _orders(kind: type) -> bool:
+    """Does a kind compare with a ``<`` of its own - one its bases wrote, and none that only
+    ``object``'s is?
+
+    A vector's ``<`` is C++'s ``lexicographical_compare`` of what it holds, so it orders a
+    sequence of numbers and not one of classes with no ``<``: the answer for a container is
+    the answer for its element type, which is what an ordered set of vectors is sorted by.
+    """
+    if issubclass(kind, _ObjectVector):
+        return _orders(kind.element)
+    return issubclass(kind, _Vector) or any(
+        "__lt__" in vars(base) for base in kind.__mro__[:-1]
+    )
 
 
 def _renamed(word: str, build: Callable[..., type]) -> Callable[..., type]:
@@ -2206,6 +2530,10 @@ def _renamed(word: str, build: Callable[..., type]) -> Callable[..., type]:
         members: dict[str, Any] = {"__slots__": (), "__cpp_name__": name}
         if issubclass(base, _Multiset):
             members["_flat"] = _hashed_tally
+        elif issubclass(base, _ObjectMultiset):
+            # A multiset of a class's objects keeps a count beside each distinct element, so
+            # the copies are what it holds - the distinct elements are not all of them.
+            members["_ordered"] = _hashed_copies
         elif issubclass(base, _Set):
             members["_ordered"] = _hashed_elements
         return type(name, (base,), members)
@@ -2772,6 +3100,71 @@ def _next_permutation(first: Any, last: Any) -> bool:
     return next_permutation_range(*_range_span(first, last, "next_permutation"))
 
 
+def _write_place(out: Any, name: str) -> tuple[Any, int]:
+    """The container an algorithm writes through the output iterator ``out``, and where.
+
+    C++ hands an algorithm a place in a container to store its answers at, and the
+    container - not a copy of the elements from there on - is what it needs, so that what
+    it stores is what the program then reads.
+    """
+    if isinstance(out, _VectorIterator):
+        return out._owner, out._position
+    raise TypeError(f"std::{name}() writes through an iterator xrdroot cannot follow back to "
+                    "its container; give it the begin() of a vector.")
+
+
+def _sample(first: Any, last: Any, out: Any, wanted: Any, engine: Any) -> Any:
+    """``std::sample(first, last, out, n, g)``: ``n`` of the range's elements, as libc++ draws.
+
+    libc++ walks a forward range - which is what a vector's random-access iterator arrives
+    as, the narrower category converting - keeping each element when a
+    ``uniform_int_distribution`` over what is still unsampled lands below the count left
+    to take. A ``n`` larger than the range keeps every element.
+    """
+    from .random import uniform_int_distribution
+
+    owner, start, stop = _range_span(first, last, "sample")
+    at = int(start)
+    unsampled = (len(owner) if stop is None else int(stop)) - at
+    left = taken = min(int(wanted), unsampled)
+    write, where = _write_place(out, "sample")
+    while left:
+        unsampled -= 1
+        if int(uniform_int_distribution(0, unsampled)(engine)) < left:
+            write[where] = owner[at]
+            where, left = where + 1, left - 1
+        at += 1
+    return out + taken
+
+
+def _adjacent_difference(first: Any, last: Any, out: Any) -> Any:
+    """``std::adjacent_difference(first, last, out)``: the first element, then each step.
+
+    C++'s algorithm reads the element before the one it writes, so an output that is the
+    range itself - ``adjacent_difference(v.begin(), v.end(), v.begin())`` - is the idiom
+    that differences a vector in place, and every element is read before it is overwritten.
+    """
+    owner, start, stop = _range_span(first, last, "adjacent_difference")
+    values = [owner[at] for at in range(int(start), len(owner) if stop is None else int(stop))]
+    write, where = _write_place(out, "adjacent_difference")
+    if values:
+        write[where] = values[0]
+    for offset in range(1, len(values)):
+        write[where + offset] = values[offset] - values[offset - 1]
+    return out + len(values)
+
+
+def _back_inserter(container: Any) -> Any:
+    """``std::back_inserter(v)``: ``v`` itself, which the emitter appends to.
+
+    An insert iterator names the container it grows rather than a place inside it, and the
+    translator writes ``std::copy(..., std::back_inserter(v))`` as a copy into ``v``'s end
+    - see :func:`xrdroot.pycxx.std.strings.transformed` - so the value a macro that hands
+    one on evaluates to is the container.
+    """
+    return container
+
+
 class _Comparator:
     """``std::less<T>`` and its kin: a comparison a container or an algorithm is handed.
 
@@ -3090,11 +3483,13 @@ class _Namespace:
     #: ``std::span<T>``: a view of what it was handed, indexed in place.
     span = _Span
     mt19937 = _random.mt19937
+    random_device = _random.random_device
     default_random_engine = _random.default_random_engine
     normal_distribution = _random.normal_distribution
     uniform_real_distribution = _random.uniform_real_distribution
     uniform_int_distribution = _random.uniform_int_distribution
     exponential_distribution = _random.exponential_distribution
+    bernoulli_distribution = _random.bernoulli_distribution
     poisson_distribution = _random.poisson_distribution
     string = string
     wstring = string
@@ -3237,6 +3632,9 @@ class _Namespace:
     fill = staticmethod(_fill)
     generate = staticmethod(_generate)
     next_permutation = staticmethod(_next_permutation)
+    sample = staticmethod(_sample)
+    adjacent_difference = staticmethod(_adjacent_difference)
+    back_inserter = staticmethod(_back_inserter)
 
     def __repr__(self) -> str:
         return "<namespace std>"
@@ -3254,6 +3652,12 @@ class _Namespace:
         return value
 
     forward = staticmethod(_stdlib.forward)
+
+    #: ``std::static_pointer_cast<T>(p)`` and its two kin: the pointer itself, since a
+    #: pointer here is the object it points at.
+    static_pointer_cast = _PointerCast()
+    dynamic_pointer_cast = _PointerCast()
+    const_pointer_cast = _PointerCast()
 
     def __getattr__(self, name: str) -> Any:
         """The streams' other names - ``std.ostream``, ``std.ostringstream``, ``std.setw`` -

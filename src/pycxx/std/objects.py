@@ -34,6 +34,8 @@ from .valuecopy import value_copy as value_copy
 
 __all__ = [
     "AN_OBJECT",
+    "CTextArray",
+    "c_text",
     "array",
     "moved_in",
     "shared_from",
@@ -73,6 +75,8 @@ __all__ = [
     "upper_bound_range",
     "binary_search_range",
     "remove_range",
+    "remove_if_range",
+    "removed_text",
     "stepped_iterator",
     "unique_range",
     "clamp",
@@ -85,6 +89,8 @@ __all__ = [
     "pointee",
     "preinc",
     "postinc",
+    "poststep",
+    "prestep",
     "INTEGRAL",
     "REAL",
 ]
@@ -119,6 +125,29 @@ DTYPES = {
     "float": np.float32,
     "double": np.float64,
     "long double": np.float64,
+    # The ``<cstdint>`` spellings, which a macro declares a variable with just as readily -
+    # and ROOT's own tests do - so the bytes of one are read at the width it names.
+    "std::int8_t": np.int8,
+    "std::uint8_t": np.uint8,
+    "std::int16_t": np.int16,
+    "std::uint16_t": np.uint16,
+    "std::int32_t": np.int32,
+    "std::uint32_t": np.uint32,
+    "std::int64_t": np.int64,
+    "std::uint64_t": np.uint64,
+    "int8_t": np.int8,
+    "uint8_t": np.uint8,
+    "int16_t": np.int16,
+    "uint16_t": np.uint16,
+    "int32_t": np.int32,
+    "uint32_t": np.uint32,
+    "int64_t": np.int64,
+    "uint64_t": np.uint64,
+    "std::size_t": np.uint64,
+    "size_t": np.uint64,
+    # ``std::byte`` is an enumeration of ``unsigned char``: its array is the memory a
+    # page sink fills, one byte an element, and not a list of objects.
+    "std::byte": np.uint8,
 }
 
 
@@ -595,6 +624,15 @@ def _first(candidates: list[Candidate]) -> Candidate | None:
 
 
 def _fits(value: Any, kind: Any) -> bool:
+    """Does ``value`` fit the kind its parameter is?
+
+    A cell, or a pointer at an element, is handed over where C++ passes a reference: what
+    the dispatcher ranks is the number it holds, since ``rollover(ev, value)`` of a ``T &``
+    argument is the same call whether the cell holds a ``float`` or an ``int`` - and only
+    the candidate taking that number is the one C++ chooses.
+    """
+    if isinstance(value, (Cell, ItemRef)):
+        value = value.value
     return kind is None or isinstance(value, kind)
 
 
@@ -745,9 +783,14 @@ class Pair:
     def __iter__(self) -> Iterator[Any]:
         return iter((self.first, self.second))
 
+    def assign(self, value: Any) -> None:
+        """``p = {a, b}`` and ``p = q``: the two members filled, as C++'s ``operator=`` fills
+        them. A pair is an object, so a reference or a pointer names the one pair that a
+        store fills rather than a name Python could rebind."""
+        self.first, self.second = value
+
     def __repr__(self) -> str:
         return f"Pair({self.first!r}, {self.second!r})"
-
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Pair) and tuple(self) == tuple(other)
 
@@ -782,8 +825,12 @@ def _walked(container: Any) -> Iterator[Any]:
 
 def sort_range(
     container: Any, start: int, stop: Any, less: Callable[..., Any] | None = None
-) -> None:
-    """``std::sort(begin, end[, less])`` over ``container[start:stop]``, in place."""
+) -> Any:
+    """``std::sort(begin, end[, less])`` over ``container[start:stop]``, in place.
+
+    A ``std::string`` is Python's ``str``, which no write reaches in place, so the
+    sorted text is given back for the variable to keep instead.
+    """
     end = len(container) if stop is None else int(stop)
     values = list(container[start:end])
     if less is None:
@@ -792,7 +839,10 @@ def sort_range(
         import functools
 
         values.sort(key=functools.cmp_to_key(_comparison(less)))
+    if isinstance(container, str):
+        return container[:start] + "".join(values) + container[end:]
     container[start:end] = values
+    return container
 
 
 def replace_range(
@@ -863,10 +913,15 @@ def sorted_range(
     return all(not less(later, earlier) for earlier, later in itertools.pairwise(values))
 
 
-def reverse_range(container: Any, start: int, stop: Any) -> None:
-    """``std::reverse(begin, end)``, in place."""
+def reverse_range(container: Any, start: int, stop: Any) -> Any:
+    """``std::reverse(begin, end)``, in place - and given back, as :func:`sort_range` is,
+    since a ``std::string`` is Python's ``str`` and no write reaches one in place."""
     end = len(container) if stop is None else int(stop)
-    container[start:end] = list(container[start:end])[::-1]
+    values = list(container[start:end])[::-1]
+    if isinstance(container, str):
+        return container[:start] + "".join(values) + container[end:]
+    container[start:end] = values
+    return container
 
 
 def equal_ranges(
@@ -886,9 +941,37 @@ def equal_ranges(
     return all(equal(one, two) for one, two in zip(left, right, strict=False))
 
 
+class CTextArray(str):
+    """A ``const char x[] = "..."``: the characters, and the array C++ made of them.
+
+    C++ sizes an array by its extent, and the extent of a character array initialised from a
+    string literal is the literal's length **and its terminating NUL** - which a Python
+    ``str`` does not carry, so ``std::size(kBytes) - 1`` is one short of the bytes a file of
+    that array holds. The extent is kept beside the text, and the text stays the text: it is
+    what every concatenation, comparison and stream of it already was.
+    """
+
+    __slots__ = ("extent",)
+
+    def __new__(cls, text: str, extent: int | None = None) -> CTextArray:
+        made: CTextArray = super().__new__(cls, text)
+        made.extent = len(text) + 1 if extent is None else int(extent)
+        return made
+
+
+def c_text(text: str, extent: int | None = None) -> CTextArray:
+    """A character array's literal: the text, and the extent of the array it initialises."""
+    return CTextArray(text, extent)
+
+
 def size_of(container: Any) -> int:
-    """``std::size(x)``: how many elements a container, an array or a string holds."""
-    return len(container)
+    """``std::size(x)``: how many elements a container, an array or a string holds.
+
+    An array of characters counts the NUL that ends it, since that is an element of it;
+    a string counts its characters, which is what ``std::size(std::string)`` answers.
+    """
+    extent = getattr(container, "extent", None)
+    return len(container) if extent is None else int(extent)
 
 
 def generate_range(container: Any, start: int, stop: Any, generate: Callable[[], Any]) -> None:
@@ -901,21 +984,22 @@ def generate_range(container: Any, start: int, stop: Any, generate: Callable[[],
 def shuffle_range(
     container: Any, start: int, stop: Any, engine: Any = None
 ) -> None:
-    """``std::shuffle(begin, end, g)``: each element swapped with one drawn before it.
+    """``std::shuffle(begin, end, g)``: each element swapped with a place from there on.
 
-    The engine is the one the macro named - ``std::default_random_engine`` when it gave
-    none, which C++ has no overload for but a shuffle without one plainly means - and
-    each step draws one word and scales it into ``[0, i]``, as
-    ``std::uniform_int_distribution`` does over that engine's own range.
+    libc++ walks the range from its start - the standard's shuffle after LWG 2701 - and
+    swaps element ``i`` with the one ``i + d`` places on, ``d`` drawn from a
+    ``uniform_int_distribution`` over the places left. The engine is the one the macro
+    named, ``std::default_random_engine`` when it gave none, which C++ has no overload for
+    but a shuffle without one plainly means.
     """
-    from .random import default_random_engine
+    from .random import default_random_engine, uniform_int_distribution
 
     spread = default_random_engine() if engine is None else engine
-    low, span = int(spread.min()), int(spread.max()) - int(spread.min()) + 1
     end = len(container) if stop is None else int(stop)
-    for at in range(end - 1, start, -1):
-        chosen = start + int((float(spread()) - low) / span * (at - start + 1))
-        container[at], container[chosen] = container[chosen], container[at]
+    for at in range(start, end - 1):
+        chosen = at + int(uniform_int_distribution(0, end - 1 - at)(spread))
+        if chosen != at:
+            container[at], container[chosen] = container[chosen], container[at]
 
 
 def next_permutation_range(container: Any, start: int, stop: Any) -> bool:
@@ -978,11 +1062,23 @@ def throw(value: Any = None) -> Any:
     raise CppException(value)
 
 
+#: What a ``dict``'s ``get`` is: its own, taking a key with a default - no smart pointer's,
+#: which takes nothing and is the object the pointer holds.
+_OWN_GET = (dict, list, tuple, str, bytes, set, frozenset)
+
+
 def pointee(pointer: Any, name: str) -> Any:
     """``p.release()`` or ``p.get()`` when the type of ``p`` was not known: the object's own
-    method if it has one, else the object - which is what a smart pointer holds here."""
+    method if it has one, else the object - which is what a smart pointer holds here.
+
+    A record a library hands back is Python's own ``dict``, whose ``get(key, default)`` is
+    nothing like the pointer's: what ``GetPtr<void>()`` answers is the object itself, and
+    ``.get()`` of it is that object, as it is for anything with no ``get`` of its own.
+    """
     method = getattr(pointer, name, None)
-    return method() if callable(method) else pointer
+    if callable(method) and not isinstance(pointer, _OWN_GET):
+        return method()
+    return pointer
 
 
 def preinc(ref: Any, delta: Any) -> Any:
@@ -995,6 +1091,20 @@ def postinc(ref: Any, delta: Any) -> Any:
     """``x++`` of something held by reference: add and store, give back the old value."""
     old = ref.value
     ref.value = old + delta
+    return old
+
+
+def prestep(ref: Any) -> Any:
+    """``++p`` of a pointer into an array held by reference: the view one element on."""
+    ref.value = ref.value[1:]
+    return ref.value
+
+
+def poststep(ref: Any) -> Any:
+    """``p++`` of a pointer into an array held by reference: one element on, the old view
+    given back - C++'s iterator over a collection walks its characters that way."""
+    old = ref.value
+    ref.value = old[1:]
     return old
 
 
@@ -1177,6 +1287,31 @@ def remove_range(container: Any, start: Any, stop: Any, value: Any) -> int:
     return kept
 
 
+def remove_if_range(container: Any, start: Any, stop: Any, predicate: Any) -> int:
+    """``std::remove_if(begin, end, pred)``: the elements ``pred`` holds of compacted away and
+    the range's new length answered - in place as ``std::remove`` compacts, since the two are
+    one algorithm of libc++'s with a value or a test to keep by.
+    """
+    end = len(container) if stop is None else int(stop)
+    kept = int(start)
+    for index in range(int(start), end):
+        if not predicate(container[index]):
+            container[kept] = container[index]
+            kept += 1
+    return kept
+
+
+def removed_text(text: Any, test: Any) -> str:
+    """``std::remove_if`` over the whole of a ``std::string``, as the text it leaves.
+
+    A string here is Python's ``str``, which no compaction reaches in place, so the one way
+    to write ``s.erase(remove_if(s.begin(), s.end(), test), s.end())`` is the string the
+    idiom makes of it: the characters the test holds of taken out. ``test`` is given the
+    character as C++'s ``char`` is - the number, as ``<cctype>``'s questions are asked.
+    """
+    return "".join(char for char in str(text) if not test(ord(char)))
+
+
 def unique_range(container: Any, start: Any, stop: Any) -> int:
     """``std::unique(begin, end)``: each equal-to-its- neighbour compacted away, and the
     range's new length answered - in place, as C++'s compaction is."""
@@ -1228,6 +1363,11 @@ class Position:
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Position):
             return self.container is other.container and self.at == other.at
+        owner = getattr(other, "_owner", None)
+        if owner is not None:
+            # A container's own iterator - ``c.begin()``, ``c.end()``, and what ``++it``
+            # gives - names the same place this way: the container, and the index into it.
+            return self.container is owner and self.at == getattr(other, "_position", None)
         return self.at == other
 
     def __ne__(self, other: object) -> bool:

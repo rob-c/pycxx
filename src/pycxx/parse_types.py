@@ -22,6 +22,7 @@ from .cursor import Cursor as Cursor
 from .cursor import NoParse as NoParse
 from .dialect import active as active
 from .nodes import Literal as Literal
+from .nodes import Pack as Pack
 from .substitute import aliased as aliased
 
 __all__ = ["TypeParser", "Specifiers", "defaulted"]
@@ -33,9 +34,12 @@ QUALIFIERS = frozenset(
     __inline __restrict restrict _Complex""".split()
 )
 
-#: The words among those that say something the translation keeps.
+#: The words among those that say something the translation keeps. ``volatile`` is kept
+#: though nothing here has another thread: a type spelled with it is the type ``typeid``
+#: names and a field's type name is normalised from, where C++ writes it and the whole
+#: spelling - ``InnerCV<const volatile int>`` - is what ROOT's normaliser is asked about.
 KEPT = frozenset({"const", "constexpr", "consteval", "static", "thread_local",
-                  "virtual", "friend", "explicit", "extern", "inline"})
+                  "virtual", "friend", "explicit", "extern", "inline", "volatile"})
 
 #: The standard's containers, and how many of each one's template arguments say what it
 #: holds: the rest are arguments C++ supplies defaults for itself - an allocator, the
@@ -88,6 +92,21 @@ def _qualified_id(words: list[Any]) -> str:
     if not words or len(words) % 2 == 0 or any(word.kind != "id" for word in names):
         return ""
     return "::".join(word.text for word in names) if all(j.is_("::") for j in joins) else ""
+
+
+def _member_chain(named: str, cursor: TypeParser) -> str:
+    """``decltype(h)::Value_t``: ``h::Value_t``, the member of what ``decltype`` names.
+
+    A member spelled with its own template arguments, ``::template rebind<T>::other``, is
+    kept by the names alone: what those arguments make of it is the type it already is.
+    """
+    while named and cursor.at_("::") and cursor.peek(1).kind == "id":
+        cursor.take()
+        cursor.accept("template")
+        named = f"{named}::{cursor.identifier()}"
+        if cursor.at_("<"):
+            cursor.skip_brackets()
+    return named
 
 
 class TypeParser(Cursor):
@@ -152,14 +171,19 @@ class TypeParser(Cursor):
     def _decltype(self) -> CType:
         """``decltype(...)``: a type to be worked out - of the variable named, ``decltype(m)``,
         or of a class's data member named through its class, ``decltype(Event::id)``, which
-        is kept by name; or of an initialiser, as ``auto``'s is."""
+        is kept by name; or of an initialiser, as ``auto``'s is.
+
+        A member named through the type it works out, ``decltype(h)::Value_t``, is kept by
+        the one name it spells, since what it is is a member of a type nothing here knows
+        yet - and a ``typename`` before it says so and nothing more.
+        """
         self.take()
         self.expect("(")
         depth, words = 1, []
         while depth:
             depth += self.at_("(") - self.at_(")")
             words.append(self.take())
-        named = _qualified_id(words[:-1])
+        named = _member_chain(_qualified_id(words[:-1]), self)
         return CType("decltype", [named]) if named else CType("auto")
 
     def named_type(self, strict: bool) -> CType:
@@ -171,7 +195,11 @@ class TypeParser(Cursor):
         if alias is not None:
             return alias
         spelled = self._standard_type(parts)
-        name = canonical(spelled)
+        # A name the macro itself declared as a type - a template parameter, ``template
+        # <typename Size_t>`` - is that type, and not a typedef of the library that happens
+        # to be spelled the same: C++ gives the declaration in scope the last word.
+        declared = len(parts) == 1 and spelled in self.types
+        name = spelled if declared else canonical(spelled)
         if name in active().pointer_typedefs:
             return CType("void", pointer=1)
         found = CType(
@@ -237,22 +265,31 @@ class TypeParser(Cursor):
     def _template_arg(self) -> Any:
         """One template argument: a type, or a value - and a name the program declared an
         integral constant *is* the number it stands for: ``SMatrix<double, N, N>`` with
-        ``constexpr int N = 5`` as much as an enumerator, which C++ folds here."""
+        ``constexpr int N = 5`` as much as an enumerator, which C++ folds here.
+
+        ``integer_sequence<int, N...>`` writes a template's own parameter pack as an
+        argument, which is kept marked: a call's arguments fill it with the tail they
+        give the pack, and a fold over it applies the operator to each in turn.
+        """
         if self.peek().kind == "id" and self.peek(1).is_(",", ">", ">>"):
             known = self.integer_constants.get(self.peek().text)
             if known is not None:
                 return Literal(self.take().where, "int", known, "int")
         found = self.trial(self._typed_arg)
-        if found is not None:
-            return found
-        return self.constant()
+        return self._expanded(found if found is not None else self.constant())
+
+    def _expanded(self, argument: Any) -> Any:
+        """``argument``, marked as a pack's expansion where a ``...`` follows it."""
+        where = self.where
+        if not self.accept("..."):
+            return argument
+        return Pack(where, argument)
 
     def _typed_arg(self) -> CType:
         ctype = self.type_id()
         self.split_shift()
         if not self.at_(",", ">", "..."):
             raise NoParse
-        self.accept("...")
         if ctype.name == "std::function":
             # A ``std::function<S>`` a template holds its elements as is the callable the
             # engine already writes for a function pointer: what the elements are is that
@@ -293,9 +330,12 @@ class TypeParser(Cursor):
                 return ctype
 
     def dimensions(self, ctype: CType) -> CType:
-        """The ``[N][M]`` after a declarator's name."""
+        """The ``[N][M]`` after a declarator's name - never the ``[[`` of an attribute, which
+        C++ tells from a subscript by the second bracket and which
+        :meth:`~.parse_stmt.StmtParser.attributes` passes over."""
         dims: list[Any] = []
-        while self.accept("["):
+        while self.at_("[") and not self.peek(1).is_("["):
+            self.take()
             dim = None if self.at_("]") else self.constant()
             literal = getattr(dim, "kind", None) == "int"
             dims.append(dim.value if literal else dim)  # type: ignore[union-attr]
@@ -313,13 +353,19 @@ class TypeParser(Cursor):
             self.take()
             name = self.identifier()
             self.expect(")")
-            return name, replace(self.dimensions(ctype), reference=True)
+            ctype = replace(self.dimensions(ctype), reference=True)
+            self.attributes()
+            return name, ctype
         if self.at_("("):
             fp = self.trial(lambda: self._function_pointer(abstract=False))
             if fp is not None:
                 return fp, CType("function", callable=True)
         name = self.identifier()
-        return name, self.dimensions(ctype)
+        ctype = self.dimensions(ctype)
+        # ``int x [[maybe_unused]]``: an attribute after the declarator, which says nothing
+        # a translation does - and which a declaration's owner need not know of.
+        self.attributes()
+        return name, ctype
 
     def _function_pointer(self, abstract: bool) -> str:
         """``(*name)(params)``, ``(Class::*name[N])(params) const``, or ``(name)(params)``."""

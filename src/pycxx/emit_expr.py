@@ -34,6 +34,7 @@ from typing import ClassVar as ClassVar
 from .base import Out as Out
 from .base import P as P
 from .ctype import FLOATING as FLOATING
+from .ctype import INTEGRAL as INTEGRAL
 from .ctype import STRINGS as STRINGS
 from .ctype import CType as CType
 from .dialect import active as active
@@ -42,6 +43,7 @@ from .errors import Refusal as Refusal
 from .freeops import UNARY as FREE_UNARY
 from .infer import is_elementwise as is_elementwise
 from .infer import is_predicate as is_predicate
+from .instantiate import sequence_ints as sequence_ints
 from .nodes import (
     Assign as Assign,
 )
@@ -104,6 +106,7 @@ from .nodes import (
 )
 from .operators import DUNDERS as DUNDERS
 from .operators import python_operator as python_operator
+from .program import _same_type as _same_type
 from .program import by_reference as by_reference
 from .program import walk as walk
 from .sizes import layout as layout
@@ -199,6 +202,11 @@ def _addressing(ctype: CType | None) -> bool:
     return ctype is not None and (ctype.is_pointer or ctype.is_array)
 
 
+def _takes_an_address(node: Expr) -> bool:
+    """Is this expression ``&x`` itself, the address of a variable rather than its value?"""
+    return isinstance(node, Unary) and node.op == "&"
+
+
 def _c_string(ctype: CType) -> bool:
     """Is ``ctype`` a pointer to characters - a C string, which is a Python ``str`` here?"""
     chars = ctype.name in ("char", "signed char", "unsigned char")
@@ -245,6 +253,18 @@ def _constant(node: Expr) -> bool:
     return isinstance(node, Literal)
 
 
+def _whole_literal(node: Expr) -> tuple[bool, int] | None:
+    """A whole number written out and whether it is negated, or ``None``: ``-1`` is ``(True, 1)``
+    as much as a literal is ``(False, 1)``."""
+    negated = False
+    while isinstance(node, Unary) and node.op in ("-", "+") and not node.postfix:
+        negated = negated != (node.op == "-")
+        node = node.operand
+    if isinstance(node, Literal) and node.kind == "int":
+        return negated, node.value
+    return None
+
+
 def _is_null(node: Expr) -> bool:
     return isinstance(node, Literal) and (
         node.kind == "null" or (node.kind == "int" and node.value == 0)
@@ -259,6 +279,11 @@ def _joins(ctype: CType | None) -> bool:
     return ctype.name in STRINGS or ctype.name in active().string_classes
 
 
+def _single_float(ctype: CType | None) -> bool:
+    """Is ``ctype`` a ``float``: the type C++'s conversions take an integer factor to?"""
+    return ctype is not None and ctype.floating and ctype.name == "float" and not ctype.pointer
+
+
 def _is_char(ctype: CType | None) -> bool:
     return ctype is not None and ctype.is_char
 
@@ -266,6 +291,48 @@ def _is_char(ctype: CType | None) -> bool:
 def _one_char_one_unknown(left: CType | None, right: CType | None) -> bool:
     """Is one of the two a ``char`` and the other of a type the translation cannot tell?"""
     return (left is None and _is_char(right)) or (_is_char(left) and right is None)
+
+
+#: The casts that convert a value, which a comparison may make of the values themselves -
+#: ``static_cast`` and C's ``(T)x``. A ``reinterpret_cast`` of a pointer, a ``dynamic_cast``
+#: and a ``const_cast`` name something else entirely.
+VALUE_CASTS = frozenset({"c", "static"})
+
+
+#: The integral types whose values are a whole number here and nothing else - every one but
+#: the ``char``s, of which a character read out of text may be the text itself, which only
+#: the runtime's own conversion knows how to make a number of.
+WHOLE_SOURCES = frozenset(
+    {
+        "bool",
+        "short",
+        "unsigned short",
+        "int",
+        "unsigned int",
+        "long",
+        "unsigned long",
+        "long long",
+        "unsigned long long",
+    }
+)
+
+
+def _one_number_per_value(target: CType, source: CType | None) -> bool:
+    """Does a cast to ``target`` give a different number to each ``source`` value?
+
+    An integer converting to an integer of at least its width does: a wider type holds every
+    value it could be given, and an unsigned one of its own width holds each of them as a
+    different number. Narrower, the cast truncates and two values share one number, and a
+    ``bool`` collapses every value but zero into one. Of a decimal, where C truncates toward
+    zero, two values are one number as well, and of a pointer the cast is an address.
+    """
+    if source is None or target.pointer or source.pointer:
+        return False
+    if not (target.integral and source.integral) or target.is_bool:
+        return False
+    if source.name not in WHOLE_SOURCES:
+        return False
+    return INTEGRAL.get(target.name, 0) >= INTEGRAL.get(source.name, 0)
 
 
 def _cast_type(node: Expr) -> CType | None:
@@ -324,6 +391,9 @@ class ExprEmitter(NameEmitter):
         raise NotImplementedError
 
     def filled_container(self, ctype: CType, items: list[Expr]) -> str:
+        raise NotImplementedError
+
+    def braced_items(self, ctype: CType, items: list[Expr]) -> str:
         raise NotImplementedError
 
     def expr(self, node: Any) -> Out:
@@ -402,7 +472,23 @@ class ExprEmitter(NameEmitter):
             return fused
         if node.op in SINGLE and self.single(node):
             return f"f32({self._operation(node)[0]})", P.POSTFIX
-        return self._operation(node)
+        return self._untyped_single(node) or self._operation(node)
+
+    def _untyped_single(self, node: Binary) -> Out | None:
+        """``a * b`` with one factor a ``float`` and the other of a type the translation
+        cannot name - a library's call, a dereferenced pointer into what it holds - as the
+        product C++ makes of it, which :func:`float_product` is: an integer factor is
+        converted to ``float``, so ``*i * 0.1f`` of an ``int`` is a ``float`` and not
+        Python's product of a float and a double, which differs in the last digits.
+        """
+        if node.op != "*" or self.typeof(node) is not None:
+            return None
+        left, right = self.typeof(node.left), self.typeof(node.right)
+        if not (_single_float(left) and right is None):
+            if not (_single_float(right) and left is None):
+                return None
+        operands = [self.value(node.left), self.value(node.right)]
+        return f"float_product({', '.join(operands)})", P.POSTFIX
 
     def contracted(self, node: Binary) -> Out | None:
         """``a * b + c`` as the one fused multiply-add clang contracts it into, or ``None``.
@@ -420,7 +506,8 @@ class ExprEmitter(NameEmitter):
         first, second, addend = parts
         found = self.typeof(node)
         call = "fmuladdf" if found is not None and found.name == "float" else "fmuladd"
-        operands = [self._signed(*first), self.value(second), self._signed(*addend)]
+        pick = self._doubled if call == "fmuladd" else self._signed
+        operands = [pick(*first), pick(second, False), pick(*addend)]
         return f"{call}({', '.join(operands)})", P.POSTFIX
 
     def _loosely_contracted(self, node: Binary) -> Out | None:
@@ -522,6 +609,20 @@ class ExprEmitter(NameEmitter):
     def _signed(self, node: Expr, negated: bool) -> str:
         return f"-{self.at(node, P.UNARY)}" if negated else self.value(node)
 
+    def _doubled(self, node: Expr, negated: bool) -> str:
+        """An operand of a ``double`` multiply-add: a whole number written out is the ``double``
+        C++ converts it to.
+
+        ``1 + rnd.Rndm() * 1000.`` of a ``double`` sum is three doubles at the fused call, and
+        an ``int`` among them sends that call down its path for operands it cannot add a
+        ``fma`` of - five times the cost of the one the three of them are.
+        """
+        whole = _whole_literal(node)
+        if whole is None:
+            return self._signed(node, negated)
+        sign, value = whole
+        return repr(-float(value) if sign != negated else float(value))
+
     def single(self, node: Expr) -> bool:
         """Is ``node`` an operation C does in ``float``, whose result the Python rounds?"""
         if not isinstance(node, Binary) or node.op not in SINGLE:
@@ -595,8 +696,52 @@ class ExprEmitter(NameEmitter):
         if node.op in ("==", "!=") and self._null_test(left, right):
             subject = right if _is_null(left) else left
             return self._null_compared(subject, node.op), P.COMPARE
+        if node.op in ("==", "!=") and self._addresses_compared(left, right):
+            same = f"same_address({self.value(left)}, {self.value(right)})"
+            return (same if node.op == "==" else f"not {same}"), P.COMPARE
+        if node.op in ("==", "!="):
+            kept = self._casts_compared(left, right)
+            if kept is not None:
+                return f"{kept[0]} {node.op} {kept[1]}", P.COMPARE
         level = P.COMPARE + 1
         return f"{self.at(left, level)} {node.op} {self.at(right, level)}", P.COMPARE
+
+    def _casts_compared(self, left: Expr, right: Expr) -> tuple[str, str] | None:
+        """The two values two integer casts were made of, as the whole numbers they are -
+        or ``None`` where a cast is one two values share.
+
+        ``(ULong64_t)a == (ULong64_t)b`` of two ``short``s is ``int(a) == int(b)``: C converts
+        a whole number to a wider integer - or to an unsigned one of its own width - by
+        giving a different number to each value it was given, so comparing the values answers
+        the same and neither conversion is made. That is 220 ns a turned pair for the two
+        conversions against 46 for the two whole numbers, ten million times a bulk read of
+        ROOT's own benchmark: which is half of one such read's loop. A cast that narrows is
+        not one of these - ``(char)300`` and ``(char)556`` are both 44 - nor is a cast of a
+        decimal, whose truncation makes two values one.
+        """
+        kept: list[str] = []
+        for side in (left, right):
+            if not isinstance(side, Cast) or side.kind not in VALUE_CASTS:
+                return None
+            if not _one_number_per_value(side.ctype, self.typeof(side.operand)):
+                return None
+            kept.append(f"int({self.value(side.operand)})")
+        return kept[0], kept[1]
+
+    def _addresses_compared(self, left: Expr, right: Expr) -> bool:
+        """Are both sides pointers, which C++ compares by address rather than by the values
+        they point at - ``v[0].data() != v[1].data()`` of a container's elements, where
+        Python's ``!=`` of the two arrays would answer every element's instead?"""
+        return self._address_side(left) and self._address_side(right)
+
+    def _address_side(self, node: Expr) -> bool:
+        """Is ``node`` a pointer: a ``data()`` call, whose answer is an element's address
+        whatever the container's type is, or a value of a pointer type - but not a C string,
+        which is the text it points at here."""
+        if _owner_of_data(node) is not None:
+            return True
+        found = self.typeof(node)
+        return _addressing(found) and not (found is not None and _c_string(found))
 
     def _null_compared(self, subject: Expr, op: str) -> str:
         """``p == nullptr``: is ``p`` the ``None`` a null pointer is here - or, of an object
@@ -1073,8 +1218,38 @@ class ExprEmitter(NameEmitter):
         if name is not None:
             step = f"({name} := {name} + {delta})"
             return (f"({step} - {delta})", P.ADD) if node.postfix else (step, P.ATOM)
+        if self._stepped_temporary(node):
+            # Nothing else can read what the call built, so the value is the step itself,
+            # prefix and postfix alike.
+            here = self.at(node.operand, P.ADD)
+            return f"({here} {node.op[0]} 1)", P.ADD
         helper = "postinc" if node.postfix else "preinc"
         return f"{helper}({self.reference(node.operand)}, {delta})", P.POSTFIX
+
+    def _stepped_temporary(self, node: Unary) -> bool:
+        """Is ``node``'s operand a temporary whose step is the value one on - an iterator a
+        library's call built, as ``--(arr.begin() + 2)`` is?
+
+        C++'s ``operator--`` is a member function, so it is callable on what a call built;
+        the step of a temporary nobody else can read is the step's value and nothing more.
+        A number is never stepped so, and a class of the program's own is left to
+        :meth:`reference`, whose answer - a reference the operator's own step writes
+        through - the translation has no way to keep.
+        """
+        if isinstance(node.operand, (Name, Index, Member)):
+            return False
+        if isinstance(node.operand, Unary) and node.operand.op == "*":
+            return False
+        if self.reader_reference(node.operand) is not None:
+            return False
+        found = self.typeof(node.operand)
+        if found is None:
+            # Nothing the program declares has a type here, so what the call built is the
+            # library's - an iterator, or the position of one.
+            return isinstance(node.operand, (Binary, Call))
+        if found.arithmetic or found.pointer or found.dims:
+            return False
+        return found.name not in self.program.classes
 
     def _atomic_step(self, node: Unary) -> Out | None:
         """``n++`` of an atomic, where its value is used: one change of the value it keeps, which
@@ -1131,13 +1306,22 @@ class ExprEmitter(NameEmitter):
     def _pointer_step(self, node: Unary) -> Out | None:
         """``p++`` in an expression, of a pointer into an array: the view one element on - not
         Python's ``+``, which adds to every element - and ``p--``, refused, as no view goes
-        back; ``None`` for anything else."""
+        back; ``None`` for anything else.
+
+        The view a member or an element holds - ``_iter->ptr++`` of an iterator's own data - is
+        written through that place, as a variable's is written through its name: C++'s
+        ``Func_Next`` walks the characters of the collection it is a proxy for that way.
+        """
         found = self.typeof(node.operand)
         if found is None or not found.is_pointer or found.is_object_pointer:
             return None
         if node.op == "--":
             raise self.refuse(f"moving a {_spelled(found)} back with --", node)
         name = self.local_name(node.operand)
+        if name is None and isinstance(node.operand, (Member, Index)):
+            reference = self.reference(node.operand)
+            call = "poststep" if node.postfix else "prestep"
+            return f"{call}({reference})", P.POSTFIX if node.postfix else P.ATOM
         if name is None:
             raise self.refuse(f"{_spelled(found)}++ of a pointer that is not a variable", node)
         step = f"({name} := {name}[1:])"
@@ -1165,6 +1349,9 @@ class ExprEmitter(NameEmitter):
         numeric = self._numeric_vector_assignment(node)
         if numeric is not None:
             return numeric
+        listed = self._container_list_assignment(node)
+        if listed is not None:
+            return listed
         if isinstance(target, Call):
             return self.call_assignment(node, result)
         kept = self._kept_object_assignment(node) if node.op == "=" else None
@@ -1178,16 +1365,49 @@ class ExprEmitter(NameEmitter):
         ctype = self.typeof(target)
         if _is_atomic(ctype):
             return f"{self.at(target, P.POSTFIX)}.assigned({self.value(node.value)})"
-        if isinstance(target, Name) and (
-            _assigned_into(ctype) or _filled_with_number(ctype, self.typeof(node.value))
-        ):
-            return f"assign_into({self.value(target)}, {self.value(node.value)})"
+        if isinstance(target, Name) and (_is_variant(ctype) or _is_product(ctype)
+                                         or _assigned_into(ctype)
+                                         or _filled_with_number(ctype, self.typeof(node.value))):
+            kept = self.value(node.value) if _is_variant(ctype) else self.store(ctype, node.value)
+            return f"assign_into({self.value(target)}, {kept})"
         return None
+
+    def _container_list_assignment(self, node: Assign) -> str | None:
+        """``v = {1, 2, 3}`` and ``v = w`` where ``v`` is a container: C++'s
+        ``operator=(initializer_list)`` and its copy assignment, which fill the container the
+        variable already is rather than bind a new one - so a tree branch that holds ``v``'s
+        address goes on reading what is filled into it."""
+        target = node.target
+        if node.op != "=" or not isinstance(target, Name):
+            return None
+        ctype = self.typeof(target)
+        if ctype is None or ctype.pointer or not is_container(ctype):
+            return None
+        if isinstance(node.value, InitList):
+            items = self.braced_items(ctype, node.value.items)
+            return f"assign_into({self.value(target)}, [{items}])"
+        found = self._value_type(node.value)
+        if found is None or found.pointer or not _same_type(found, ctype):
+            return None
+        return f"assign_into({self.value(target)}, {self.value(node.value)})"
+
+    def _value_type(self, node: Expr) -> CType | None:
+        """What the value of an assignment is: an expression's own type, or - for an element
+        taken out of a container, ``v = w[i]`` - what that container holds.
+
+        The type pass leaves ``w[i]`` unsaid: it types what arithmetic needs, and an index
+        into a container is used as the container it is, so the operator a container's own
+        ``operator[]`` is only written down here, where a copy needs to know it."""
+        found = self.typeof(node)
+        if found is not None or not isinstance(node, Index):
+            return found
+        held = self.typeof(node.obj)
+        return _held_type(held) if held is not None and is_container(held) else None
 
     def _numeric_vector_assignment(self, node: Assign) -> str | None:
         if node.op != "=":
             return None
-        right = self.typeof(node.value)
+        right = self._value_type(node.value)
         if not _vector_lvalue(node.value, right):
             return None
         destination, pointer = self._vector_destination(node.target)
@@ -1250,6 +1470,12 @@ class ExprEmitter(NameEmitter):
         value: Expr = node.value
         if node.op != "=":
             value = Binary(node.where, node.op[:-1], node.target, node.value)
+        elif _is_variant(self.typeof(node.target)):
+            # ``v = x`` of a ``std::variant``: C++'s ``operator=(T&&)`` takes the value as the
+            # alternative it is and copies it into the variant already there, so no second
+            # variant is built for it - which would make the copy, and the throw C++ makes,
+            # happen somewhere the target never learns of.
+            return self.value(value)
         return self.store(self.typeof(node.target), value)
 
     def store(self, ctype: CType | None, node: Expr) -> str:
@@ -1289,20 +1515,41 @@ class ExprEmitter(NameEmitter):
 
     def _destructor(self, node: Member, obj: str) -> str:
         """``p->~A()`` of a class of the program's: its destructor's body run, or nothing
-        where it has none. A library's class's destructor is the library's, and refused."""
-        info = self._program_class(node)
-        if info is None or node.name[1:] != info.name.split("::")[-1]:
+        where it has none.
+
+        A class the program does not declare has the library's destructor, which the
+        runtime's ``delete`` runs - the one written-down way of destroying an object here,
+        as the barer ``delete p`` already asks for it. ``this->~A()`` is refused, since the
+        object a method runs in is the caller's to end.
+        """
+        if isinstance(node.obj, This):
             raise self.refuse(f"calling the destructor {node.name} by hand", node)
-        found = info.methods.get(node.name, [])
-        if any(func.body is not None for func in found):
+        owner = self.typeof(node.obj)
+        info = self.program.classes.get(owner.name) if owner is not None else None
+        if info is None:
+            return f"(lambda: delete({obj}))"
+        if not self._own_destructor(node.name[1:], info):
+            raise self.refuse(f"calling the destructor {node.name} by hand", node)
+        bodies = [func for name, overloads in info.methods.items() if name.startswith("~")
+                  for func in overloads]  # fmt: skip
+        if any(func.body is not None for func in bodies):
             return f"{obj}._destruct"
-        declared = any(func.special is None for func in found)  # and defined by another source
+        declared = any(func.special is None for func in bodies)  # defined by another source
         return f"(lambda: delete({obj}))" if declared else "(lambda: None)"
 
-    def _program_class(self, node: Member) -> Any:
-        """The program's class whose object ``node`` names a member of, if it is one."""
-        found = None if isinstance(node.obj, This) else self.typeof(node.obj)
-        return self.program.classes.get(found.name) if found is not None else None
+    @staticmethod
+    def _own_destructor(wanted: str, info: Any) -> bool:
+        """Is ``wanted`` - the name a ``p->~A()`` writes - the class ``info`` is?
+
+        An instance of a class template is a class of its own here, ``Box<int>`` kept as
+        ``Box__int``, and C++'s destructor of one is written with the template's name,
+        ``p->~Box()``, or with the arguments' - as ``~Box<int>()`` - so both are the
+        object's own destructor.
+        """
+        owner = info.name.split("::")[-1]
+        origin = (info.origin or "").split("::")[-1]
+        plain = wanted.split("<")[0]
+        return wanted == owner or (bool(origin) and plain == origin)
 
     @staticmethod
     def attribute(obj: str, name: str) -> str:
@@ -1336,13 +1583,18 @@ class ExprEmitter(NameEmitter):
         """``reinterpret_cast<float*>(pool.data() + 64)``: a block of bytes read as numbers.
 
         ``None`` for any other cast: what is not numbers behind the pointer, or was already of
-        the type that is asked for, is the same object afterwards.
+        the type that is asked for, is the same object afterwards. A ``void *`` - a page's
+        bytes, as ``Pack(void *, const void *, size_t)`` takes them - is raw memory whose
+        element type nothing here knows, and the cast is the view of it at that width.
         """
         number = target.element()
         if target.pointer != 1 or not number.arithmetic or number.is_char:
             return None
         held, source, offset = self._block_of_numbers(operand)
-        if source is None or not source.scalar or source.name == number.name:
+        if source is None:
+            source = self._pointed_at(operand)
+        bare = source is not None and source.name == "void"
+        if not bare and (source is None or not source.scalar or source.name == number.name):
             return None
         return f"reinterpreted({self.value(held)}, {number.name!r}{offset})"
 
@@ -1375,6 +1627,12 @@ class ExprEmitter(NameEmitter):
             wide = target.name in POINTER_WIDE and not target.pointer
             return f"integer_cast({self.value(operand)})" if wide else None
         if target.integral and not target.is_bool and source.is_object_pointer:
+            return f"address_of({self.value(operand)})"
+        if target.integral and not target.is_bool and _takes_an_address(operand):
+            # ``(unsigned long)&x`` of a number in a cell: its address, as C++ casts the pointer.
+            # The number the cell holds would be the program's ``u64(x)``, and a line of C++
+            # writing an address out for an interpreter to cast back - ROOT's gtest
+            # ``TTreeRegressions`` - would name a place no variable is at.
             return f"address_of({self.value(operand)})"
         return self._pointer_from_integer(target, source, operand)
 
@@ -1420,14 +1678,31 @@ class ExprEmitter(NameEmitter):
                 # non-template name does not build: the integer it counts ticks in,
                 # a 64-bit one, measured of the machine's own library.
                 return "8", P.ATOM
-        found = layout(ctype.value(), self.program) if ctype is not None else None
+        kind = resolved(ctype.value(), self.program) if ctype is not None else None
+        found = layout(kind, self.program) if kind is not None else None
         if found is None:
             untyped = ctype is None or ctype.name == "auto"
             if untyped and not node.alignment and self._sized_at_run(node.operand):
                 return f"sizeof_value({self.value(node.operand)[0]})", P.ATOM
             what = "alignof" if node.alignment else "sizeof"
+            if ctype is not None and self._depends_on_a_parameter(ctype.name):
+                # A class template's own parameter - or a type of one's, ``typename
+                # T::ValueType`` - in the body written for its stand-in: every instance has
+                # the argument substituted, so this is dead code that names what only an
+                # instance can size and refuses if it is ever reached.
+                return f"{what}_unresolved({ctype.name!r})", P.POSTFIX
             raise self.refuse(f"{what} of a type whose size this translator does not know", node)
         return str(found[1] if node.alignment else found[0]), P.ATOM
+
+    def _depends_on_a_parameter(self, name: str) -> bool:
+        """Is a type one no instance knows as the template's stand-in is written - a parameter
+        of the class template's own, ``T``, or a type a member of it names,
+        ``typename T::ValueType``?
+
+        Both are the stand-in's to defer: an instance is written with its argument in, and
+        where the member is not known then either, C++ is no better off.
+        """
+        return name in self.class_template_names or name.split("::")[0] in self.class_template_names
 
     def _sized_at_run(self, operand: Any) -> bool:
         """Is ``sizeof``'s operand a parameter the translation left untyped - a generic
@@ -1449,7 +1724,12 @@ class ExprEmitter(NameEmitter):
         static = node.ctype if node.ctype is not None else self.typeof(node.operand)
         if static is not None and static.name in self.template_names:
             if node.operand is None:
-                raise self.refuse(f"typeid of the template parameter {static.name}", node)
+                if static.name not in self.class_template_names:
+                    raise self.refuse(f"typeid of the template parameter {static.name}", node)
+                # A class template's parameter, in the class's own body: every instance of the
+                # class is translated with its argument in, so this body is the stand-in's
+                # alone - it names what it cannot resolve and refuses only if it is reached.
+                return f"typeid_unresolved({static.name!r})", P.POSTFIX
             static = None
         text = self._typeid_spelling(static, node)
         if node.operand is not None and _dynamic(static, self.program.classes):
@@ -1469,8 +1749,10 @@ class ExprEmitter(NameEmitter):
             raise self.refuse("typeid of an array whose size is not a number written out", node)
         return text
 
-    #: Template parameter names in scope, whose types ``typeid`` cannot name.
+    #: Template parameter names in scope, whose types ``typeid`` cannot name - and those a
+    #: class declares, whose instances are each translated with the argument in.
     template_names: set[str]
+    class_template_names: set[str]
     #: The macro's classes as their namespaces qualify them, once ``typeid`` needs them.
     _qualified: dict[str, str] | None = None
 
@@ -1490,14 +1772,39 @@ class ExprEmitter(NameEmitter):
         return f"{self.class_expr(ctype)}({args})", P.POSTFIX
 
     def _placed(self, node: New) -> str:
-        """``new (clones[i]) T(args)``: a ``T`` built and put in slot ``i`` of the array."""
+        """``new (where) T(args)``: a ``T`` built and put where the pointer designates.
+
+        Written into slot ``i`` of an array - ``new (clones[i]) T(...)`` - the slot takes
+        the object; written through any other pointer, the memory it designates does: the
+        cell a translation keeps that value in, which is what a ``void *where`` handed to
+        a framework's ``ConstructValue`` is here. What is built is what ``new T(args)``
+        itself builds, less the cell a newly allocated scalar needs to be a pointer to.
+        """
         place = node.place
-        if not isinstance(place, Index) or not node.ctype.is_class or node.ctype.pointer:
-            why = "placement new of anything but an object into an element of an array"
-            raise self.refuse(why, node)
-        args = self.constructor_arguments(node.ctype, node.args or [])
-        built = f"{self.class_expr(node.ctype)}({args})"
-        return f"construct_at({self.value(place.obj)}, {self.value(place.index)}, {built})"
+        built = self._placed_object(node)
+        if isinstance(place, Index):
+            return f"construct_at({self.value(place.obj)}, {self.value(place.index)}, {built})"
+        # An array is written element by element from the memory the pointer designates; an
+        # object takes that memory, which is the cell the translation keeps the value in.
+        store = "construct_into" if node.count is None else "construct_array_into"
+        return f"{store}({self.value(place)}, {built})"
+
+    def _placed_object(self, node: New) -> str:
+        """The value a placement new puts in memory: the object constructed, a container of
+        a braced list's items, an array of the count and values written, or a scalar's - no
+        cell, since the memory is already there."""
+        ctype = node.ctype
+        args = node.args or []
+        if ctype.pointer or (ctype.dims and node.count is None):
+            raise self.refuse("placement new of a pointer or an array into memory", node)
+        if node.count is not None:
+            return self.new_array(ctype, node.count, args)
+        if ctype.scalar:
+            first = args[0] if args else None
+            return self.store(ctype, first) if first is not None else zero(ctype)
+        if node.braces and is_container(ctype):
+            return self.filled_container(ctype, args)
+        return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, args)})"
 
     def new_array(self, ctype: CType, count: Expr, items: list[Expr]) -> str:
         """``new T[n]``: an array of ``n`` zeros, or of ``None`` for pointers and objects;
@@ -1525,8 +1832,16 @@ class ExprEmitter(NameEmitter):
         if node.ctype is not None:
             if node.ctype.scalar:
                 return self.store(node.ctype, node.items[0]) if node.items else "0", P.POSTFIX
+            ints = sequence_ints(self.folded(node.ctype, node.where))
+            if ints is not None:
+                written = ", ".join(str(one) for one in ints)
+                return f"({written}{',' if len(ints) == 1 else ''})", P.ATOM
             if is_container(node.ctype):
-                return f"{self.class_expr(node.ctype)}([{items}])", P.POSTFIX
+                # Each item is the container's element here, as ``T{a, b}`` always is: an
+                # item written as a braced list of its own - ``RVec<Jet>{{}, {4., 5.}}`` -
+                # is an element built empty and an element built of two, and not a list.
+                built = self.braced_items(node.ctype, node.items)
+                return f"{self.class_expr(node.ctype)}([{built}])", P.POSTFIX
             return f"{self.class_expr(node.ctype)}({items})", P.POSTFIX
         return f"[{items}]", P.ATOM
 
@@ -1562,14 +1877,19 @@ class ExprEmitter(NameEmitter):
 
     def class_expr(self, ctype: CType) -> str:
         """The Python that builds a ``ctype``: the program's class, ``str``, or the library's."""
-        name = "::".join(self._unqualified(ctype.name.split("::")))
+        written = ctype.name.split("::")
+        name = "::".join(self._unqualified(written))
         name = self.nested(name) or name
         if name in self.program.classes:
             symbol = self.class_symbols.get(name) or self.lookup(name)
             return symbol.py if symbol is not None else name
         if ctype.is_string:
             return "str"
-        parts = name.split("::")
+        # A name that is no class of the program's is the host's, asked for as the program wrote
+        # it: a header is written inside namespaces of the *library's* too - ``namespace
+        # ROOT::Internal`` above ``RColumnElement`` - and flattening those away would turn the
+        # library's ``ROOT::Internal::RPagePool::RKey`` into a name the host has not got.
+        parts = name.split("::") if name in self.namespaces else written
         return self.library(Name(self.scope_where, parts, ctype.args or None))[0]
 
     #: Where the emitter is, for the nodes it makes up for itself.
@@ -1656,6 +1976,30 @@ def _is_atomic(ctype: CType | None) -> bool:
         return False
     name = ctype.name.split("::")[-1]
     return name.split("<")[0] == "atomic" or (name.startswith("atomic_") and name != "atomic_flag")
+
+
+def _is_variant(ctype: CType | None) -> bool:
+    """Is ``ctype`` a ``std::variant``, whose ``=`` copies a value into the object it is?
+
+    The variant keeps the alternative it holds in the room it already has, so a name set to
+    one is never rebound to another object, and the copy is the variant's own - which is
+    where a throwing copy leaves it valueless.
+    """
+    if ctype is None or ctype.pointer or ctype.is_array:
+        return False
+    return ctype.name.split("::")[-1].split("<")[0] == "variant"
+
+
+def _is_product(ctype: CType | None) -> bool:
+    """Is ``ctype`` a ``std::pair``, whose two members a store fills in place?
+
+    C++ assigns into the pair the object is - ``p = {a, b}`` and ``p = q`` fill ``first``
+    and ``second``, and a reference, or a pointer, names one pair that is filled - so the
+    name is never rebound to another object.
+    """
+    if ctype is None or ctype.pointer or ctype.is_array:
+        return False
+    return ctype.name.split("::")[-1] == "pair"
 
 
 def _assigned_into(ctype: CType | None) -> bool:

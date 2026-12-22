@@ -17,6 +17,7 @@ from typing import ClassVar as ClassVar
 from .base import EmitterBase as EmitterBase
 from .ctype import FLOATING as FLOATING
 from .ctype import INTEGRAL as INTEGRAL
+from .ctype import STD_TYPEDEFS as STD_TYPEDEFS
 from .ctype import CType as CType
 from .ctype import canonical as canonical
 from .dialect import active as active
@@ -79,12 +80,31 @@ from .nodes import (
 )
 from .symbols import Symbol as Symbol
 from .traits import is_trait as is_trait
+from .traits import resolved as resolved
 
 __all__ = ["Inference", "DOUBLE", "INT", "BOOL", "arithmetic_result"]
 
 DOUBLE = CType("double")
 INT = CType("int")
 BOOL = CType("bool")
+
+#: The standard containers whose ``size()`` and ``length()`` are a count of elements. Written
+#: out here rather than read from the emitter's own table, which is above this module in the
+#: import graph: a declaration ``auto n = v.size()`` needs a type - for ``decltype(n)``, and
+#: for the arithmetic on ``n`` - and ``size_type`` is ``unsigned long`` on this ABI.
+COUNTED = frozenset(
+    """vector list deque set map multiset multimap unordered_map unordered_set
+    unordered_multimap unordered_multiset array forward_list stack queue
+    string basic_string string_view bitset""".split()
+)
+
+
+def count_of(owner: CType | None, name: str) -> bool:
+    """Is ``owner.name()`` a count of elements: a container's or a string's ``size``?"""
+    if owner is None or owner.pointer or owner.dims or name not in ("size", "length"):
+        return False
+    return owner.is_string or owner.name.split("::")[-1] in COUNTED
+
 
 #: The results of the C and C++ functions whose return type the translation needs.
 RETURNS = {
@@ -114,8 +134,15 @@ SMART_MAKERS = {
     "make_shared": "std::shared_ptr",
 }
 
-#: The rank of each integer type in C's usual arithmetic conversions.
-RANKS = {name: bits + (1 if name.startswith("unsigned") else 0) for name, bits in INTEGRAL.items()}
+#: The rank of each integer type in C's usual arithmetic conversions: the standard's
+#: promotion ORDER, not its width - a ``long long`` outranks a ``long`` even on a platform
+#: where both are 64 bits, so a rank built from widths would collide and answer the wrong
+#: one. The order is C++'s [basic.fundamental]: every unsigned sits beside its signed, and
+#: each row outranks the one before it whatever widths the platform gives them.
+_ORDER = ("bool", "char", "signed char", "unsigned char", "short", "unsigned short",
+          "int", "unsigned int", "long", "unsigned long", "long long",
+          "unsigned long long")
+RANKS = {name: place for place, name in enumerate(_ORDER)}
 
 
 #: The operators whose result is true or false - of each element, for an element-wise vector.
@@ -155,17 +182,52 @@ def _operated(op: str, left: CType | None, right: CType | None) -> CType | None:
 
 
 def arithmetic_result(left: CType | None, right: CType | None) -> CType | None:
-    """The type C gives ``left op right`` for an arithmetic ``op``: the usual conversions."""
-    if left is None or right is None or not (left.scalar and right.scalar):
+    """The type C gives ``left op right`` for an arithmetic ``op``: the usual conversions.
+
+    The winner is the operand of the greater promotion RANK - the standard's order, not a
+    width, so a ``long long`` beats a ``long`` even where both are 64 bits - with the two
+    rules the standard adds: an unsigned of the same rank as a signed one wins the mix, and
+    a signed winner that cannot hold every value of the other operand's unsigned type gives
+    way to its own unsigned counterpart (an ``unsigned int`` beside an ILP32 ``long`` is an
+    ``unsigned long``). A spelling the program wrote the winner as - ``std::size_t``, a
+    header's ``ULong64_t`` - is the spelling kept, as C++ keeps it.
+    """
+    if left is None or right is None:
         return None
     if left.floating or right.floating:
+        if not (left.scalar and right.scalar):
+            return None
         widest = max(FLOATING.get(left.name, 0), FLOATING.get(right.name, 0))
         return CType("float") if widest == 32 else DOUBLE
-    rank = max(RANKS[left.name], RANKS[right.name], RANKS["int"])
-    for name, value in RANKS.items():
-        if value == rank:
-            return CType(name)
-    return INT  # pragma: no cover - every rank is some type's
+    plain = [_plain_integral(each) for each in (left, right)]
+    if any(each is None for each in plain):
+        return None
+    winner = max(plain, key=lambda each: RANKS[each.name])
+    other = plain[0] if winner is plain[1] else plain[1]
+    if RANKS[winner.name] < RANKS["int"]:
+        # The narrow types are promoted to int before the conversions begin, as C's own
+        # first rule does: a char added to a char is an int, not a char.
+        return CType("int")
+    if ("unsigned" not in winner.name and "unsigned" in other.name
+            and INTEGRAL[winner.name] <= INTEGRAL[other.name]):
+        return _of_spellings("unsigned " + winner.name, (left, right))
+    return _of_spellings(winner.name, (left, right))
+
+
+def _plain_integral(ctype: CType) -> CType | None:
+    """The canonical integral type an operand is - its typedef looked through - or ``None``
+    for one whose rank the tables do not know."""
+    name = STD_TYPEDEFS.get(ctype.name, ctype.name)
+    return ctype if ctype.name in RANKS else (CType(name) if name in RANKS else None)
+
+
+def _of_spellings(name: str, operands: tuple[CType, CType]) -> CType:
+    """The winner's type, as an operand spelled it where one did: the type the program
+    wrote is the one C++ answers with, and the one a library prints."""
+    for each in operands:
+        if STD_TYPEDEFS.get(each.name, each.name) == name and each.written:
+            return each.value()
+    return CType(name)
 
 
 def _named_type(text: str, owner: CType | None = None) -> CType:
@@ -236,7 +298,7 @@ def _conversion_rank(given: CType, wanted: CType) -> int:
         return 0
     if given.name == "float" and wanted.name == "double":
         return 1
-    if given.integral and INTEGRAL[given.name] < 32 and wanted.name == "int":
+    if given.integral and INTEGRAL[given.name] < INTEGRAL["int"] and wanted.name == "int":
         return 1
     return 2
 
@@ -296,7 +358,8 @@ class Inference(EmitterBase):
         """A name that is none of the macro's variables: a limit, a trait, or a class's data
         member named through its class - ``decltype(Event::id)`` is the member's type."""
         if is_limit(node.parts, node.targs):
-            return limit_type(node.targs[0] if node.targs else None, node.last)
+            kind = resolved(node.targs[0], self.program) if node.targs else None
+            return limit_type(kind, node.last)
         if is_trait(node):
             return BOOL
         info = self.program.classes.get(node.parts[-2]) if len(node.parts) > 1 else None
@@ -559,7 +622,7 @@ class Inference(EmitterBase):
         read = self._reader_method_type(func)
         if read is not None:
             return read
-        if owner is not None and owner.is_string and func.name in ("size", "length"):
+        if count_of(owner, func.name):
             return CType("unsigned long")
         return self._class_method_type(owner, func)
 

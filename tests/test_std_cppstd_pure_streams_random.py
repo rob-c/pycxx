@@ -84,3 +84,19 @@ def test_width_is_the_member_cpp_declares_and_the_one_field_it_applies_to() -> N
     assert output.width() == 6
     output << "ab"
     assert output.str() == "    ab" and output.width() == 0
+
+
+def test_the_random_device_is_a_source_a_macro_seeds_an_engine_from() -> None:
+    """``std::random_device``: the standard's non-deterministic source, which a macro calls
+    once for a seed - ``std::default_random_engine eng(seed())``. Its numbers are the
+    system's and answer to nothing, so what is promised is the range the standard states and
+    that two devices are not one stream: ROOT's ``treeprocessors`` seeds each of its workers
+    from one, and stops at "std::random_device is not a name of the C++ standard library
+    this runtime keeps"."""
+    device = random.random_device()
+    drawn = [device() for _ in range(8)]
+    assert all(isinstance(value, int) for value in drawn)
+    assert all(device.min() <= value <= device.max() for value in drawn)
+    assert device.min() == 0 and device.max() == 2**32 - 1
+    assert device.entropy() > 0
+    assert len(set(drawn)) > 1

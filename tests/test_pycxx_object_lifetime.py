@@ -202,3 +202,170 @@ def test_static_objects_are_destroyed_once_in_reverse_order_before_streams_close
     monkeypatch.setattr("pycxx.runtime.namespace.DECLARED", {"Item": Item})
     objects.exiting()
     assert seen == [last, first]
+
+
+HAND_CALLED = r"""
+#include <cstdio>
+
+class Counted {
+public:
+   static int live;
+   Counted() { ++live; }
+   ~Counted() { --live; }
+};
+
+int Counted::live = 0;
+
+void by_hand() {
+   Counted *one = new Counted();
+   Counted two;
+   printf("%d\n", Counted::live);
+   one->~Counted();
+   printf("%d\n", Counted::live);
+   two = Counted();
+}
+"""
+
+
+def test_a_destructor_called_by_hand_runs_it_once(capsys) -> None:
+    """``one->~Counted()`` runs the destructor the class declares, as C++ writes it: the
+    counted class is one object lighter afterwards, and the object's own scope still ends
+    the other."""
+    run_source(HAND_CALLED, "by_hand.C")
+    assert capsys.readouterr().out == "2\n1\n"
+
+
+def test_a_library_class_s_destructor_called_by_hand_is_the_runtime_s_delete() -> None:
+    """A class the program does not declare has the library's destructor, which the runtime's
+    ``delete`` is the one written-down way of running - a program's own object of the name is
+    no cell to reach into, and refusing the call outright leaves the statement unwritten."""
+    python = translate(
+        """
+        #include <memory>
+        void f()
+        {
+           auto held = std::make_unique<Thing>();
+           auto raw = new Thing();
+           raw->~Thing();
+           held->~Thing();
+        }
+        """,
+        "hand.cxx",
+    )
+    assert "(lambda: delete(raw))()" in python
+    assert "(lambda: delete(held))()" in python
+
+
+#: A class template's destructor called by hand, written with the template's name and with
+#: its arguments - the two spellings C++ allows of the one destructor of ``Held<int>``.
+TEMPLATE_DESTRUCTOR = r"""
+#include <cstdio>
+#include <memory>
+
+template <typename T>
+struct Held {
+   static int live;
+   Held() { ++live; }
+   ~Held() { --live; }
+};
+
+template <typename T> int Held<T>::live = 0;
+
+void held()
+{
+   auto one = std::make_unique<Held<int>>();
+   printf("%d\n", Held<int>::live);
+   one->~Held<int>();
+   printf("%d\n", Held<int>::live);
+   auto two = std::make_unique<Held<double>>();
+   two->~Held();
+   printf("%d\n", Held<int>::live);
+}
+"""
+
+
+def test_an_instances_destructor_by_hand_is_the_one_its_template_declares(capsys) -> None:
+    """``one->~Held<int>()`` and ``two->~Held()`` name the destructor of an instance of a
+    class template, which the translation keeps as a class of its own - ``Held__int``: the
+    name the member is written with is the template's, so both are recognised as the object's
+    own destructor and each instance loses one live object. clang 17 prints ``1 0 0`` of the
+    same C++, the third count of the *other* instance's static staying where it was."""
+    run_source(TEMPLATE_DESTRUCTOR, "held.cxx")
+    assert capsys.readouterr().out == "1\n0\n0\n"
+
+
+#: The same destructor reached through a pointer to the instance, ``Held<int> *p``, whose
+#: class here is the instance's own - ``Held__int`` - while the destructor C++ writes is the
+#: template's, ``~Held()``. clang 17 prints ``1 0 0`` of the same C++, one live object each
+#: time a fresh one is made and none after the destructor ran.
+INSTANCE_BY_HAND = r"""
+#include <cstdio>
+
+template <typename T>
+struct Held {
+   static int live;
+   Held() { ++live; }
+   ~Held() { --live; }
+};
+
+template <typename T> int Held<T>::live = 0;
+
+template <typename T> Held<T> *fresh() { return new Held<T>(); }
+
+void instance_by_hand()
+{
+   Held<int> *one = fresh<int>();
+   printf("%d\n", Held<int>::live);
+   one->~Held();
+   printf("%d\n", Held<int>::live);
+   Held<int> *two = fresh<int>();
+   two->~Held<int>();
+   printf("%d\n", Held<int>::live);
+}
+"""
+
+
+def test_an_instance_reached_through_a_pointer_ends_by_its_own_destructor(capsys) -> None:
+    """``one->~Held()`` where ``one`` is a ``Held<int> *``: the class is the instance's, the
+    destructor's name the template's, and the destructor the translation keeps on the
+    instance is written ``~Held__int`` - so the body is found by what it is, a member of the
+    class whose name begins with ``~``, and the live count falls as C++'s does."""
+    run_source(INSTANCE_BY_HAND, "instance_by_hand.cxx")
+    assert capsys.readouterr().out == "1\n0\n0\n"
+
+
+def test_a_standins_static_of_a_parameters_size_refuses_only_when_it_is_read() -> None:
+    """A stand-in class body runs its members' initialisers when the class is made, so a
+    ``static constexpr std::size_t kBytes = sizeof(T)`` of the stand-in must not carry the
+    refusing call as its value - the module would refuse at import, before any instance
+    is made. The descriptor holds the refusal to the first read of the stand-in's own
+    member, and every instance gives the member its real value."""
+
+    program = """
+    #include <cstddef>
+    template <typename T>
+    class Sized {
+    public:
+        static constexpr std::size_t kBytes = sizeof(T);
+    };
+    Sized<char> small;
+    """
+    namespace = run_source(program, "standin_static.cpp", call=False)
+    assert namespace["Sized__char"].kBytes == 1
+    from pycxx.errors import Refusal
+
+    with pytest.raises(Refusal, match="stand-in cannot name"):
+        _ = namespace["Sized"].kBytes
+
+
+def test_a_declaration_whose_type_is_unknown_copies_what_it_takes():
+    """``auto t2{t1}`` makes a second object even of a type this translation cannot name.
+
+    C++'s declaration runs a copy constructor; sharing the name instead makes one object
+    with two names, which is what a class counting its pins sees. A ROOT reader's active
+    entry token is such a type - a class the macro never declared - and ``t1.Reset()`` of
+    one name must drop one pin, not the only one.
+    """
+    python = translate("void f() { auto t1 = labFactory(); auto t2{t1}; }", "f.cxx")
+    assert "t1 = CXX.labFactory()" in python
+    assert "t2 = value_copy(t1)" in python

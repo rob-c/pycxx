@@ -32,11 +32,21 @@ FORMS = {
 }
 
 
+#: Python's own number types, each of which is a ``Real``: a multiply-add of three of them
+#: is answered here rather than by asking the ABCs, which costs a fill loop the time the
+#: fusion saves. The whole numbers among them are the ones two factors both being of keeps
+#: the product an integer.
+_OWN_REALS = (float, int, bool)
+_OWN_WHOLES = (int, bool)
+
+
 def _doubles(a: Any, b: Any, c: Any) -> bool:
     """Are these three numbers whose product C++ makes a ``double`` of - one factor at least
     a floating one? Two integers multiply as integers, and nothing but numbers is fused."""
     if type(a) is float and type(b) is float and type(c) is float:
         return True
+    if type(a) in _OWN_REALS and type(b) in _OWN_REALS and type(c) in _OWN_REALS:
+        return not (type(a) in _OWN_WHOLES and type(b) in _OWN_WHOLES)
     if not (isinstance(a, Real) and isinstance(b, Real) and isinstance(c, Real)):
         return False
     return not (isinstance(a, Integral) and isinstance(b, Integral))

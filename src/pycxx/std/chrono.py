@@ -73,6 +73,13 @@ class Duration:
     def __sub__(self, other: Any) -> Duration:
         return self._combined(self.seconds - _seconds(other), other)
 
+    def __mul__(self, other: Any) -> Duration:
+        """``d * n``, and ``n * d``: ``n`` times its count, in the same tick - ``2 *
+        milliseconds(5)`` is ``milliseconds(10)``, as C++ scales a duration by a rep."""
+        return Duration(self.count() * other, self.period, self.real)
+
+    __rmul__ = __mul__
+
     def _combined(self, seconds: float, other: Any) -> Duration:
         """A sum or a difference, counted in the finer of the two ticks - the tick the
         common type of two durations keeps, so ``milliseconds(5) + microseconds(500)``

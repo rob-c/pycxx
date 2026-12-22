@@ -25,6 +25,7 @@ from typing import Any as Any
 from .ctype import FLOATING as FLOATING
 from .ctype import INTEGRAL as INTEGRAL
 from .ctype import CType as CType
+from .errors import Where as Where
 from .nodes import Name as Name
 
 __all__ = ["trait", "is_trait"]
@@ -113,7 +114,7 @@ def aliased(ctype: Any) -> bool:
     return isinstance(ctype, CType) and _alias_name(ctype) in ALIASES
 
 
-def resolved(ctype: Any) -> Any:
+def resolved(ctype: Any, program: Any = None) -> Any:
     """The type a type alias of the standard's stands for, at any depth of ``ctype`` -
     or ``ctype`` itself when no alias names it.
 
@@ -121,17 +122,18 @@ def resolved(ctype: Any) -> Any:
     through the alias before the trait ever saw the type; a translation that
     compares what the types are has to look through the spellings too, or
     ``is_same_v<std::remove_const_t<const int>, int>`` - one type, twice -
-    answers as two.
+    answers as two. ``program`` is what a condition of a trait's is asked of,
+    which only ``std::is_base_of`` needs.
     """
     if not isinstance(ctype, CType):
         return ctype
-    inner = [resolved(arg) for arg in ctype.args]
-    scoped = [resolved(arg) for arg in ctype.scope_args]
+    inner = [resolved(arg, program) for arg in ctype.args]
+    scoped = [resolved(arg, program) for arg in ctype.scope_args]
     made = replace(ctype, args=inner) if inner else ctype
     rule = ALIASES.get(_alias_name(made))
     if rule is None:
         return made
-    return rule(scoped if made.name.endswith("::type") else inner)
+    return rule(scoped if made.name.endswith("::type") else inner, program)
 
 
 def _alias_name(ctype: CType) -> str:
@@ -180,17 +182,111 @@ def _decayed(arg: Any) -> Any:
     return _without_const(plain)
 
 
-def _chosen(args: list[Any]) -> Any:
+def _underlying(args: list[Any], program: Any = None) -> Any:
+    """``underlying_type_t<E>``: the integer type an enum of the program's is held in.
+
+    C++ makes that the type written after the enum's ``:``, and ``int`` where none is
+    written - which is also the type this engine gives an enum's values, so the range
+    a program asks of the underlying type is the range of the values it takes. An
+    ``E`` that is no enum, or an enum whose declaration is not at hand, is not guessed
+    at: ``underlying_type`` of anything else is ill-formed in C++.
+    """
+    if len(args) != 1 or not isinstance(args[0], CType):
+        return None
+    arg = args[0]
+    if arg.enum is None or arg.pointer or arg.dims or arg.reference:
+        return None
+    decl = program.enums.get(arg.enum) if program is not None else None
+    if decl is None:
+        return None
+    return CType(decl.underlying.name) if decl.underlying is not None else CType("int")
+
+
+def _chosen(args: list[Any], program: Any = None) -> Any:
     """``conditional_t<C, A, B>``: ``A`` when the constant condition ``C`` is true,
     ``B`` when it is not - a condition that is not a constant this engine can read
     names a type this engine cannot say.
     """
-    if len(args) != 3 or isinstance(args[0], (CType, Name)):
+    if len(args) != 3:
         return None
-    condition = getattr(args[0], "value", None)
+    condition = _constant(args[0], program)
     if condition is None:
         return None
     return args[1] if condition else args[2]
+
+
+#: ``make_unsigned_t<T>``: the unsigned type of ``T``'s width, as libc++ spells them - a
+#: ``char`` has no signedness of its own, and libc++ makes its unsigned type the plain one.
+UNSIGNED_OF: dict[str, str] = {
+    "char": "unsigned char", "signed char": "unsigned char", "unsigned char": "unsigned char",
+    "short": "unsigned short", "unsigned short": "unsigned short",
+    "int": "unsigned int", "unsigned int": "unsigned int",
+    "long": "unsigned long", "unsigned long": "unsigned long",
+    "long long": "unsigned long long", "unsigned long long": "unsigned long long",
+}  # fmt: skip
+
+#: ``make_signed_t<T>``: the signed type of ``T``'s width, ``char``'s being ``signed char``.
+SIGNED_OF: dict[str, str] = {
+    "char": "signed char", "signed char": "signed char", "unsigned char": "signed char",
+    "short": "short", "unsigned short": "short",
+    "int": "int", "unsigned int": "int",
+    "long": "long", "unsigned long": "long",
+    "long long": "long long", "unsigned long long": "long long",
+}  # fmt: skip
+
+
+def _resigned(args: list[Any], unsigned: bool) -> Any:
+    """``make_unsigned_t<T>`` and ``make_signed_t<T>``: the type of ``T``'s width of the
+    signedness asked for, which is ``T`` itself where it has that one already.
+
+    ``sizeof`` of such an alias is the width it was made from, which is what a header
+    converting a packed column by the width of its own template parameter asks - ROOT's
+    ``RColumnElement.hxx`` writes ``sizeof(std::make_unsigned_t<T>)`` - and a type that is
+    no integer of this platform's, ``bool`` as much as a class, is not guessed at.
+    """
+    if len(args) != 1 or not isinstance(args[0], CType):
+        return None
+    plain = args[0]
+    if plain.pointer or plain.dims or plain.reference or plain.is_bool:
+        return None
+    other = (UNSIGNED_OF if unsigned else SIGNED_OF).get(plain.name)
+    if other is None:
+        return None
+    return plain if other == plain.name else CType(other, written=plain.written)
+
+
+def _constant(arg: Any, program: Any = None) -> Any:
+    """The constant a template argument is, or ``None`` when this engine cannot read it.
+
+    A trait's constant is written two ways in C++ and read two ways by the parser:
+    ``std::is_same<T, U>::value`` and ``is_same_v<T, U>`` are a name, and inside a template
+    argument list the first is read as a type-id whose last part is ``value`` with the types
+    it is asked of beside it - which is the same trait, asked of the same types.
+    """
+    if isinstance(arg, CType):
+        return _trait_of_type(arg, program)
+    if isinstance(arg, Name):
+        return trait(arg, program) if is_trait(arg) else None
+    return getattr(arg, "value", None)
+
+
+def _trait_of_type(ctype: CType, program: Any = None) -> Any:
+    """The trait a type-id asks for, read as the type a condition looks like, or ``None`` for
+    one that asks no trait.
+
+    ``std::is_same<A, B>::value`` is read as a type named ``std::is_same::value`` with the
+    types it is asked of beside it, and ``std::is_same_v<A, B>`` as one named
+    ``std::is_same_v`` with them as arguments: the same trait either way, and its value is
+    what the condition is.
+    """
+    if ctype.pointer or ctype.dims or ctype.reference:
+        return None
+    parts = ctype.name.split("::")
+    if parts[-1] == "value":
+        asked = Name(Where("<trait>", 0), parts, scope_targs=list(ctype.scope_args))
+    else:
+        asked = Name(Where("<trait>", 0), parts, targs=list(ctype.args))
+    return trait(asked, program) if is_trait(asked) else None
 
 
 #: Where each arithmetic type stands in C++'s usual arithmetic conversions: values of two
@@ -223,12 +319,15 @@ def _common(args: list[Any]) -> Any:
 
 #: Each type alias of ``<type_traits>``, by the name either of its spellings gives it, as
 #: the type its arguments stand for - which is ``None`` when they are not all known here.
-ALIASES: dict[str, Callable[[list[Any]], Any]] = {
-    "remove_const": lambda args: _without_const(args[0]) if len(args) == 1 else None,
-    "remove_reference": lambda args: _without_reference(args[0]) if len(args) == 1 else None,
-    "decay": lambda args: _decayed(args[0]) if len(args) == 1 else None,
+ALIASES: dict[str, Callable[[list[Any], Any], Any]] = {
+    "remove_const": lambda args, p: _without_const(args[0]) if len(args) == 1 else None,
+    "remove_reference": lambda args, p: _without_reference(args[0]) if len(args) == 1 else None,
+    "decay": lambda args, p: _decayed(args[0]) if len(args) == 1 else None,
     "conditional": _chosen,
-    "common_type": _common,
+    "underlying_type": _underlying,
+    "common_type": lambda args, p: _common(args),
+    "make_unsigned": lambda args, p: _resigned(args, unsigned=True),
+    "make_signed": lambda args, p: _resigned(args, unsigned=False),
 }
 
 # -- the constant members a standard type answers for --------------------------
@@ -321,7 +420,7 @@ def trait(name: Name, program: Any) -> Any | None:
     kinds = _types(name)
     found = _named(name) or ""
     if kinds is not None:
-        kinds = [resolved(kind) for kind in kinds]
+        kinds = [resolved(kind, program) for kind in kinds]
     if kinds is not None and len(kinds) == 1 and found in UNARY:
         return UNARY[found](kinds[0], program)
     test = BINARY.get(found) if kinds is not None and len(kinds) == 2 else None

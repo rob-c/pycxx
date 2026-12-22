@@ -12,7 +12,8 @@ import pytest
 
 from pycxx import run_program
 from pycxx.errors import MacroError, Refusal
-from pycxx.std.buffers import CharBuffer, put_char, text_into
+from pycxx.std.buffers import CharBuffer, pointer_diff, put_char, text_into
+from pycxx.std.cells import ItemRef
 from pycxx.std.objects import array
 from pycxx.std.strings import char_at, cstr, with_char
 from pycxx.translation import translation
@@ -127,9 +128,19 @@ def test_a_char_written_through_a_pointer_to_text_fails_as_it_runs(
         run(tmp_path, capsys, body)
 
 
-def test_a_pointer_step_that_is_not_a_variables_is_refused() -> None:
-    with pytest.raises(Refusal, match=r"char\*\+\+ of a pointer that is not a variable"):
-        translation("struct S { char *p; };\nvoid f(S s) { char c = *s.p++; }", "t.cxx")
+def test_a_pointer_member_is_stepped_through_the_place_it_is(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``*s.p++`` steps the member ``s.p`` and reads the character it pointed at. This was
+    the one pointer step a translation refused - "of a pointer that is not a variable" -
+    though a member is a place as a name is; C++'s collection proxy walks its characters
+    through exactly that member, so ``Func_Next`` of one could not be translated."""
+    body = """
+    struct S { char *p; };
+    void f(S s) { char c = *s.p++; char d = *s.p; printf("%c%c\\n", c, d); }
+    int main() { char buf[] = "hi"; S s{buf}; f(s); return 0; }
+    """
+    assert run(tmp_path, capsys, body) == "hi\n"
 
 
 def test_a_byte_array_and_a_new_array_of_rows_are_numbers_in_place(
@@ -296,13 +307,13 @@ def test_a_char_array_of_bytes_is_a_buffer_where_an_array_of_text_is_a_string() 
     bytes_array = translation("void f() { const char bits[] = {0, 1, 3, 127}; }", "t.cxx").python
     assert "bits = array('char', 4, [0, 1, 3, 127])" in bytes_array
     text = translation("void f() { char name[8] = {'a', 'b', 0}; }", "t.cxx").python
-    assert "name = 'ab'" in text
+    assert "name = c_text('ab', 8)" in text
     padded = translation("void f() { char name[4] = {'a', 0, 0, 0}; }", "t.cxx").python
-    assert "name = 'a'" in padded
+    assert "name = c_text('a', 4)" in padded
     control = translation("void f() { char odd[2] = {'a', 1}; }", "t.cxx").python
     assert "odd = array('char', 2, [97, 1])" in control
     spaces = translation("void f() { char line[3] = {'a', '\\n', 0}; }", "t.cxx").python
-    assert "line = 'a\\n'" in spaces
+    assert "line = c_text('a\\n', 3)" in spaces
 
 
 def test_a_writable_char_array_can_hold_a_full_list_of_bytes() -> None:
@@ -322,3 +333,111 @@ def test_a_writable_char_array_can_hold_a_full_list_of_bytes() -> None:
 
     namespace["f"](SimpleNamespace(fill=received.append))
     assert received[0].tolist() == [97, 0, 99, 100]
+
+
+def test_a_string_resized_and_read_into_is_the_bytes_the_file_holds(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``std::string str; str.resize(size); fread(str.data(), 1, size, f)`` - ROOT's
+    ``ntuple_exporter``'s own ``ReadFileToString``. The characters a ``std::string`` holds are
+    a ``str`` here, which Python cannot write into, so the callee is handed a cell in the
+    variable's place and the variable takes the cell's characters once the call has run - the
+    bytes as the one-to-one text :mod:`pycxx.std.buffers` keeps binary data in. The rest of
+    the string, past what was read, is what the resize left there.
+    """
+    raw = tmp_path / "raw.bin"
+    raw.write_bytes(b"\x00\x7f\x80\xff")
+    body = f'''
+#include <string>
+int main() {{
+   FILE *f = fopen("{raw}", "rb");
+   std::string str;
+   str.resize(6);
+   size_t read = fread(str.data(), 1, 4, f);
+   fclose(f);
+   printf("%zu %zu", read, str.size());
+   for (size_t i = 0; i < str.size(); ++i)
+      printf(" %d", (unsigned char)str[i]);
+   printf("\\n");
+   return 0;
+}}
+'''
+    assert run(tmp_path, capsys, body) == "4 6 0 127 128 255 0 0\n"
+
+
+def test_bytes_are_compared_as_the_unsigned_characters_they_are(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``memcmp`` - ``<cstring>``'s, which ROOT's ``ntuple_exporter`` and its field tests
+    compare written pages with. Its answer is the first two bytes that differ, as unsigned
+    characters, and a ``std::string``'s characters are bytes here one for one."""
+    body = """
+#include <string>
+int main() {
+   char name[8] = "abc";
+   std::string s = "abd";
+   const char *p = "abc";
+   printf("%d %d %d %d\\n", memcmp(name, p, 3), memcmp(name, s.data(), 3),
+          memcmp(p, "abc", 3), memcmp(name, s.data(), 2));
+   return 0;
+}
+"""
+    assert run(tmp_path, capsys, body) == "0 -1 0 0\n"
+
+
+def test_an_array_a_declaration_copies_is_the_pointer_at_its_first_element(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``auto pos = buffer`` is no array: C++ converts the array's name to a pointer at its
+    first element, so ``pos += n`` moves along the buffer's own memory instead of adding
+    ``n`` to every element of a copy of it, and ``pos - buffer`` is how far it went."""
+    body = """
+int main() {
+   unsigned char buffer[4] = {1, 2, 3, 4};
+   auto pos = buffer;
+   pos += 2;
+   *pos = 9;
+   int apart = (int)(pos - buffer);
+   printf("%d %d %d %d %d\\n", (int)buffer[0], (int)buffer[1], (int)buffer[2], (int)buffer[3], apart);
+   return 0;
+}
+"""
+    assert run(tmp_path, capsys, body) == "1 2 9 4 2\n"
+
+
+def test_a_pointer_at_an_element_measures_its_way_back_along_the_array() -> None:
+    buffer = np.array([1, 2, 3, 4], dtype=np.uint8)
+    third = ItemRef(buffer, 2)
+    assert pointer_diff(third, buffer) == 2
+    assert pointer_diff(third - 1, buffer) == 1
+    assert int((third + 1).key) == 3 and int((third - 1).key) == 1
+    assert third.key - ItemRef(buffer, 1).key == 1
+    assert third.value == 3
+    with pytest.raises(TypeError, match="within one array"):
+        pointer_diff(third, "text")
+
+
+def test_a_buffer_written_from_numbers_gives_its_bytes_to_a_memcpy() -> None:
+    """A ``char[]`` built from the numbers ``0x00 0x01 0x02 0x03`` holds those bytes and no
+    text of its own: a ``memcpy`` of it reads them one for one, as the memory does."""
+    from pycxx.std.buffers import memory_bytes
+
+    assert memory_bytes(array("unsigned char", 4, [0, 1, 2, 3])) == b"\x00\x01\x02\x03"
+
+
+def test_a_memcpy_into_a_librarys_array_writes_its_items() -> None:
+    """The array a field's entry holds keeps its items where they are, so the bytes of a
+    ``memcpy`` go in one item at a time - into that array, not into a copy of it."""
+    from pycxx.std.buffers import copied
+    from pycxx.std.containers import std
+
+    held = std.array["uint8_t", 4]()
+    copied(held, array("unsigned char", 4, [110, 116, 112, 108]), 4, 0)
+    assert list(held) == [110, 116, 112, 108]
+
+
+def test_an_array_of_bytes_is_the_memory_a_page_sink_fills() -> None:
+    """``new std::byte[n]`` is memory and not a list of objects: ``std::byte`` is an
+    enumeration of ``unsigned char``, so its array is that many bytes."""
+    held = array("std::byte", 4)
+    assert held.dtype == np.dtype("uint8") and held.nbytes == 4

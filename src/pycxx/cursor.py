@@ -14,14 +14,13 @@ from typing import TYPE_CHECKING as TYPE_CHECKING
 from typing import TypeVar as TypeVar
 
 from .ctype import BUILTIN_WORDS as BUILTIN_WORDS
+from .ctype import CType as CType
 from .dialect import active as active
 from .errors import Refusal as Refusal
 from .errors import Where as Where
+from .gtest_macros import TEMPLATES as GTEST_TEMPLATES
 from .substitute import member_of as member_of
 from .tokens import Token as Token
-
-if TYPE_CHECKING:
-    from .ctype import CType as CType
 
 __all__ = ["Cursor", "NoParse", "KEYWORDS", "STD_NAMES", "looks_like_type", "is_template"]
 
@@ -70,6 +69,7 @@ KNOWN_TEMPLATES = frozenset(
     is_scalar_v is_base_of is_base_of_v any_cast get_if holds_alternative make_optional
     static_pointer_cast dynamic_pointer_cast const_pointer_cast declval bit_cast
     integral_constant conditional conditional_t enable_if enable_if_t to_integer
+    integer_sequence index_sequence make_integer_sequence make_index_sequence
     remove_const_t remove_cv_t remove_reference_t decay_t common_type_t add_const_t
     add_pointer_t make_signed_t make_unsigned_t underlying_type_t result_of_t
     invoke_result_t tuple_element_t aligned_storage_t""".split()
@@ -82,10 +82,12 @@ STD_TYPES = frozenset(
     tuple unique_ptr shared_ptr function numeric_limits complex ostringstream stringstream
     istringstream ifstream ofstream fstream ostream istream string_view size_t iterator
     runtime_error exception optional variant atomic bitset valarray initializer_list
-    type_info type_index div_t ldiv_t lldiv_t
+    type_info type_index div_t ldiv_t lldiv_t byte
     int32_t uint32_t int64_t uint64_t uint8_t ptrdiff_t mutex thread chrono mt19937
-    default_random_engine uniform_real_distribution normal_distribution nano micro milli ratio
-    duration time_point""".split()
+    random_device default_random_engine uniform_real_distribution uniform_int_distribution
+    normal_distribution exponential_distribution poisson_distribution nano micro milli ratio
+    duration time_point integer_sequence index_sequence make_integer_sequence
+    make_index_sequence""".split()
 )
 
 #: C's types that are named, not keywords, and a macro uses without declaring.
@@ -97,8 +99,9 @@ class NoParse(Exception):
 
 
 def is_template(name: str) -> bool:
-    """Does ``name`` begin a template argument list: the standard's templates, or the dialect's?"""
-    return name in KNOWN_TEMPLATES or name in active().templates
+    """Does ``name`` begin a template argument list: the standard's templates, GoogleTest's,
+    or the dialect's?"""
+    return name in KNOWN_TEMPLATES or name in GTEST_TEMPLATES or name in active().templates
 
 
 def looks_like_type(parts: list[str], known: set[str]) -> bool:
@@ -277,6 +280,11 @@ class Cursor:
         return looks_like_type(parts, self.types) or self.member_alias(parts) is not None
 
     def member_alias(self, parts: list[str]) -> CType | None:
-        """The type ``counter_t::value_type`` is, of an alias ``counter_t`` in scope."""
-        bound = self.alias_of(parts[0]) if len(parts) == 2 else None
-        return member_of(bound, parts[1]) if bound is not None else None
+        """The type ``counter_t::value_type`` is, of an alias ``counter_t`` in scope - or of a
+        class template the dialect's library answers for, ``RByteSwap<N>::value_type``, whose
+        aliases that library knows as a function of the arguments it was given."""
+        if len(parts) != 2:
+            return None
+        args = list(getattr(self, "scope_args", None) or [])
+        bound = self.alias_of(parts[0]) or CType(parts[0], args)
+        return member_of(bound, parts[1])

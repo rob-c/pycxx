@@ -15,7 +15,10 @@ import string as characters_of
 from collections.abc import Callable as Callable
 from typing import Any as Any
 
+from pycxx.platform import active as _platform_active
+
 from .buffers import CharBuffer as CharBuffer
+from .buffers import memory_bytes as memory_bytes
 from .buffers import pointer_diff as pointer_diff
 from .buffers import put_char as put_char
 from .buffers import text_into as text_into
@@ -30,6 +33,7 @@ __all__ = [
     "strlen",
     "strcmp",
     "strncmp",
+    "memcmp",
     "strcasecmp",
     "strstr",
     "strchr",
@@ -70,12 +74,13 @@ __all__ = [
     "char_pointer",
 ]
 
-#: How wide a ``size_t`` is: the standard counts a string's positions modulo 2**64.
-_SIZE_T = 2**64
+#: How wide a ``size_t`` is: the platform's word, whose positions the standard counts
+#: modulo - 64 bits on the reference platform, as :mod:`pycxx.platform` has it.
+_SIZE_T = 2**_platform_active().pointer_bits
 
 
 class _SizeType(int):
-    """A ``size_t``: a count whose arithmetic wraps at 2**64, as C++'s does.
+    """A ``size_t``: a count whose arithmetic wraps at the platform's word, as C++'s does.
 
     ``npos + 1`` is zero - the count a ``size_t`` starts from again - and not 2**64,
     which no position a ``find`` answers or a loop over a string reaches.
@@ -99,8 +104,8 @@ class _SizeType(int):
 
 
 #: ``std::string::npos``: what ``find`` gives back when there is nothing to find - a
-#: ``size_t``, whose arithmetic wraps as the standard's does.
-npos = _SizeType(2**64 - 1)
+#: ``size_t``, whose arithmetic wraps as the standard's does, at the platform's width.
+npos = _SizeType(2**_platform_active().pointer_bits - 1)
 
 
 def cstr(value: Any) -> str:
@@ -151,6 +156,27 @@ def strcmp(a: Any, b: Any) -> int:
 
 def strncmp(a: Any, b: Any, count: int) -> int:
     return _compare(cstr(a)[: int(count)], cstr(b)[: int(count)])
+
+
+def memcmp(a: Any, b: Any, count: Any) -> int:
+    """C's ``memcmp``: the first of ``count`` bytes that differ, ``a``'s as an unsigned
+    character minus ``b``'s - or zero where none does.
+
+    Not ``strcmp``'s question: a ``std::string``, a ``char[]`` and the memory ``new char[n]``
+    hands out all hold bytes, and a NUL in them is a byte like any other. A ``str``'s
+    characters are the bytes, one for one (:mod:`.buffers`), and a buffer's are its array's.
+    """
+    limit = int(count)
+    left, right = _bytes_of(a)[:limit], _bytes_of(b)[:limit]
+    for one, other in zip(left, right, strict=False):
+        if one != other:
+            return one - other
+    return 0
+
+
+def _bytes_of(value: Any) -> bytes:
+    """The bytes a value of memory or text holds - what ``memcpy`` of it would read."""
+    return memory_bytes(value)
 
 
 def strcasecmp(a: Any, b: Any) -> int:
@@ -218,7 +244,7 @@ def to_string(value: Any) -> str:
 
 def char_at(text: Any, index: Any) -> int:
     """``s[i]`` of a string, as the ``char`` - a number - C++ gives; of a buffer, the byte
-    there, a NUL or past one included.
+    there, a NUL or past one included - and of an object's bytes, the member starting there.
 
     At a string's end the answer is the NUL C++ defines ``operator[]`` to read there,
     which a C loop over a ``char *`` ends on. Past the end - where ``at()`` throws
@@ -226,6 +252,20 @@ def char_at(text: Any, index: Any) -> int:
     libstdc++'s sentence rather than inventing the zero no C++ read is defined to give.
     """
     if isinstance(text, CharBuffer):
+        return int(text[int(index)])
+    from .cells import ObjectBytes, byte_of, is_holding
+
+    if is_holding(text):
+        # ``((char *)&v)[i]``: the bytes of the number a cell holds, at the width it was
+        # declared with - which is how a split column is packed from its values.
+        return byte_of(text, index)
+    if isinstance(text, ObjectBytes):
+        # ``*(char *)((char *)obj + off)``: the object's byte at that offset, which is its
+        # member's value - a class's own bytes are the members starting there.
+        return int(text[int(index)])
+    if not isinstance(text, str):
+        # A buffer of characters that is neither of the two above: what a cast of a numeric
+        # buffer gives - an array of bytes - which is indexed as the two above are.
         return int(text[int(index)])
     string = cstr(text)
     at = int(index)
@@ -381,9 +421,27 @@ def transformed(source: Any, start: Any, stop: Any, target: Any, at: Any, op: An
         count = (len(source) if stop is None else int(stop)) - int(start)
         ranges = (source, int(start)), (other, int(begin)), (target, int(at))
         return _combined(ranges, count, op)
+    if at is None:
+        return _appended(source, start, stop, target, op)
     if op is None and copied_at_once(source, int(start), stop, target, int(at)):
         return target
     return _each(source, start, stop, target, at, _same if op is None else op)
+
+
+def _appended(source: Any, start: Any, stop: Any, target: Any, op: Any) -> Any:
+    """``std::copy``/``std::transform`` into a ``std::back_inserter``: each item put at the end.
+
+    An insert iterator is no place in the container but the container itself, which grows
+    as the algorithm walks - so a copy onto a vector that already holds some is that vector
+    longer, not its first elements overwritten.
+    """
+    if isinstance(source, str):
+        items: list[Any] = [ord(letter) for letter in cstr(source)][int(start) : stop]
+    else:
+        items = list(source[int(start) : stop])
+    for item in items:
+        target.push_back(item if op is None else op(item))
+    return target
 
 
 def _each(source: Any, start: Any, stop: Any, target: Any, at: Any, op: Any) -> Any:

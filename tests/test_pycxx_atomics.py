@@ -132,3 +132,26 @@ def test_a_weak_compare_exchange_also_writes_the_observed_value_back(
     """
     run_source(WEAKLY_EXCHANGED, "weakly_exchanged.cxx")
     assert capsys.readouterr().out == "0 2 2\n1 2 9\n"
+
+
+ALIASED = r"""
+#include <atomic>
+#include <cstdio>
+void aliased() {
+    std::atomic_bool firstWorker{true};
+    bool expected = true;
+    printf("%d %d\n", (int)firstWorker.compare_exchange_strong(expected, false), (int)expected);
+    printf("%d %d\n", (int)firstWorker.compare_exchange_strong(expected, true), (int)expected);
+    printf("%d\n", (int)firstWorker.load());
+}
+"""
+
+
+def test_the_aliased_atomic_exchanges_as_the_template_one_does(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``std::atomic_bool`` is ``std::atomic<bool>``, so it answers the exchange too - which
+    is how ROOT's snapshot test lets one worker of a slot loop in: ``firstWorker`` is
+    declared as the alias, and the exchange is what decides the entry it returns."""
+    run_source(ALIASED, "aliased.cxx")
+    assert capsys.readouterr().out == "1 1\n0 0\n0\n"

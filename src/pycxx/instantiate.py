@@ -34,13 +34,17 @@ from typing import Any as Any
 from .ctype import CType as CType
 from .errors import Refusal as Refusal
 from .errors import Where as Where
+from .nodes import Binary as Binary
 from .nodes import Call as Call
 from .nodes import ClassDecl as ClassDecl
+from .nodes import Comma as Comma
 from .nodes import Expr as Expr
+from .nodes import Fold as Fold
 from .nodes import Function as Function
 from .nodes import Literal as Literal
 from .nodes import Name as Name
 from .nodes import Node as Node
+from .nodes import Pack as Pack
 from .nodes import Typedef as Typedef
 from .nodes import VarDecl as VarDecl
 from .parse_types import defaulted as defaulted
@@ -52,7 +56,8 @@ from .substitute import bound as bound
 from .substitute import copied as copied
 from .substitute import substituted as substituted
 
-__all__ = ["ClassTemplate", "Templates", "argument_text", "mangled", "deduce_call"]
+__all__ = ["ClassTemplate", "Templates", "argument_text", "mangled", "deduce_call",
+           "sequence_ints"]  # fmt: skip
 
 
 @dataclass(eq=False)
@@ -96,6 +101,10 @@ def argument_text(arg: Any, spellings: dict[str, str], program: Any) -> str | No
         return type_spelling(arg, spellings, program)
     if isinstance(arg, Literal) and arg.kind == "bool":
         return "true" if arg.value else "false"
+    if isinstance(arg, (list, tuple)):
+        # A pack's own arguments, which a parameter's type spells as its tail.
+        texts = [argument_text(one, spellings, program) for one in arg]
+        return None if None in texts else ", ".join(str(text) for text in texts)
     value = constant(arg, program)
     return str(value) if value is not None else None
 
@@ -118,7 +127,8 @@ def type_spelling(ctype: CType, spellings: dict[str, str], program: Any) -> str 
         return None
     listed = f"<{', '.join(map(str, args))}>" if args else ""
     sizes = "".join(f"[{dim}]" for dim in dims)
-    return "const " * ctype.const + name + listed + "*" * ctype.pointer + sizes
+    return ("const " * ctype.const + "volatile " * ctype.volatile
+            + name + listed + "*" * ctype.pointer + sizes)
 
 
 class Templates:
@@ -363,7 +373,7 @@ class Templates:
         if written is not None:
             made = copied(written, {})
         else:
-            made = copied(func, self.templated(func, bindings))
+            made = copied(folded_out(func, bindings), self._unpacked(func, bindings))
         made.name, made.template, made.values, made.defaults = key, None, [], []
         made.specialises = None
         self.functions[key] = made
@@ -509,22 +519,76 @@ class Templates:
             found[name] = TemplateBinding(bindings[name].name)
         return found
 
+    def _unpacked(self, func: Function, bindings: Bindings) -> Bindings:
+        """The bindings a copy of ``func``'s body is written with: the fold expressions over
+        each parameter pack already written out by :func:`folded_out`, so the pack - whose
+        arguments no single name stands for - is no longer there to be put in."""
+        found = self.templated(func, bindings)
+        return {name: value for name, value in found.items() if not _is_pack(value)}
+
     def typed(self, bindings: Bindings) -> Bindings:
         """``bindings`` with the types each class of the program's given for a parameter
-        declares: ``T::value_type`` of a ``T`` that is ``Traits`` is ``Traits``'s typedef."""
+        declares: ``T::value_type`` of a ``T`` that is ``Traits`` is ``Traits``'s typedef.
+
+        An alias answered may name a class whose own aliases are what C++ looks through
+        next - ``TestFixture`` stands for a class of this instance's whose ``Helper_t`` is
+        an alias of its own - so each answer is asked in turn, as far as the aliases go.
+        """
         found = dict(bindings)
-        for name, value in bindings.items():
-            info = self.program.classes.get(value.name) if isinstance(value, CType) else None
-            for member in info.decl.members if info is not None else []:
-                if isinstance(member, Typedef):
-                    found[f"{name}::{member.name}"] = member.ctype
+        pending = dict(bindings)
+        # A chain of aliases cannot be longer than the classes the program declares, each
+        # one looked through once; ``Traits<T>::Base`` written as ``Traits<T>`` names its
+        # own class, which is where a chain of them would never end.
+        for _ in range(len(self.program.classes) + 1):
+            if not pending:
+                break
+            deeper = {
+                f"{name}::{member}": ctype
+                for name, value in pending.items()
+                for member, ctype in self._bound_aliases(value)
+                if not _same_class(value, ctype)
+            }
+            pending = {key: ctype for key, ctype in deeper.items() if key not in found}
+            found.update(pending)
         return found
+
+    def _bound_aliases(self, value: Any) -> list[tuple[str, CType]]:
+        """The aliases of the class a binding stands for, each the type it is here.
+
+        The class is the one the binding names - ``Traits`` - or the instance a class
+        template's ``Box<int>`` has been made into; one no instance of has been made yet
+        answers with the template's own aliases, its arguments put in, since making an
+        instance now would make this instantiation depend on itself.
+        """
+        if not isinstance(value, CType):
+            return []
+        if value.args:
+            return self._template_aliases(value)
+        info = self.program.classes.get(value.name)
+        return _aliases(info.decl, {}) if info is not None else []
+
+    def _template_aliases(self, value: CType) -> list[tuple[str, CType]]:
+        """The aliases of ``Box<int>``: the instance's, when one has been made - whose own
+        text the arguments are already put in - or the template's with them put in here."""
+        spelling = self._spelling(value.name.split("::")[-1], list(value.args))
+        key = self.keys.get(spelling) if spelling is not None else None
+        info = self.program.classes.get(key) if key is not None else None
+        if info is not None:
+            return _aliases(info.decl, {})
+        template = self.classes.get(value.name.split("::")[-1])
+        if template is None:
+            return []
+        args = bound(template.parameters, template.decl.defaults, list(value.args))
+        return _aliases(template.decl, args) if args is not None else []
 
     def _instantiate(self, template: ClassTemplate, args: list[Any], key: str) -> None:
         chosen, bindings = self._chosen(template, args)
         bindings = self.typed(bindings)
         bindings[template.name] = CType(key)
-        own = _own_types(chosen, bindings)
+        # The class's own aliases are what C++ looks through next - ``TestFixture`` stands for
+        # a class whose ``Helper_t`` is an alias of its own - so the copy of its members below
+        # is made once every alias those name has been answered too.
+        own = self.typed(_own_types(chosen, bindings))
         bindings.update(own)
         nested = self._nested(chosen, key, bindings)
         decl = _renamed(copied(chosen, bindings), key)
@@ -639,6 +703,27 @@ def _fixture(call: Call) -> str:
 def _test_name(test: str, call: Call) -> str:
     """``Name`` of the class template ``Suite_Name_Test`` a typed test is."""
     return test[len(_fixture(call)) + 1 : -len("_Test")]
+
+
+def _same_class(one: Any, other: Any) -> bool:
+    """Do two types name the same class, template arguments and all - ``Traits<int>`` and
+    ``Traits<int>``?"""
+    if not isinstance(one, CType) or not isinstance(other, CType):
+        return False
+    return (
+        one.name.split("::")[-1] == other.name.split("::")[-1]
+        and [str(arg) for arg in one.args] == [str(arg) for arg in other.args]
+    )
+
+
+def _aliases(decl: ClassDecl, bindings: Bindings) -> list[tuple[str, CType]]:
+    """Each ``typedef`` and ``using X =`` a class declares, as the type it is with
+    ``bindings`` put in its text."""
+    return [
+        (member.name, copied(member.ctype, bindings))
+        for member in decl.members
+        if isinstance(member, Typedef)
+    ]
 
 
 def _own_types(decl: ClassDecl, bindings: Bindings) -> Bindings:
@@ -760,16 +845,223 @@ def _match_args(
 ) -> bool:
     """The argument's own head and slots against the pattern's, the spare trailing
     parameters settled, and each remaining pair matched recursively."""
+    name, args = _sequence_args(name, args)
+    # A sequence of integers is one type whichever of its names either side was written
+    # with - ``std::index_sequence<N...>`` and ``std::make_index_sequence<3>`` are the
+    # ``std::integer_sequence<size_t, ...>`` the standard aliases them to.
+    pattern = _canonical_sequence(pattern)
     # The spare trailing parameters go unmatched: the argument carries no slot for them.
     spare = _vacuous_tail(pattern, args, params, vacuous)
-    count = len(args) if spare is not None else len(pattern.args)
-    shape = (pattern.name, pattern.pointer, pattern.const, count)
+    packed = _packed_slot(pattern.args)
+    count = len(pattern.args) if packed is None else packed
+    if spare is not None:
+        count = len(args)
+    # A pack's slot stands for however many arguments its tail is, so only the slots
+    # before it are compared one for one.
+    slots = len(args) if spare is not None or packed is not None else count
+    shape = (pattern.name, pattern.pointer, pattern.const, slots)
     if shape != (name, arg.pointer, arg.const, len(args)):
         return False
-    pairs = zip(pattern.args[:count], args, strict=True)
+    pairs = zip(pattern.args[:count], args[:count], strict=True)
     if not all(match(p, a, params, found, known, vacuous) for p, a in pairs):
         return False
+    if packed is not None and not _match_pack(pattern.args[packed], args[packed:], params, found):
+        return False
     return all(_settle(one, held, found) for one, held in spare or ())
+
+
+def _is_pack(value: Any) -> bool:
+    """Is ``value`` the arguments a call gave a parameter pack, rather than one class
+    template - a ``TemplateBinding``, which is a tuple but stands for a single template's
+    own head, not a list of arguments?"""
+    return isinstance(value, list) or (
+        isinstance(value, tuple) and not isinstance(value, TemplateBinding)
+    )
+
+
+def _packed_slot(slots: list[Any]) -> int | None:
+    """Where a template's type spells its parameter pack, ``N...`` of
+    ``std::integer_sequence<int, N...>`` - the tail's own arguments fill it."""
+    if slots and isinstance(slots[-1], Pack):
+        return len(slots) - 1
+    return None
+
+
+def _match_pack(pattern: Any, values: list[Any], params: set[str], found: Bindings) -> bool:
+    """``N...`` against the arguments a pack's tail stands for: ``N`` is all of them, which
+    is what a fold or an expansion writes out one at a time.
+
+    A pack the call wrote no ``<...>`` argument for is bound empty before the arguments are
+    matched - nothing was written, so nothing is fixed - and the arguments then fill it:
+    ``f(model, 0, std::make_integer_sequence<int, 4>{})`` of ``template <int... N> f(T&,
+    int, std::integer_sequence<int, N...>)`` is ``N`` being ``0, 1, 2, 3``, not none of them.
+    """
+    item = pattern.item
+    name = item.name if isinstance(item, CType) and not item.args else None
+    if isinstance(item, Name) and len(item.parts) == 1:
+        name = item.last
+    if name is not None and name in params:
+        if found.get(name) == []:
+            found[name] = list(values)
+            return True
+        return _settle(name, list(values), found)
+    return False
+
+
+#: The standard's sequences of integers: ``make_integer_sequence<int, 3>`` *is*
+#: ``integer_sequence<int, 0, 1, 2>``, and both of the ``size_t`` ones - ``index_sequence``
+#: and ``make_index_sequence`` - are ``integer_sequence<size_t, ...>``, which is the alias
+#: the standard spells them as.
+SEQUENCE_OF = {
+    "std::make_integer_sequence": None,
+    "std::make_index_sequence": CType("unsigned long"),
+}
+#: The ``size_t`` sequences, written: each is an ``integer_sequence`` of one more arguments.
+INDEX_SEQUENCE = "std::index_sequence"
+#: What a ``size_t`` sequence's element is, as the makers' own element is spelled here.
+SIZE_SEQUENCE_ELEMENT = CType("unsigned long")
+
+
+def _canonical_sequence(pattern: CType) -> CType:
+    """``pattern`` with a ``size_t`` sequence spelled as the ``integer_sequence`` it is."""
+    name, args = _sequence_args(pattern.name, list(pattern.args))
+    if name == pattern.name:
+        return pattern
+    return dataclasses.replace(pattern, name=name, args=args)
+
+
+def _sequence_args(name: str, args: list[Any]) -> tuple[str, list[Any]]:
+    """An argument's head and slots, a ``make_integer_sequence`` written out as the
+    ``integer_sequence`` it is - which is how a parameter spelled ``integer_sequence<int,
+    N...>`` reads the tail it must fill."""
+    if name == INDEX_SEQUENCE:
+        return "std::integer_sequence", [SIZE_SEQUENCE_ELEMENT, *args]
+    if name not in SEQUENCE_OF or len(args) != (1 if SEQUENCE_OF[name] is not None else 2):
+        return name, args
+    element = SEQUENCE_OF[name] or args[0]
+    count = args[0] if SEQUENCE_OF[name] is not None else args[1]
+    length = constant(count, None) if not isinstance(count, int) else count
+    if not isinstance(length, int) or length < 0:
+        return name, args
+    return "std::integer_sequence", [element, *range(length)]
+
+
+def sequence_ints(ctype: CType) -> list[int] | None:
+    """The integers a value of a standard sequence type stands for, or ``None``.
+
+    ``std::make_integer_sequence<int, 3>{}`` is ``std::integer_sequence<int, 0, 1, 2>{}``,
+    and what such a value is *for* is the pack its type carries: a template that takes one
+    fills ``int... N`` from the type and never reads the object. So the value is the
+    integers themselves - a tuple here - rather than a class the runtime would need to keep
+    a shape it can only ever be asked for by its type.
+    """
+    name, args = _sequence_args(ctype.name, list(ctype.args))
+    if name != "std::integer_sequence" or not args:
+        return None
+    values = [constant(arg, None) if not isinstance(arg, int) else arg for arg in args[1:]]
+    whole = [one for one in values if isinstance(one, int) and not isinstance(one, bool)]
+    return whole if len(whole) == len(values) else None
+
+
+# -- folds -----------------------------------------------------------------------
+
+
+def folded_out(node: Any, bindings: Bindings) -> Any:
+    """``node`` with each fold over a parameter pack ``bindings`` gives the arguments of
+    written out as the operator applied across them, which is what C++ makes of the fold.
+
+    A Python expression cannot be the fold itself: the pack is one name there, and the
+    operator is written once. So the fold is written out where the arguments are known, and
+    one a call has not given is left for the run, which is where a template written once for
+    every set of arguments reads its pack.
+
+    A part of the tree that holds no fold is the node it already was, so a copy is made only
+    of what a fold changed.
+    """
+    if isinstance(node, Fold):
+        return _fold_written(node, bindings)
+    if isinstance(node, (list, tuple)):
+        items = [folded_out(item, bindings) for item in node]
+        unchanged = all(new is old for new, old in zip(items, node, strict=True))
+        return node if unchanged else type(node)(items)
+    if isinstance(node, Node):
+        changes = {
+            item.name: folded_out(getattr(node, item.name), bindings)
+            for item in dataclasses.fields(node)
+            if item.name != "where"
+        }
+        if all(getattr(node, name) is value for name, value in changes.items()):
+            return node
+        return dataclasses.replace(node, **changes)
+    return node
+
+
+def _fold_written(fold: Fold, bindings: Bindings) -> Expr:
+    """The expression ``fold`` is with the arguments of its pack put in, or the fold itself
+    where the pack has none yet."""
+    ends = ((fold.pattern, fold.init, fold.right), (fold.init, fold.pattern, False))
+    for pattern, init, right in ends:
+        named = _pack_named(pattern, bindings)
+        if named is None:
+            continue
+        alone = {key: value for key, value in bindings.items() if key != named}
+        items = [
+            folded_out(copied(pattern, {**alone, named: value}), alone)
+            for value in bindings[named]
+        ]
+        return _operated(fold, items, init, right)
+    return fold
+
+
+def _pack_named(node: Any, bindings: Bindings) -> str | None:
+    """The one parameter pack ``node`` names that a call has given arguments, if it names
+    exactly one: a fold over two packs at once is left for the run."""
+    if node is None:
+        return None
+    from .program import walk  # here and not above: program imports this module
+
+    named = {
+        name
+        for part in walk(node)
+        if isinstance(part, Name)
+        for name in part.parts
+        if _is_pack(bindings.get(name))
+    }
+    return named.pop() if len(named) == 1 else None
+
+
+def _operated(fold: Fold, items: list[Expr], init: Expr | None, right: bool) -> Expr:
+    """The operator applied across ``items``, grouping from the end ``right`` names, with
+    ``init`` at that end where the fold gives one - and the operator's identity where the
+    pack is empty and there is none."""
+    if fold.op == ",":
+        # The comma operator's value is its last operand, and its order is written order.
+        ordered = list(items) if init is None else ([init, *items] if right else [*items, init])
+        return Comma(fold.where, ordered) if ordered else _nothing(fold)
+    if not items:
+        return init if init is not None else _nothing(fold)
+    total = _grouped(fold, items, right)
+    if init is None:
+        return total
+    if right:
+        return Binary(fold.where, fold.op, init, total)
+    return Binary(fold.where, fold.op, total, init)
+
+
+def _grouped(fold: Fold, items: list[Expr], right: bool) -> Expr:
+    """``a op (b op c)`` or ``(a op b) op c``: which operand an operator that does not
+    associate is grouped with."""
+    total = items[-1] if right else items[0]
+    rest = items[:-1] if right else items[1:]
+    for item in reversed(rest) if right else rest:
+        one, other = (item, total) if right else (total, item)
+        total = Binary(fold.where, fold.op, one, other)
+    return total
+
+
+def _nothing(fold: Fold) -> Expr:
+    """What an empty fold of the comma operator is: no value at all."""
+    return Literal(fold.where, "null", None, "void")
 
 
 def _vacuous_tail(
@@ -846,6 +1138,16 @@ def _settle(name: str, value: Any, found: Bindings) -> bool:
 
 
 def _same_value(one: Any, other: Any) -> bool:
+    """Is ``other`` the value ``one`` is - the same type by its spelling, or the same number?
+
+    A pack's own arguments are compared one by one: a call's written ``<7, 8>`` and the
+    sequence its argument is, ``std::integer_sequence<int, 7, 8>``, are the same pack even
+    though each was parsed into its own literal nodes.
+    """
+    if isinstance(one, list) or isinstance(other, list):
+        if not (isinstance(one, list) and isinstance(other, list)) or len(one) != len(other):
+            return False
+        return all(_same_value(mine, theirs) for mine, theirs in zip(one, other, strict=True))
     if isinstance(one, CType) or isinstance(other, CType):
         kinds = isinstance(one, CType) and isinstance(other, CType)
         return kinds and type_spelling(one, {}, None) == type_spelling(other, {}, None)
@@ -902,7 +1204,11 @@ def _partial(node: Node) -> bool:
 
 
 def deduce_call(
-    func: Function, explicit: list[Any], given: list[CType | None], known: Known
+    func: Function,
+    explicit: list[Any],
+    given: list[CType | None],
+    known: Known,
+    run_typed: bool = False,
 ) -> Bindings | None:
     """The arguments of the function template ``func`` for a call that writes ``explicit`` in
     its ``<...>`` and passes arguments of the types ``given``: those written, those deduced
@@ -911,17 +1217,26 @@ def deduce_call(
 
     A parameter that names an argument the call wrote is matched still: C++ fixes the
     value and requires the parameter to take the argument as it then is, so a written
-    ``f<double>`` whose parameter is ``const T&`` takes a double and refuses a set."""
+    ``f<double>`` whose parameter is ``const T&`` takes a double and refuses a set.
+
+    ``run_typed`` binds a parameter whose argument has no type here to ``auto`` - the type
+    the run carries - which is what a closure's type is: C++ deduces one no program can
+    name, so ``F &&test`` of a call with a lambda is a parameter only the run can type.
+    """
     names = list(func.template or [])
     params = set(names)
-    if len(explicit) > len(names) and not any(p.pack for p in func.params):
+    if len(explicit) > len(names) and not _packs_arguments(func):
         return None
     vacuous = _vacuous_parameters(func, set(names[len(explicit) :]))
-    fixed = dict(zip(names, explicit, strict=False))
+    fixed = _written_arguments(func, names, explicit)
     found: Bindings = fixed.copy()
     for param, kind in zip(func.params, given, strict=False):
         pattern = _parameter_pattern(param.ctype)
-        if kind is None or not _mentions(pattern, params):
+        if kind is None:
+            if run_typed and _its_own_name(pattern, params):
+                found.setdefault(pattern.name, CType("auto"))
+            continue
+        if not _mentions(pattern, params):
             continue
         if _fixed_number(fixed.get(pattern.name), param.ctype, kind):
             # Explicitly fixed arithmetic types use the usual conversions at the call.
@@ -930,6 +1245,38 @@ def deduce_call(
         if not match(pattern, arg, params, found, known, vacuous):
             return None
     return _defaulted(names, func.defaults, found)
+
+
+def _its_own_name(pattern: CType, params: set[str]) -> bool:
+    """Is a parameter's type the parameter itself - ``F`` of ``F &&test``, which an argument
+    of a type no program can name fills - and not ``F *`` or ``std::vector<F>``, which the
+    body works from the type and so needs it named?"""
+    return (
+        pattern.name in params
+        and not pattern.pointer
+        and not pattern.dims
+        and not pattern.args
+    )
+
+
+def _packs_arguments(func: Function) -> bool:
+    """May a call give ``func`` more arguments than it has template parameters, one of them
+    being a pack: ``f<1, 2, 3>()`` of ``template <int... N>``."""
+    return any(one.pack for one in func.values) or any(param.pack for param in func.params)
+
+
+def _written_arguments(func: Function, names: list[str], explicit: list[Any]) -> Bindings:
+    """Each of a template's parameters given the argument the call wrote for it, a pack's
+    own given every argument from its place to the last."""
+    packs = {one.name for one in func.values if one.pack}
+    fixed: Bindings = {}
+    for index, name in enumerate(names):
+        if name in packs:
+            fixed[name] = list(explicit[index:])
+            break
+        if index < len(explicit):
+            fixed[name] = explicit[index]
+    return fixed
 
 
 def _fixed_number(fixed: Any, param: CType, arg: CType) -> bool:
@@ -971,6 +1318,8 @@ def _argument_type(kind: CType, param: CType) -> CType:
 
 def _mentions(ctype: Any, params: set[str]) -> bool:
     """Does a parameter's type name one of the template parameters still to be deduced?"""
+    if isinstance(ctype, Pack):
+        return _mentions(ctype.item, params)
     if isinstance(ctype, CType):
         if ctype.name in params or any(_mentions(arg, params) for arg in ctype.args):
             return True
@@ -1026,7 +1375,7 @@ def _names_it(body: Node, walk: Any, name: str) -> bool:
 
 def _named_there(value: Any, name: str) -> bool:
     """Does one field of a node name ``name`` - a type, a name, or either inside a list?"""
-    if isinstance(value, (CType, Name)):
+    if isinstance(value, (CType, Name, Pack)):
         return _mentions(value, {name})
     if isinstance(value, (list, tuple)):
         return any(_named_there(one, name) for one in value)

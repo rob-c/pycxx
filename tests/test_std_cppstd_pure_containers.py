@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -272,10 +273,11 @@ def test_the_std_algorithms_take_the_range_a_translated_call_hands_them() -> Non
     std = containers.std
     values = std.vector["int"]([3, 1, 2])
     std.shuffle(values.begin(), values.end())
-    assert sorted(values) == [1, 2, 3]
+    # the shuffle is libc++'s, over the default engine this runtime keeps - `minstd_rand0`,
+    # which is libstdc++'s and is pinned by its own test - so the order is this one.
+    assert list(values) == [2, 1, 3]
     std.next_permutation(values.begin(), values.end())
-    ordered = list(values)
-    assert ordered == [1, 3, 2] or ordered == [2, 1, 3]
+    assert list(values) == [2, 3, 1]
     doubles = std.vector["double"]([0.0, 0.0])
     std.generate(doubles.begin(), doubles.end(), lambda: 2.5)
     assert list(doubles) == [2.5, 2.5]
@@ -396,6 +398,19 @@ def test_a_map_bounds_its_keys_below_and_above_and_as_one_range() -> None:
     assert (spanned.first.first, spanned.second.first) == (3, 5)
 
 
+def test_a_map_insert_answers_the_iterator_and_whether_the_key_was_new() -> None:
+    """``insert`` gives back ``pair<iterator, bool>``: the element's place and whether the
+    key was not there - the question ROOT's ``treeprocessors`` asks as
+    ``if (!nEntriesCountsMap.insert({nentries, 1U}).second)``, counting the tasks that
+    reached a cluster count already counted."""
+    mapping = containers.std.map["int", "int"]([(1, 10)])
+    fresh = mapping.insert((2, 20))
+    assert (fresh.first.first, fresh.first.second, fresh.second) == (2, 20, True)
+    held = mapping.insert((2, 99))
+    assert (held.first.first, held.first.second, held.second) == (2, 20, False)
+    assert mapping[2] == 20
+
+
 def test_a_map_inserts_or_assigns_and_tries_to_emplace() -> None:
     """``insert_or_assign`` overwrites a key that is held and ``try_emplace`` leaves it
     alone: the two insertions C++17 gave a map beside ``operator[]``, which a loop that
@@ -489,3 +504,126 @@ def test_nested_pointees_keep_the_pointer_after_the_template_arguments() -> None
     assert name_for_io("unique_ptr<unique_ptr<Item>>") == "Item**"
     assert name_for_io("vector<unique_ptr<const list<int>>>") == "vector<list<int>*>"
     assert name_for_io("A<unique_ptr<int>>") == "A<unique_ptr<int> >"
+
+
+def test_an_element_pushed_from_the_end_is_handed_back_as_c_hands_its_reference() -> None:
+    numbers = containers.std.vector["int"]()
+    assert numbers.emplace_back(3) == 3
+    assert numbers.emplace_back(4) == 4
+    assert list(numbers) == [3, 4] and numbers.size() == 2
+
+
+def test_a_vectors_element_is_emplaceable_and_read_back_where_it_was_placed() -> None:
+    class Guard:
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+    containers.extend_type_resolver(
+        lambda name: Guard if name == "CppstdPureEmplacedGuard" else None
+    )
+    guards = containers.std.vector["CppstdPureEmplacedGuard"]()
+    placed = guards.emplace_back("one.root")
+    assert isinstance(placed, Guard) and placed is guards[0]
+    assert placed.path == "one.root" and guards.emplace_back("two.root").path == "two.root"
+    containers.ABOVE_RESOLVERS.clear()
+
+
+def test_a_layer_above_answers_first_and_the_installed_resolver_answers_the_rest() -> None:
+    class Above:
+        pass
+
+    class Below:
+        pass
+
+    asked = []
+
+    def below(name: str) -> type | None:
+        asked.append(("below", name))
+        return Below if name == "CppstdPureBelowName" else None
+
+    def above(name: str) -> type | None:
+        asked.append(("above", name))
+        return Above if name == "CppstdPureAboveName" else None
+
+    containers.set_type_resolver(below)
+    containers.extend_type_resolver(above)
+    assert containers.resolved_type("CppstdPureAboveName") is Above
+    assert containers.resolved_type("CppstdPureBelowName") is Below
+    assert containers.resolved_type("CppstdPureNoName") is None
+    assert asked[0] == ("above", "CppstdPureAboveName")  # the layer above is asked first
+    assert ("below", "CppstdPureAboveName") not in asked  # and not asked again for its own
+    containers.set_type_resolver(None)
+    containers.ABOVE_RESOLVERS.clear()
+
+
+def test_a_container_compares_lexicographically_as_c_plus_plus_does() -> None:
+    """Every standard container has ``operator<``: its elements in order, the first
+    difference deciding and the shorter of two equal prefixes the lesser - which is what
+    orders a ``std::set<std::set<char>>``, whose elements are sets."""
+    std = containers.std
+    short, long = std.set["char"](["a", "b"]), std.set["char"](["a", "c"])
+    assert short < long and long > short and not long < short
+    assert short <= short and short >= short
+    nested = std.set[type(short)]([long, short])
+    assert list(nested) == [short, long]
+
+
+def test_a_multiset_of_objects_is_compared_by_the_copies_in_order() -> None:
+    """Two multisets holding the same elements are equal however each was filled, since the
+    ``<`` order decides what they hold rather than the order they were inserted in - which
+    is what a ``std::multiset<CustomStruct>`` read from a file is compared by."""
+
+    class Held:
+        _cxx_layout_ = ("Held", [])
+
+        def __init__(self, value: int = 0) -> None:
+            self.value = value
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Held) and other.value == self.value
+
+        def __lt__(self, other: Held) -> bool:
+            return self.value < other.value
+
+        __hash__ = None  # type: ignore[assignment]
+
+    ordered = containers.std.multiset[Held]
+    first, second = ordered([Held(3), Held(2), Held(2)]), ordered([Held(2), Held(3), Held(2)])
+    assert first == second
+    assert second == ordered([Held(2), Held(2), Held(3)])
+    assert first != ordered([Held(2), Held(2)])
+    assert first.count(Held(2)) == 2
+
+
+def test_an_unordered_multiset_holds_every_copy_of_its_elements() -> None:
+    """An unordered multiset holds each element as often as it was inserted: what it is
+    compared by is every copy, not the distinct elements a set keeps."""
+    std = containers.std
+    hashed = std.unordered_multiset["int"]([2, 2, 3])
+    ordered = std.multiset["int"]([3, 2, 2])
+    assert list(hashed) == [2, 2, 3]
+    assert hashed == ordered and ordered == hashed
+
+
+def test_a_braced_map_keeps_the_value_its_key_was_first_given() -> None:
+    """``std::map<int,std::string> m{{0,"a"},{0,"b"}}`` inserts each pair, and an insert of a
+    key already there changes nothing: the map holds ``a``, where ``m[0] = "b"`` would
+    replace it."""
+    mapping = containers.std.map["int", "std::string"]([(0, "a"), (0, "b")])
+    assert mapping[0] == "a"
+    mapping[0] = "b"
+    assert mapping[0] == "b"
+
+
+def test_an_unordered_container_is_copied_into_the_ordered_one_of_its_kind() -> None:
+    """An unordered spelling holds the same elements in an order C++ promises nothing of, so
+    ``m = w`` of one ``std::multiset`` and one ``std::unordered_multiset`` inserts each
+    element, as the copy assignment of one container into the other does."""
+    std = containers.std
+    kept: Any = std.multiset["float"]()
+    references.assign_into(kept, std.unordered_multiset["float"]([1.0, 1.0, 2.0]))
+    assert kept.count(1.0) == 2 and len(list(kept)) == 3
+    pairs: Any = std.multimap["std::string", "float"]()
+    references.assign_into(pairs, std.unordered_multimap["std::string", "float"]([("a", 1.0)]))
+    assert pairs.count("a") == 1
+>>>>>>> local-engines/gtree-wave2

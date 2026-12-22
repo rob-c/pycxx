@@ -72,6 +72,7 @@ from .nodes import (
 from .nrvo import Candidate as Candidate
 from .program import sized as sized_type
 from .program import walk as walk
+from .sizes import constant as constant
 from .symbols import Symbol as Symbol
 from .traits import aliased as aliased
 from .traits import resolved as resolved
@@ -96,6 +97,38 @@ class Context:
     cells: set[str] = field(default_factory=set)
     nrvo_candidate: Candidate | None = None
     nrvo_symbol: Symbol | None = None
+    #: What a ``return`` answered with, where C++ leaves the type to the body: the one type
+    #: every return agreed on, and ``None`` where a type was unnamed or two disagreed.
+    deduced: CType | None = None
+    #: Did any ``return`` answer with a type, the type C++ deduces the answer from?
+    answers: bool = False
+    #: Did two returns disagree, or name a type the translation cannot work out?
+    unclear: bool = False
+
+    @property
+    def deduces(self) -> bool:
+        """Is the type C++'s to deduce: no ``-> T`` written, or an ``auto`` one?"""
+        return self.returns is None or self.returns.name == "auto"
+
+    def carried(self) -> CType | None:
+        """The type this function answers with, where a return carried one: a ``-> T`` the
+        program wrote, else the type its returns deduced, and ``None`` for none at all."""
+        if not self.deduces:
+            assert self.returns is not None
+            return None if self.returns.is_void else self.returns.value()
+        return None if self.unclear or not self.answers else self.deduced
+
+    def carried_type(self, found: CType | None) -> None:
+        """Take one ``return``'s type, keeping the one type every return agrees on."""
+        if not self.deduces:
+            return
+        if found is None:
+            self.unclear = True
+            return
+        if not self.answers:
+            self.deduced, self.answers = found.value(), True
+        elif self.deduced is None or self.deduced.name != found.name:
+            self.unclear = True
 
 
 class VariableEmitter(StmtEmitter):
@@ -172,11 +205,30 @@ class VariableEmitter(StmtEmitter):
         symbol = self.declare(
             decl.name, "local", ctype, cell=cell, address=self._holds_an_address(decl, ctype)
         )
+        symbol.const_value = self._constant_local(decl, ctype)
         self.write_variable(symbol, value, decl)
         self._remember_return(decl, symbol, destructs)
         if destructs:
             assert self.destructed is not None
             self.destructed.append(self._destruction(symbol.py, ctype))
+
+    def _constant_local(self, decl: VarDecl, ctype: CType | None) -> Any:
+        """The number a ``const`` or ``constexpr`` local names, or ``None``.
+
+        C++ needs a *number* where an array's size or a template's value argument is written,
+        and a ``constexpr int kN = 1024`` of a function's own is one - no header declares it,
+        so nothing but the declaration says what it is. A ``const`` whose first value is a
+        constant expression is a constant too; one given a call's answer is not, and neither
+        is an aggregate or an address.
+        """
+        if decl.init is None or ctype is None or not ctype.integral:
+            return None
+        if not (ctype.const or decl.ctype.const or "constexpr" in decl.storage):
+            return None
+        if ctype.pointer or ctype.dims:
+            return None
+        value = constant(decl.init, self.program)
+        return value if value is not None else self.constant_value(decl.init)
 
     def _holds_an_address(self, decl: VarDecl, ctype: CType | None) -> bool:
         """Is a ``char *`` local given an object's address - ``char *ele = (char *)obj`` - rather
@@ -218,9 +270,12 @@ class VariableEmitter(StmtEmitter):
         assert ctype is not None
         if ctype.is_smart and not ctype.dims:  # a smart pointer may hold nothing to destroy
             return f"if {py} is not None: shared_released({py}); {py}._destruct()"
-        destructors = self._destructors(self._owned(ctype).name)
+        owned = self._owned(ctype)
+        destructors = self._destructors(owned.name)
         if destructors and all(func.body is None for func in destructors):
             return f"delete({py})"
+        if owned.name in active().guards:  # a dialect's guard is a kit object, and may be null
+            return f"if {py} is not None: {py}._destruct()"
         return f"{py}._destruct()"
 
     def _owned(self, ctype: CType) -> CType:
@@ -279,7 +334,7 @@ class VariableEmitter(StmtEmitter):
         if not ctype.is_auto:
             written = deduced_type(decl, self.typeof)
             if aliased(written):
-                made = resolved(written)
+                made = resolved(self.folded(written, decl.where), self.program)
                 if made is None:
                     why = f"{written.name} whose answer is not a constant this translator reads"
                     raise self.refuse(why, decl)
@@ -295,6 +350,35 @@ class VariableEmitter(StmtEmitter):
             # An auto reference to a dereferenced object still aliases the pointee.
             return replace(found, reference=True, const=ctype.const or found.const)
         return found.value() if not found.dims else found
+
+    def folded(self, ctype: CType, where: Any) -> CType:
+        """``ctype`` with each template argument that is a constant this translator works
+        out replaced by the number it is.
+
+        An alias of the standard's answers by its condition - ``std::conditional<C, A, B>``
+        is ``A`` where ``C`` is true - and a condition written as a trait,
+        ``std::is_same<T, U>::value``, is no constant until something evaluates it. The
+        emitter can, so the alias gets the answer rather than a word it cannot read.
+        """
+        if not ctype.args and not ctype.scope_args:
+            return ctype
+        args = [self._folded_argument(arg, where) for arg in ctype.args]
+        scoped = [self._folded_argument(arg, where) for arg in ctype.scope_args]
+        return replace(ctype, args=args, scope_args=scoped)
+
+    def _folded_argument(self, arg: Any, where: Any) -> Any:
+        """``arg`` as the constant it is, when this translator can work it out."""
+        if isinstance(arg, CType):
+            return arg
+        value = self.constant_value(arg)
+        if value is None:
+            return arg
+        kind = "bool" if isinstance(value, bool) else "int"
+        return Literal(where, kind, value, kind)
+
+    def _folded_type(self, ctype: CType | None, where: Any) -> CType | None:
+        """A type a call passes an argument as, its constant template arguments folded."""
+        return None if ctype is None else self.folded(ctype, where)
 
     def alias_of(self, decl: VarDecl, ctype: CType | None) -> Expr | None:
         """The element or member a reference names, when it is a second name for one."""
@@ -324,7 +408,20 @@ class VariableEmitter(StmtEmitter):
             kept = self._reference_tuple(source, decl)
             if kept is not None:
                 return kept
+            if isinstance(source, Name):
+                # A declaration makes a new object, even of a type this translation cannot
+                # name: an lvalue of an unknown class is copied, not shared under a second
+                # name. A class of the program's own `__deepcopy__` decides what the copy
+                # shares, which is how a smart pointer keeps pointing where it did.
+                return f"value_copy({self.value(source)})"
             return self.value(source)
+        if decl.ctype.is_auto and isinstance(decl.init, Name) and self._names_an_array(decl.init):
+            # ``auto p = buffer`` is no array: C++ converts the array's name to a pointer at
+            # its first element, so ``p += n`` moves along the buffer rather than adding ``n``
+            # to every element of a copy of it. ``auto`` deduces the type the name was
+            # declared with, an array, so this is answered here rather than where a name's
+            # own value is read.
+            return f"ItemRef({self.value(decl.init)}, 0)"
         if ctype.dims:
             return self.array_initial(decl, ctype)
         if decl.style in ("()", "{}"):
@@ -332,6 +429,11 @@ class VariableEmitter(StmtEmitter):
         if decl.init is not None:
             return self.assigned_initial(ctype, decl.init)
         return self.default(ctype, decl)
+
+    def _names_an_array(self, source: Name) -> bool:
+        """Does this name stand for an array - the one thing a use of it makes a pointer of?"""
+        named = self.lookup(source.last)
+        return named is not None and named.ctype is not None and bool(named.ctype.dims)
 
     def default(self, ctype: CType, decl: VarDecl) -> str:
         """What a variable declared with no initialiser holds: zero, ``''``, ``None``, ``T()``."""
@@ -533,12 +635,23 @@ class VariableEmitter(StmtEmitter):
         if isinstance(init, InitList):
             codes = _codes(init, decl, self.refuse)
             if _spells_text(codes):
-                return repr(_characters(init, decl, self.refuse))
+                # C++ appends the NUL its extent counts, and ``std::size`` of the array is
+                # one more than the characters: ``c_text`` keeps the extent beside the text.
+                text = _characters(init, decl, self.refuse)
+                extent = _extent(ctype)
+                return f"c_text({text!r}, {extent})" if extent else f"c_text({text!r})"
             # A braced list that is no C string - ``const char bits[] = {0, 1, 3, 7}`` -
             # is an array of bytes, which C++ indexes and does arithmetic with; a ``str``
             # truncated at its first NUL would have nothing to index.
             return f"array('char', {self._dimensions(decl, ctype, init)}, {codes})"
-        return self.value(init)
+        value = self.value(init)
+        extent = _extent(ctype)
+        if isinstance(init, Literal) and init.kind == "str":
+            # C++ sizes a character array by its extent, and the extent of one initialised
+            # from a string literal is the literal's length and the NUL it ends with - one
+            # character more than the text a ``str`` holds. ``c_text`` keeps it beside it.
+            return f"c_text({value}, {extent})" if extent else f"c_text({value})"
+        return value
 
     def static_local(self, decl: VarDecl) -> None:
         """A ``static`` local: one :class:`Static` for the program's life, made at module level.
@@ -600,6 +713,13 @@ def _codes(init: InitList, decl: VarDecl, refuse: Any) -> list[int]:
         why = f"the character array {decl.name} initialised one char at a time from variables"
         raise refuse(why, decl)
     return [int(item.value) for item in init.items]  # type: ignore[attr-defined]
+
+
+def _extent(ctype: CType) -> int | None:
+    """The ``n`` of ``char x[n]``, or ``None`` when the initialiser is what sizes the array."""
+    if len(ctype.dims) != 1 or not isinstance(ctype.dims[0], int):
+        return None
+    return int(ctype.dims[0])
 
 
 def _spells_text(codes: list[int]) -> bool:

@@ -157,6 +157,12 @@ class Dialect:
     host_object: Any = _CXX_HOST
     #: The library's constants that are Python's own: ``YES`` is ``True``.
     constants: Mapping[str, str] = field(default_factory=dict)
+    #: A constant one of the library's *headers* defines, which a program never declares -
+    #: an enumerator of an enumeration a macro includes rather than writes, whose number
+    #: C++ needs for a class template's value parameter and for the specialisation keyed by
+    #: it. It is asked the name as C++ spells it - ``Kind::kUnknown`` - and answers the
+    #: number it stands for, or ``None`` where it is no constant of the library's.
+    library_constant: Callable[[str], int | None] | None = None
     #: The library's functions that are the runtime's under another name.
     functions: Mapping[str, str] = field(default_factory=dict)
     #: The library's functions that C++ finds in the namespace of what they are given, with no
@@ -178,6 +184,10 @@ class Dialect:
     calls: Mapping[str, CallHook] = field(default_factory=dict)
     #: The classes whose static functions :attr:`calls` also covers: ``X::name(...)``.
     call_classes: frozenset[str] = frozenset()
+    #: Calls of one of the library's *methods* written as other Python, by the method's name -
+    #: where a call answers with something the library's own object cannot be asked for, as
+    #: printing a value is: ``(emitter, the member called, the call)``.
+    member_calls: Mapping[str, CallHook] = field(default_factory=dict)
     #: A member call that changes its object, as the assignment it is in Python - or ``None``:
     #: ``(emitter, type of the object, its Python, method, arguments' Python)``.
     member_statement: Callable[[Emitter, Any, str, str, list[str]], str | None] | None = None

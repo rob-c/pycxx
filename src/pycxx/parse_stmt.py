@@ -670,6 +670,9 @@ class StmtParser(ExprParser):
             ctype = self.dimensions(ctype)
         if self.accept("..."):
             pack = True
+        # ``SourceT val [[maybe_unused]]``: an attribute after the declarator says
+        # nothing a translation does, wherever on the declaration it is written.
+        self.attributes()
         default = self.initializer_value() if self.accept("=") else None
         if name:
             self.declare(name)

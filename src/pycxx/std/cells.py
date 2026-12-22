@@ -26,8 +26,9 @@ from typing import Any as Any
 
 import numpy as np
 
-__all__ = ["Cell", "Static", "ItemRef", "AttrRef", "address_of", "pointer_at", "integer_cast",
-           "byte_offset", "ObjectAddress", "pointer_now", "load", "store", "Dangling"]
+__all__ = ["Cell", "Static", "ItemRef", "AttrRef", "address_of", "address_at", "same_address",
+           "pointer_at", "integer_cast", "byte_offset", "ObjectAddress", "pointer_now", "load",
+           "store", "Dangling", "is_holding", "number_bytes", "byte_of", "set_byte"]
 
 
 def _alone(value: Any, dtype: Any, copy: bool | None) -> np.ndarray[Any, Any]:
@@ -92,6 +93,59 @@ def _only_zero(index: Any) -> None:
         raise IndexError(f"a pointer to one variable has only element 0, not element {index}")
 
 
+#: The C++ names whose bytes a ``char *`` over a variable walks, as NumPy stores them - the
+#: spellings a macro declares a variable with, which is what ``Cell.ctype`` keeps.
+def is_holding(value: Any) -> bool:
+    """Is ``value`` a cell, a reference or a library's value holder - something a C++ pointer to
+    a variable reads and writes through ``.value``?"""
+    named = type(value).__name__ in ("Cell", "ItemRef", "AttrRef")
+    return hasattr(value, "value") and (named or getattr(value, "_cint_cell", False))
+
+
+def number_bytes(cell: Any) -> bytes:
+    """``(char *)&v`` of the number ``cell`` holds: its bytes, as NumPy lays that type out.
+
+    A split column is written by walking a value's own bytes - ``reinterpret_cast<char *>(&val)[b]``
+    - so what a cast of a variable's address must answer is the memory the number is stored in,
+    at the width the variable was declared with.
+    """
+    from .objects import DTYPES
+
+    kind = DTYPES.get(cell.ctype or "")
+    if kind is None:
+        raise TypeError(
+            "the bytes of a variable are read only where the type it was declared with is known, "
+            f"and {cell.ctype!r} is not one of the arithmetic ones"
+        )
+    return np.array([cell.value], dtype=kind).tobytes()
+
+
+def byte_of(cell: Any, index: Any) -> int:
+    """``((char *)&v)[i]``: the ``i``-th byte of the number ``cell`` holds."""
+    from .objects import DTYPES
+
+    raw = number_bytes(cell)[int(index)]
+    kind = DTYPES[cell.ctype or ""]
+    if np.dtype(kind).itemsize == 1:
+        # A one-byte type's only byte is the value itself, which C reads with the
+        # signedness it was declared with: ``((signed char *)&v)[0]`` of ``0x80`` is -128,
+        # and an ``unsigned char``'s is 128.
+        return int(np.frombuffer(bytes([raw]), dtype=kind)[0])
+    return raw
+
+
+def set_byte(cell: Any, index: Any, char: Any) -> Any:
+    """``((char *)&v)[i] = c``: that byte of the number ``cell`` holds, written into it - which is
+    how an unsplit column's elements are put back together byte by byte."""
+    from .objects import DTYPES
+
+    raw = bytearray(number_bytes(cell))
+    raw[int(index)] = int(char) & 0xFF
+    kind = DTYPES[cell.ctype or ""]
+    cell.value = np.frombuffer(bytes(raw), dtype=kind)[0].item()
+    return char
+
+
 class ItemRef:
     """``&a[i]``: a pointer at element ``key`` of ``container``, read and written as ``.value``.
 
@@ -137,10 +191,28 @@ class ItemRef:
     def __rmul__(self, other: Any) -> Any:
         return other * self.value
 
+    def _in_memory(self) -> bool:
+        """Is this pointer at an element of an array - a place in memory, not a container's?
+
+        ``unsigned char buffer[52]; auto pos = buffer; pos += n`` moves along the buffer, so a
+        pointer into an array moves by whole elements. A pointer into anything else - a
+        ``std::vector``, a record - is a reference to one element, and arithmetic on it is
+        arithmetic on the element, which is what a lambda taking a value by copy reads.
+        """
+        return isinstance(self.container, np.ndarray) and isinstance(self.key, int)
+
     def __add__(self, other: Any) -> Any:
+        """``p + n``: the address ``n`` elements along, for a pointer into an array."""
+        if self._in_memory():
+            return ItemRef(self.container, self.key + int(other))
         return self.value + other
 
     def __sub__(self, other: Any) -> Any:
+        """``p - n``: the address ``n`` elements back; ``p - q``: how many apart, in memory."""
+        if self._in_memory():
+            if isinstance(other, ItemRef) and other.container is self.container:
+                return self.key - int(other.key)
+            return ItemRef(self.container, self.key - int(other))
         return self.value - other
 
     def __mul__(self, other: Any) -> Any:
@@ -249,6 +321,29 @@ def address_of(obj: Any) -> int:
         return obj._address
     SEEN[id(obj)] = obj
     return id(obj)
+
+
+def address_at(value: Any) -> int:
+    """The address a pointer names: the first element of the array it points into, else the
+    object's own - and ``0`` for the null pointer.
+
+    C++ compares two pointers by their addresses, which two views of one buffer share and two
+    arrays of equal values do not; ``id()`` cannot say that of a view, and comparing the
+    elements instead is an array's ``==``, not a pointer's.
+    """
+    if value is None:
+        return 0
+    interface = getattr(value, "__array_interface__", None)
+    if callable(interface):
+        interface = interface()
+    if isinstance(interface, dict) and interface.get("data") is not None:
+        return int(interface["data"][0])
+    return address_of(value)
+
+
+def same_address(left: Any, right: Any) -> bool:
+    """``p == q`` of two pointers: is the address each names the other's?"""
+    return address_at(left) == address_at(right)
 
 
 class Dangling:

@@ -55,6 +55,9 @@ from .nodes import (
     Expr as Expr,
 )
 from .nodes import (
+    Fold as Fold,
+)
+from .nodes import (
     Index as Index,
 )
 from .nodes import (
@@ -122,6 +125,11 @@ ALTERNATIVES = {"or": "||", "and": "&&", "bitor": "|", "xor": "^", "bitand": "&"
 
 #: The assignment operators.
 ASSIGNMENTS = frozenset("= += -= *= /= %= &= |= ^= <<= >>=".split())
+
+#: The operators a fold expression may apply to a pack (C++ [expr.prim.fold]).
+FOLD_OPERATORS = frozenset(
+    ", + - * / % ^ & | = < > << >> += -= *= /= %= ^= &= |= <<= >>= == != <= >= && || .* ->*".split()
+)
 
 #: The prefix operators.
 PREFIX = frozenset("+ - ! ~ * & ++ -- not compl".split())
@@ -260,9 +268,6 @@ class ExprParser(TypeParser):
         where = self.take().where
         place = self._parenthesised() if self.at_("(") else None
         ctype = self.pointers(self.specifiers().ctype)
-        if place is not None:
-            # ``new (slot) T(args)``: built in memory given to it, a container's slot.
-            return New(where, ctype, self.arguments() if self.at_("(") else [], place=place)
         count = None
         if self.accept("["):
             count = self.expression()
@@ -272,6 +277,12 @@ class ExprParser(TypeParser):
                 inner.append(self.expression())
                 self.expect("]")
             ctype = dataclasses.replace(ctype, dims=inner) if inner else ctype
+        if place is not None:
+            # ``new (slot) T(args)``: built in memory given to it, a container's slot, and
+            # ``new (slot) T[n]{a, b}``, an array of ``T`` built there.
+            if self.at_("{"):
+                return New(where, ctype, self.braced().items, count, braces=True, place=place)
+            return New(where, ctype, self.arguments() if self.at_("(") else [], count, place=place)
         if self.at_("("):
             return New(where, ctype, self.arguments(), count)
         if self.at_("{"):
@@ -495,6 +506,9 @@ class ExprParser(TypeParser):
         return This(self.take().where)
 
     def _parenthesised(self) -> Expr:
+        fold = self.trial(self._fold)
+        if fold is not None:
+            return fold
         self.take()
         self.angle, saved = 0, self.angle
         try:
@@ -503,6 +517,42 @@ class ExprParser(TypeParser):
             self.angle = saved
         self.expect(")")
         return inner
+
+    def _fold(self) -> Expr:
+        """``(pattern op ...)``, ``(... op pattern)``, ``(init op ... op pattern)`` and
+        ``(pattern op ... op init)``: one operator applied across a parameter pack's own
+        arguments, which the copy of a template's body writes out once per argument.
+
+        Which of the four it is, is where the ``...`` sits and which side a value that is
+        no pack is on; a fold with no value of its own - a unary fold - is empty when so
+        is the pack, and then it is the operator's identity.
+        """
+        where = self.take().where
+        if self.accept("..."):
+            op = self._fold_operator()
+            pattern = self.unary()
+            self.expect(")")
+            return Fold(where, op, pattern, None, right=False)
+        first = self.unary()
+        op = self._fold_operator()
+        self.expect("...")
+        if not self.at_(")"):
+            # ``(a op ... op b)``: C++ writes the same operator on both sides. Which of the
+            # two is the pack's, and so which is the init, is what the arguments a call
+            # gives the pack decide, so both are kept and the copy reads them.
+            self.expect(op)
+            second = self.unary()
+            self.expect(")")
+            return Fold(where, op, second, first, right=True)
+        self.expect(")")
+        return Fold(where, op, first, None, right=True)
+
+    def _fold_operator(self) -> str:
+        """The operator between a fold's pattern and its ``...``."""
+        token = self.peek()
+        if token.kind != "op" or token.text not in FOLD_OPERATORS:
+            raise NoParse
+        return self.take().text
 
     def _named_cast(self) -> Expr:
         token = self.take()
@@ -720,17 +770,35 @@ class ExprParser(TypeParser):
         return self._number() if self.peek().kind == "num" else self.type_id(strict=True)
 
     def _call_targs(self) -> list[Any]:
-        """Template arguments that must all be types, and be followed by ``(``, ``::`` or ``{``."""
+        """Template arguments that must all be types, and be followed by ``(``, ``::`` or ``{``.
+
+        Nothing declares this name a template, so ``a < b > (c)`` is the comparison chain C++
+        reads unless every argument is a type.  A name closed by ``::`` is the one shape that
+        cannot be a comparison, and there an argument may also be a value the program keeps
+        unfixed - a function template's own parameter, as ``RByteSwap<N>::bswap`` writes it -
+        for the member is reached through the class that parameter instantiates.
+        """
+        args = self.trial(lambda: self._angled(self._typed_or_number))
+        if args is not None:
+            if not self.at_("(", "::", "{", ",", ")"):
+                raise NoParse
+            return args
+        args = self._angled(self.constant)
+        if not self.at_("::"):
+            raise NoParse
+        return args
+
+    def _angled(self, read: Callable[[], Any]) -> list[Any]:
+        """``<read, read>``: one template argument list, read at the cursor's angle depth."""
         self.expect("<")
         self.angle += 1
         try:
-            args = self.listed(self._typed_or_number, ">", ">>")
+            self.split_shift()
+            args = self.listed(read, ">", ">>")
             self.split_shift()
             self.expect(">")
         finally:
             self.angle -= 1
-        if not self.at_("(", "::", "{", ",", ")"):
-            raise NoParse
         return args
 
 

@@ -11,6 +11,7 @@ the C++ line it came from.
 
 from __future__ import annotations
 
+import keyword
 import re
 from collections.abc import Callable as Callable
 from dataclasses import dataclass as dataclass
@@ -19,6 +20,7 @@ from typing import Any as Any
 from typing import ClassVar as ClassVar
 
 from .base import P as P
+from .ctype import STRINGS as STRINGS
 from .ctype import CType as CType
 from .dialect import active as active
 from .emit_calls import CallEmitter as CallEmitter
@@ -162,6 +164,7 @@ from .nodes import (
 )
 from .pairs import paired_sines as paired_sines
 from .pointwise import Moved, moved
+from .program import walk as walk
 
 __all__ = ["StmtEmitter", "Loop", "STOPS"]
 
@@ -325,11 +328,57 @@ class StmtEmitter(CallEmitter):
         self.expression_statement(node.expr)
 
     def expression_statement(self, expr: Expr) -> None:
-        """``expr;``, with assignments, ``++`` and ``delete`` written as the statements they are."""
+        """``expr;``, with assignments, ``++`` and ``delete`` written as the statements they are.
+
+        A call handed a holder with ``std::move`` leaves that holder null, as C++ does: the
+        name the object was given away through is emptied after the call, so that what a
+        later statement or the scope's end asks of it finds an empty holder rather than the
+        object the callee now owns.
+        """
         special = self._EXPRESSIONS.get(type(expr))
         if special is not None and special(self, expr):
             return
         self.out.line(self.value(expr), expr.where)
+        self._given_away(expr)
+
+    def _given_away(self, expr: Expr) -> None:
+        """The locals a call gave away with ``std::move``, emptied after it returned."""
+        for name in moved_from(expr):
+            symbol = self.symbol(name)
+            ctype = self.typeof(name)
+            if symbol is None or ctype is None or symbol.kind not in ("local", "param"):
+                continue
+            if ctype.is_smart and not self._given_by_reference(expr, name):
+                self.out.line(f"{symbol.py} = None", expr.where)
+                # The emptied holder is written as an assignment, so a lambda that gave one
+                # away says ``nonlocal`` for it, as it does for any name its body assigns.
+                self.assigned(symbol)
+
+    def _given_by_reference(self, expr: Expr, name: Name) -> bool:
+        """Is the moved holder given to a reference parameter, which binds to the holder itself?
+
+        ``f(const std::unique_ptr<T> &p)`` moves nothing: the parameter is the caller's holder
+        under another name, and it holds its object still when the call returns.
+        """
+        for node in walk(expr):
+            if isinstance(node, Call):
+                params = self._parameters_of(node)
+                for at, arg in enumerate(node.args or []):
+                    if at < len(params) and params[at].reference:
+                        if _given_away_name(arg) is name:
+                            return True
+        return False
+
+    def _parameters_of(self, call: Call) -> list[CType]:
+        """What each of ``call``'s arguments is given to, where the callee is the program's."""
+        func = call.func
+        if isinstance(func, Name):
+            return self.program.parameter_types(call)
+        if isinstance(func, Member):
+            owner = self.typeof(func.obj)
+            if owner is not None:
+                return self.program.method_types(owner.name, func.name, len(call.args))
+        return []
 
     def _assign_statement(self, expr: Assign) -> bool:
         called = self._free_compound_call(expr)
@@ -820,6 +869,7 @@ class StmtEmitter(CallEmitter):
         self.out.line("continue", node.where)
 
     def _return(self, node: Return) -> None:
+        self._answered(node)
         if self.return_local(node):
             return
         if node.value is None:
@@ -831,6 +881,19 @@ class StmtEmitter(CallEmitter):
             return
         kind = returns if returns.reference else returns.value()
         self.out.line(f"return {self.store(kind, node.value)}", node.where)
+
+    def _answered(self, node: Return) -> None:
+        """Keep the type a ``return`` answers with, which a caller may have to ask for.
+
+        C++ deduces the type of a function written without ``-> T`` from its returns, and a
+        library is told it: ROOT's frames write a column of the type ROOT's own compilation
+        deduced, and the translation - which keeps only the Python - must say it. A return
+        of no value, or one whose type the translation cannot name, is no type to tell.
+        """
+        if not self.contexts:
+            return
+        found = self.typeof(node.value) if node.value is not None else None
+        self.contexts[-1].carried_type(found)
 
     # -- switch ----------------------------------------------------------------------
 
@@ -964,13 +1027,24 @@ class StmtEmitter(CallEmitter):
         found = self.typeof(node)
         text = self.value(node)
         if isinstance(node, InitList):
-            return text, None
+            return text, self._one_element(node)
         if found is not None and (found.is_array or found.is_pointer):
             return text, found.element()
         if found is not None and self._library_container(found):
             first = found.args[0]
             return text, first if isinstance(first, CType) else None
         return f"iterate({text})", None
+
+    def _one_element(self, node: InitList) -> CType | None:
+        """The one type every item of a braced list is, which C++ deduces as its elements':
+        ``for (auto &&r : {a, b, c})`` of three of one class is three of that class. ``None``
+        where they differ, or where one of them is of a type the translation does not know."""
+        found = [self.typeof(item) for item in node.items]
+        if not found or any(each is None for each in found):
+            return None
+        one = found[0]
+        assert one is not None
+        return one if all(each is not None and each.name == one.name for each in found) else None
 
     def _library_container(self, found: CType) -> bool:
         """A ``std::vector<T>`` and its like, which Python iterates - not a map, whose entries
@@ -1075,8 +1149,7 @@ class StmtEmitter(CallEmitter):
         fill = self.value(expr.args[1]) if len(expr.args) > 1 else "0"
         count = self.value(expr.args[2]) if len(expr.args) > 2 else "0"
         buffer, offset = self._mem_destination(expr)
-        self.out.line(f"{buffer} = filled({buffer}, {fill}, {count}, {offset})",
-                      expr.where)
+        self._mem_written(expr, f"filled({buffer}, {fill}, {count}, {offset})", buffer)
 
     def _memcpy(self, expr: Call) -> None:
         """``memcpy(buf, src, n)`` - and ``memmove``, whose overlap a copy of the text
@@ -1085,8 +1158,17 @@ class StmtEmitter(CallEmitter):
         source = self.value(expr.args[1]) if len(expr.args) > 1 else "''"
         count = self.value(expr.args[2]) if len(expr.args) > 2 else "0"
         buffer, offset = self._mem_destination(expr)
-        self.out.line(f"{buffer} = copied({buffer}, {source}, {count}, {offset})",
-                      expr.where)
+        self._mem_written(expr, f"copied({buffer}, {source}, {count}, {offset})", buffer)
+
+    def _mem_written(self, expr: Call, call: str, buffer: str) -> None:
+        """The write a mem function makes, as the statement it is.
+
+        A buffer a variable holds is given the new text, since a Python string cannot be
+        written into; an array - the ``zipBuffer.get() + 1`` of a pointer into one - is
+        written where it lies by ``filled`` and ``copied`` themselves, so the call is the
+        whole statement and nothing tries to assign to an expression.
+        """
+        self.out.line(f"{buffer} = {call}" if _storable(buffer) else call, expr.where)
 
     def _mem_destination(self, expr: Call) -> tuple[str, str]:
         """A mem function's destination: the buffer, and its offset - ``buf + k`` is the
@@ -1198,7 +1280,16 @@ class StmtEmitter(CallEmitter):
         owner = self.typeof(func.obj)
         if owner is None:
             return False
+        if owner.is_smart and func.name == "swap" and len(expr.args) == 1:
+            self._smart_swap(func.obj, expr.args[0], expr)
+            return True
         target = self.value(func.obj)
+        erased = self._string_erase_removal(owner, target, func, expr)
+        if erased is not None:
+            if isinstance(func.obj, Name):
+                self.assigned(self.symbol(func.obj))
+            self.out.line(erased, expr.where)
+            return True
         args = [self.value(arg) for arg in expr.args]
         dialect = active().member_statement
         line = dialect(self, owner, target, func.name, args) if dialect is not None else None
@@ -1214,6 +1305,55 @@ class StmtEmitter(CallEmitter):
             self.assigned(self.symbol(func.obj))
         self.out.line(line, expr.where)
         return True
+
+    def _string_erase_removal(
+        self, owner: CType, target: str, func: Member, expr: Call
+    ) -> str | None:
+        """``s.erase(remove_if(s.begin(), s.end(), test), s.end())``: the idiom as the text it
+        leaves.
+
+        A ``std::string`` here holds Python's ``str``, which no compaction reaches in place:
+        the erase can only be written where the compaction is, as the characters the test
+        holds of taken out. C++'s own std::string idiom is this and nothing else - the
+        erasure runs from the range's new end to the old, which leaves the kept text.
+        """
+        if not owner.is_string or owner.dims or func.name != "erase" or len(expr.args) != 2:
+            return None
+        removal = expr.args[0]
+        if not (isinstance(removal, Call) and isinstance(removal.func, Name)):
+            return None
+        if removal.func.last not in ("remove_if", "remove") or len(removal.args) != 3:
+            return None
+        if not all(_same_string(each, target, self) for each in (*removal.args[:2], expr.args[1])):
+            return None
+        if not isinstance(removal.args[0], Call) or not isinstance(expr.args[1], Call):
+            return None
+        if removal.args[0].func.name != "begin" or expr.args[1].func.name != "end":
+            return None  # the whole of the string is what the text form can leave
+        tested = self.value(removal.args[2])
+        if removal.func.last == "remove":
+            tested = f"lambda character: character == ({tested})"
+        return f"{target} = removed_text({target}, {tested})"
+
+    def _smart_swap(self, left: Expr, right: Expr, expr: Call) -> None:
+        """``p.swap(q)``: the object each holder holds goes to the other.
+
+        Two places Python can assign to swap as its own tuple swap does - ``p, q = q, p``,
+        a member's too - and anything else, a call's result or an element, is read into a
+        temporary and written back one place at a time. Either way the holders are the
+        program's, since the runtime keeps a smart pointer as what it holds.
+        """
+        here, there = self.value(left), self.value(right)
+        if _storable(here) and _storable(there):
+            self.out.line(f"{here}, {there} = {there}, {here}", expr.where)
+        else:
+            held = self.fresh("swap")
+            self.out.line(f"{held} = {here}", expr.where)
+            self.out.line(self.store_expression(left, there), expr.where)
+            self.out.line(self.store_expression(right, held), expr.where)
+        for one in (left, right):
+            if isinstance(one, Name):
+                self.assigned(self.symbol(one))
 
     _STATEMENTS: ClassVar[dict[type, Callable[[StmtEmitter, Any], None]]] = {
         Block: _block_statement,
@@ -1256,8 +1396,42 @@ def _is_default(labels: list[Case]) -> bool:
     return any(case.value is None for case in labels)
 
 
+def _storable(text: str) -> bool:
+    """Is ``text`` a place Python stores in: a name, or one reached by dots - not a call,
+    whose result cannot be assigned to."""
+    return bool(text) and all(
+        part.isidentifier() and not keyword.iskeyword(part) for part in text.split(".")
+    )
+
+
 #: How a changed member refuses the shapes the kit does not write: the reason, and the refusal.
 Refuser = Callable[[str], Refusal]
+
+
+def _same_string(expr: Expr, target: str, emitter: Any) -> bool:
+    """Is ``expr`` a position of the string ``target`` names - ``s.begin()``, ``s.end()``?"""
+    return (
+        isinstance(expr, Call)
+        and isinstance(expr.func, Member)
+        and emitter.value(expr.func.obj) == target
+    )
+
+
+def _given_away_name(expr: Expr) -> Name | None:
+    """The local ``expr`` names, where ``expr`` is a ``std::move`` of one - else nothing."""
+    if not (isinstance(expr, Call) and isinstance(expr.func, Name) and len(expr.args) == 1):
+        return None
+    parts = expr.func.parts
+    if parts[-1:] != ["move"] or (len(parts) > 1 and parts[0] != "std"):
+        return None
+    held = expr.args[0]
+    return held if isinstance(held, Name) else None
+
+
+def moved_from(expr: Expr) -> list[Name]:
+    """The locals ``expr`` hands away with ``std::move``, in the order they are written."""
+    return [held for node in walk(expr) if (held := _given_away_name(node)) is not None]
+
 
 
 def _changing_statement(
@@ -1267,11 +1441,18 @@ def _changing_statement(
     """A member call that changes a smart pointer or a string, as an assignment.  The
     raw ``exprs`` ride along for the overloads the emitted strings cannot tell apart."""
     if owner.is_smart and name == "reset":
-        return f"{target} = {args[0] if args else 'None'}"
+        # ``p.reset()`` ends what ``p`` held there and then, not as its scope ends: what the
+        # memory is reused for, or the file the object wrote reopened for, depends on it.
+        new = f", {args[0]}" if args else ""
+        return f"{target} = reset_pointer({target}{new})"
     if owner.is_smart and name == "release":
         return f"{target} = None"
     if owner.is_string and not owner.dims:
         return _string_statement(target, name, args, refuse, exprs, typed)
+    if owner.pointer == 1 and owner.name in STRINGS and not owner.dims:
+        # ``p->clear()`` of a ``std::string *``: the kit keeps the string in the cell ``p``
+        # is, so changing it is writing the cell - ``p.value = ''`` - as ``p->size()`` reads it.
+        return _string_statement(f"{target}.value", name, args, refuse, exprs, typed)
     return None
 
 
@@ -1328,7 +1509,8 @@ def _assigned(target: str, args: list[str], exprs: Any, refuse: Refuser,
     return f"{target} = cstr({args[0]})"
 
 
-def _resized(target: str, args: list[str], refuse: Refuser) -> str:
+def _resized(target: str, args: list[str], exprs: Any, refuse: Refuser,
+          typed: Any = None) -> str:
     """``s.resize(n[, c])``: the text cut short or filled out to ``n`` characters."""
     return f"{target} = resize({', '.join([target, *args])})"
 
@@ -1397,7 +1579,7 @@ def _replaced(target: str, args: list[str], exprs: Any, refuse: Refuser,
 
 
 #: The ``std::string`` members that change the string, each as the assignment it is.
-_STRING_STATEMENTS: dict[str, Callable[[str, list[str], Refuser], str | None]] = {
+_STRING_STATEMENTS: dict[str, Callable[..., str | None]] = {
     "append": _appended,
     "operator+=": _appended,
     "push_back": _appended,

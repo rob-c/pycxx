@@ -6,6 +6,8 @@ the same C++ on macOS ARM64.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from pycxx import Refusal, run_source, translate
@@ -640,3 +642,145 @@ Wooha<AnInnocentTemplate> b;
 
 def test_a_template_template_parameter_is_translated_and_its_class_made() -> None:
     assert run_source(TEMPLATE_PARAMETER, "wooha.cxx", call=False)["b"].tag == 0
+
+
+#: A fixture of GoogleTest's whose one member is an alias of the class a test is typed for, a
+#: program naming what its type is worth through the two of them - as
+#: ``gtest/tree/ntuple/ntuple_packing.cxx`` names its ``TestFixture::Helper_t::Narrow_t``.
+ALIASES_OF_A_FIXTURE = r"""
+#include <gtest/gtest.h>
+#include <cstdio>
+#include <limits>
+
+template <typename PodT, typename NarrowT>
+struct Helper {
+   using Pod_t = PodT;
+   using Narrow_t = NarrowT;
+};
+
+template <typename HelperT>
+class Packing : public ::testing::Test {
+public:
+   using Helper_t = HelperT;
+};
+
+using PackingTypes = ::testing::Types<Helper<double, float>, Helper<int, short>>;
+TYPED_TEST_SUITE(Packing, PackingTypes);
+
+TYPED_TEST(Packing, Range)
+{
+   using Narrow_t = typename TestFixture::Helper_t::Narrow_t;
+   printf("%lu %g\n", sizeof(Narrow_t), (double)std::numeric_limits<Narrow_t>::min());
+}
+"""
+
+
+def test_an_alias_of_an_instance_is_looked_through_to_the_type_it_names(capsys) -> None:
+    """``TestFixture::Helper_t::Narrow_t`` is two aliases away from the type it means, and C++
+    looks through both before asking anything of it: the translator resolves ``Helper_t`` of
+    the instance the test is typed for, then ``Narrow_t`` of that, so
+    ``std::numeric_limits<Narrow_t>`` is the lowest value of the narrowed type - of ``float``
+    and of ``short`` - rather than a name it cannot place."""
+    python = translate(ALIASES_OF_A_FIXTURE, "packing.cxx")
+    assert "printf('%lu %g\\n', 4, 1.1754943508222875e-38)" in python
+    assert "printf('%lu %g\\n', 2, float(-32768))" in python
+    run_source(ALIASES_OF_A_FIXTURE, "packing.cxx")
+
+
+#: A function template handed on as a value: ``KahanHelper<double>`` is a function of its
+#: own, which C++ passes where a function pointer is wanted - not the template's name.
+A_TEMPLATE_ID_GIVEN_AS_A_VALUE = r"""
+#include <cstdio>
+template <typename T> T Helper(unsigned long long i) { return T(i + 1); }
+void show(double (*f)(unsigned long long)) { printf("%.1f\n", f(3)); }
+void p() { show(Helper<double>); }
+"""
+
+
+def test_a_template_id_written_where_a_value_stands_is_the_instance_it_names(capsys) -> None:
+    """``show(Helper<double>)`` hands the callee ``Helper``'s instance for ``double``, not
+    the template's own name: a call of the name alone is the run's to dispatch, and there is
+    no ``T`` at the run to build the answer from - which is what
+    ``df.Define("x", KahanHelper<double>, …)`` of dataframe_simple needs."""
+    python = translate(A_TEMPLATE_ID_GIVEN_AS_A_VALUE, "p.C")
+    assert "show(Helper__double)" in python
+    assert "show(Helper)" not in python
+    run_source(A_TEMPLATE_ID_GIVEN_AS_A_VALUE, "p.C")
+    assert capsys.readouterr().out == "4.0\n"
+
+
+#: A template whose last parameter is the type of a callable no program can name: a lambda, a
+#: function of the program's own. C++ deduces the closure's type; here the run carries it.
+CALLABLE = r"""
+#include <cstdio>
+template <typename X_t, typename Y_t, typename F>
+void checked(X_t seed, F &&test)
+{
+   X_t x;
+   Y_t y;
+   x = seed;
+   y = 2;
+   printf("%d %d %d\n", int(x), int(y), int(test(x, y)));
+}
+bool less(int a, int b) { return a < b; }
+void run()
+{
+   auto smaller = [](double a, double b) { return a < b; };
+   checked<int, long>(3, less);
+   checked<float, double>(4, smaller);
+}
+"""
+
+
+def test_a_template_deduces_the_type_the_run_carries_for_a_callable_it_cannot_name(capsys) -> None:
+    python = translate(CALLABLE, "callable.C")
+    assert "def checked__int_long_auto(seed, test):" in python
+    assert "checked__int_long_auto(3, less)" in python
+    run_source(CALLABLE, "run.C")
+    assert capsys.readouterr().out == "3 2 0\n4 2 0\n"
+
+
+def test_a_body_that_asks_the_type_of_its_callable_keeps_the_dispatcher() -> None:
+    source = """
+    template <typename T, typename F> int bytes(F &&f) { T x; return int(sizeof(F)); }
+    int asked() { auto f = [](int a, int b) { return a < b; }; return bytes<int>(f); }
+    """
+    python = translate(source, "asked.C")
+    assert "uninstantiated('the function template bytes', " in python
+    assert "__auto" not in python
+    with pytest.raises(Refusal, match="the function template bytes, used where"):
+        run_source(source, "asked.C")
+
+
+#: A name the program never makes a template, closed by ``::`` after an argument that is a
+#: template's own parameter: ``RColumnElement.hxx`` writes ``RByteSwap<N>::bswap`` that way to
+#: reverse a page's bytes on a machine whose endianness is not the file's.
+A_MEMBER_THROUGH_A_PARAMETERS_CLASS = r"""
+#include <cstdio>
+template <std::size_t N> unsigned reversed(unsigned v) { return Word<N>::swap(v); }
+void t() { printf("%08x\n", reversed<4>(0x00010203)); }
+"""
+
+
+class _ByWidth:
+    """``Word<N>``'s member, as ``RByteSwap<N>::bswap`` is: one answer for each width."""
+
+    def __getitem__(self, width: int) -> Callable[[int], int]:
+        """The swap of a word ``width`` bytes wide."""
+        return lambda value: int.from_bytes(int(value).to_bytes(width, "little"), "big")
+
+
+def test_a_member_of_the_class_a_template_parameter_fixes_is_reached(capsys) -> None:
+    """``Word<N>::swap`` is a member of the class the parameter fixes, not a comparison chain:
+    nothing in the program declares ``Word`` a template, yet ``a < b > (c)`` cannot be what
+    the C++ says, for ``(Word < N) > swap(v)`` would then have to be followed by ``::``.
+    Reading the list as template arguments when ``::`` closes it is what makes the translator
+    keep the parameter symbolic - ``Word.swap[N](v)``, the host's class asked for its width -
+    rather than dropping the argument the parameter stood for."""
+    from types import SimpleNamespace
+
+    python = translate(A_MEMBER_THROUGH_A_PARAMETERS_CLASS, "t.C")
+    assert "CXX.Word.swap[N](v)" in python
+    host = SimpleNamespace(Word=SimpleNamespace(swap=_ByWidth()))
+    run_source(A_MEMBER_THROUGH_A_PARAMETERS_CLASS, "t.C", namespace=host)
+    assert capsys.readouterr().out == "03020100\n"

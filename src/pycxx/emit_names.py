@@ -33,11 +33,13 @@ from .nodes import SizeOf as SizeOf
 from .nodes import Typedef as Typedef
 from .nodes import Unary as Unary
 from .operators import python_operator as python_operator
+from .sizes import OPERATIONS as ARITHMETIC
 from .sizes import size_of as size_of
 from .symbols import Symbol as Symbol
 from .symbols import member_name as member_name
 from .symbols import python_name as python_name
 from .traits import is_trait as is_trait
+from .traits import resolved as resolved
 from .traits import trait as trait
 
 __all__ = ["NameEmitter", "STD", "type_text"]
@@ -51,7 +53,8 @@ STD = {
         setprecision setfill
         defaultfloat ostringstream ofstream ifstream istringstream sqrt cbrt exp exp2 expm1 log
         log10 log2 log1p pow sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh fabs
-        floor ceil trunc fmod remainder hypot erf erfc tgamma lgamma isnan isinf isfinite copysign
+        floor ceil trunc fmod remainder hypot erf erfc tgamma lgamma isnan isinf isfinite
+        isnormal copysign
         fmin fmax to_string stoi stod min max strlen strcmp atoi atof tolower toupper isalnum
         isalpha isblank iscntrl isdigit isgraph islower isprint ispunct isspace isupper isxdigit
         getenv thread mutex recursive_mutex lock_guard unique_lock scoped_lock atomic
@@ -134,13 +137,27 @@ def _known_plain(name: str) -> str | None:
 
 def type_text(ctype: Any, spellings: dict[str, str] | None = None) -> str:
     """A type as C++ spells it, for a template argument: ``double``, ``std::pair<int,float>``,
-    an instance of a template as the template-id it is, ``Box<int>``."""
+    an instance of a template as the template-id it is, ``Box<int>``.
+
+    An enumeration is spelled by its own name and not by the integer it is held as here: a
+    library a template argument is given to told ``int`` cannot tell the enumeration from
+    the plain number, and the two are different types to it.
+    """
     if not isinstance(ctype, CType):
         return str(getattr(ctype, "value", ctype))
-    text = (spellings or {}).get(ctype.name, ctype.name)
+    name = ctype.enum if ctype.enum is not None else ctype.name
+    text = (spellings or {}).get(name, name)
     if ctype.args:
         text += "<" + ",".join(type_text(arg, spellings) for arg in ctype.args) + ">"
+    # An array is written as C++ writes it, ``unsigned char[4]``: a field of one is a
+    # ``std::array``, and a library told only the element type would not make it.
+    text += "".join(f"[{_dimension(dim)}]" for dim in ctype.dims)
     return text + "*" * ctype.pointer
+
+
+def _dimension(dim: Any) -> Any:
+    """An array's extent as C++ writes it: a number, or the expression that gives it."""
+    return getattr(dim, "value", dim)
 
 
 class NameEmitter(Inference):
@@ -395,7 +412,12 @@ class NameEmitter(Inference):
         return node.value if node.kind in ("int", "bool", "char") else None
 
     def _constant_name(self, node: Name) -> Any:
-        return self.trait_value(node) if is_trait(node) else None
+        """The constant a ``Name`` is: a trait's answer, or the value a ``const`` or
+        ``constexpr`` local of the program's own was given."""
+        if is_trait(node):
+            return self.trait_value(node)
+        symbol = self.symbol(node)
+        return symbol.const_value if symbol is not None else None
 
     def _constant_size(self, node: SizeOf) -> Any:
         if node.ctype is None or self.generic_type(node.ctype):
@@ -417,9 +439,14 @@ class NameEmitter(Inference):
 
     def limit(self, name: Name, node: Node, called: str) -> str:
         """``std::numeric_limits<T>::member``, the constant it is - or refused, when ``T`` is
-        no arithmetic type or not one known yet."""
+        no arithmetic type or not one known yet.
+
+        A ``T`` written as one of the standard's aliases is the type the alias stands for,
+        as C++ answered before ``numeric_limits`` saw the spelling:
+        ``numeric_limits<std::underlying_type_t<E>>`` is the range of the enum's own type.
+        """
         assert name.targs
-        kind = name.targs[0]
+        kind = resolved(name.targs[0], self.program)
         found = limit_text(kind, name.last)
         if found is None:
             why = f"std::numeric_limits<{type_text(kind)}>::{name.last}{called}"
@@ -618,6 +645,8 @@ class NameEmitter(Inference):
 
 #: The operators a constant condition is written with, as Python computes them.
 CONSTANT_OPERATIONS: dict[str, Callable[[Any, Any], Any]] = {
+    **{key: operation for key, operation in ARITHMETIC.items() if key != "/"},
+    "/": lambda a, b: a // b if isinstance(a, int) and isinstance(b, int) and b else a / b,
     "&&": lambda a, b: bool(a and b),
     "||": lambda a, b: bool(a or b),
     "==": lambda a, b: a == b,
@@ -629,6 +658,15 @@ CONSTANT_OPERATIONS: dict[str, Callable[[Any, Any], Any]] = {
 }
 
 
+def _floating(node: Literal) -> str:
+    """A floating literal as the number it is: ``0.1f`` is a ``float``, so the arithmetic it
+    is part of is C++'s single precision - ``f32(0.1)``, the nearest float to a tenth - and
+    not a double's, which a comparison with a float value answers differently."""
+    if node.ctype == "float":
+        return f"f32({node.value!r})"
+    return repr(float(node.value))
+
+
 def _character(node: Literal) -> str:
     value = node.value
     if 32 <= value < 127 and chr(value) not in "'\\":
@@ -638,7 +676,7 @@ def _character(node: Literal) -> str:
 
 _LITERALS: dict[str, Callable[[Literal], str]] = {
     "int": lambda node: str(node.value),
-    "float": lambda node: repr(float(node.value)),
+    "float": _floating,
     "str": lambda node: repr(node.value),
     "char": _character,
     "bool": lambda node: "True" if node.value else "False",

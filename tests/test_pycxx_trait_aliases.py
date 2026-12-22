@@ -76,6 +76,30 @@ def test_a_common_type_alias_names_the_type_arithmetic_makes(capsys) -> None:
     assert capsys.readouterr().out == "1\n1\n"
 
 
+def test_a_make_unsigned_or_make_signed_alias_keeps_the_type_s_width(capsys) -> None:
+    """``make_unsigned_t<short>`` is ``unsigned short`` and ``make_signed_t<unsigned long>``
+    is ``long``: the type of the same width and the other signedness, so ``sizeof`` of an
+    alias is the width of the type it was made from.
+
+    ROOT's ``RColumnElement.hxx`` writes ``sizeof(std::make_unsigned_t<DestT>)`` inside a
+    class template of its own - the width of the narrowing a packed column converts to -
+    and no alias was known here, so the whole of that header refused.
+    """
+    source = r"""
+    #include <type_traits>
+    #include <cstdio>
+    void p() {
+      using U = std::make_unsigned_t<short>;
+      using S = std::make_signed_t<unsigned long>;
+      printf("%d\n", std::is_same_v<U, unsigned short>);
+      printf("%d\n", std::is_same_v<S, long>);
+      printf("%lu %lu\n", (unsigned long)sizeof(U), (unsigned long)sizeof(S));
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "1\n1\n2 8\n"
+
+
 def test_integral_constant_value_is_the_constant_it_stands_for(capsys) -> None:
     """``std::integral_constant<int, 2>::value`` is the ``2`` - a static member the
     type carries, which a template's condition reads; the runtime once reached for it
@@ -122,3 +146,58 @@ def test_a_duration_counts_in_the_tick_a_ratio_spells(capsys) -> None:
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "5 7000\n4001\n"
+
+
+def test_a_conditional_whose_condition_is_a_trait_answers_by_it(capsys) -> None:
+    """The condition of a ``conditional`` is a constant C++ works out, and three spellings of
+    one are read: ``std::is_same<A, B>::value``, which inside a template argument list the
+    parser reads as the type-id it looks like, ``is_same_v<A, B>``, and a ``sizeof``
+    comparison. Each variable is of the type its condition chose - an ``int`` stores
+    ``1.5`` as ``1``, a ``double`` keeps it - so the numbers printed are the proof.
+    """
+    source = r"""
+    #include <type_traits>
+    #include <cstdio>
+    void p() {
+      typename std::conditional<std::is_same<int, int>::value, int, double>::type a = 1.5;
+      std::conditional_t<std::is_same_v<int, char>, int, double> b = 2.5;
+      typename std::conditional<sizeof(int) == 4, int, char>::type c = 3.5;
+      printf("%g %g %g\n", a, b, c);
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "1 2.5 3\n"
+
+
+#: An enum's own type, named through the standard's alias - ``std::underlying_type_t<E>`` is
+#: the integer type written after the enum's ``:``, and C++'s ``int`` where none is.
+UNDERLYING = r"""
+#include <type_traits>
+#include <limits>
+#include <cstdio>
+
+enum class Narrow : signed char { one };
+enum class Wide : unsigned int { one };
+enum Plain { one };
+
+void p() {
+   using A = std::underlying_type_t<Narrow>;
+   using B = std::underlying_type_t<Wide>;
+   using C = std::underlying_type_t<Plain>;
+   printf("%d %d\n", std::is_signed_v<A>, std::is_signed_v<B>);
+   printf("%lu %lu %lu\n", sizeof(A), sizeof(B), sizeof(C));
+   printf("%d %u %d\n", (int)std::numeric_limits<A>::max(), (unsigned)std::numeric_limits<B>::max(),
+          (int)std::numeric_limits<C>::min());
+}
+"""
+
+
+def test_the_underlying_type_of_an_enum_is_the_type_its_declaration_gives(capsys) -> None:
+    """``underlying_type_t<E>`` is what an enum is held in, so its range is that type's:
+    ``signed char`` for ``enum class Narrow : signed char``, ``unsigned int`` for a ``Wide``
+    declaring one, and ``int`` for an enum that writes none - which is the range a root test
+    fills an enum field to and from (``gtest/tree/ntuple/ntuple_types.cxx``). The signedness
+    a trait answers of the alias is the underlying type's too, and so is the size
+    ``sizeof`` gives it."""
+    run_source(UNDERLYING, "p.C")
+    assert capsys.readouterr().out == "1 0\n1 4 4\n127 4294967295 -2147483648\n"

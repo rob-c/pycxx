@@ -87,7 +87,9 @@ def test_each_braced_list_is_built_as_the_class_or_container_it_fills() -> None:
     assert "count(CXX.std.vector['std::string'](['a', 'b', 'c']))" in python
     assert "s.Ends(CXX.std.vector['Tree']([Tree('u', 'v', 2, 3)]))" in python
     assert "v.push_back(Tree('p', 'q', 7, 8))" in python
-    assert "v = CXX.std.vector['Tree']([Tree('x', 'y', 11, 12)])" in python
+    # ``v = {{...}}`` is C++'s ``operator=(initializer_list)``: the container ``v`` already is
+    # is refilled, not replaced, so a tree branch holding ``v``'s address goes on reading it.
+    assert "assign_into(v, [Tree('x', 'y', 11, 12)])" in python
     assert "one = Tree('e', 'f', 13, 14)" in python
 
 
@@ -114,6 +116,34 @@ def test_what_names_no_class_of_the_programs_is_left_the_list_it_was() -> None:
     assert "CXX.Lib(1, [2, 3])" in python and "CXX.Lib.Call([4, 5], [[6]])" in python
     assert "made.push_back([7, 8])" in python and "push_back([9])" in python
     assert "take([], [10])" in python
+
+
+def test_an_aggregate_given_one_braced_list_takes_its_fields_as_the_arguments() -> None:
+    """``P({1, 2.0})``: C++ initialises an aggregate field by field from the one braced list,
+    which is the member-wise constructor the translation emits - not one value the first
+    field is given, which is what the list alone would be."""
+    source = """
+    #include <vector>
+    struct P { short a; float b; };
+    struct Single { std::vector<int> v; };
+    struct Made {
+       Made(int n);
+    };
+    void f() {
+       P p({3, 30.0});
+       std::vector<P> v;
+       v.emplace_back(P({4, 40.0}));
+       Single one({1, 2, 3});
+       Made m({4, 5});
+    }
+    """
+    python = translate(source, "f.C")
+    assert "p = P(3, 30.0)" in python
+    assert "v.emplace_back(P(4, 40.0))" in python
+    # A single field takes the whole list: the clauses are the one field's own value, and a
+    # class with a constructor of its own reads the list as the one parameter it has.
+    assert "one = Single(CXX.std.vector['int']([1, 2, 3]))" in python
+    assert "m = Made([4, 5])" in python
 
 
 def test_a_class_with_constructors_takes_the_one_of_as_many_parameters() -> None:

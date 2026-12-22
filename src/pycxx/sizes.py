@@ -1,14 +1,18 @@
-"""``sizeof``: the bytes a type takes on LP64 macOS on ARM64, as clang and libc++ lay it out.
+"""``sizeof``: the bytes a type takes on the platform the engine answers for, as clang and
+libc++ lay it out there.
 
-A fundamental type's size is its width; a pointer's, a reference's to
-anything, eight bytes. An array is its elements end to end. A class of the
+The reference platform is LP64 macOS on ARM64 - :mod:`pycxx.platform` is the authority
+for its widths and every other model's - and the layout rules below are the same on each:
+a fundamental type's size is its width; a pointer's, a reference's to
+anything, the platform's word; an array is its elements end to end. A class of the
 program's is laid out as the Itanium C++ ABI does: a pointer to its virtual
 table first when it is polymorphic and inherits none, then its bases, then
 its data members in order, each at the next offset its alignment allows,
 and the whole rounded up to the largest alignment; an empty class is one
 byte, and an empty base none. The standard library's classes take what
-libc++'s do, and a library's classes what its dialect says they take
-(:attr:`~.dialect.Dialect.layouts`) - as a base too. Anything else - a class
+libc++'s do - the pointer-shaped ones scale with the platform's word, as
+:func:`_standard_shapes` has them - and a library's classes what its dialect says
+they take (:attr:`~.dialect.Dialect.layouts`) - as a base too. Anything else - a class
 nothing gives the layout of, a member whose size is not known - has no size
 here, and ``sizeof`` of it is refused.
 """
@@ -27,54 +31,95 @@ from .nodes import Literal as Literal
 from .nodes import Name as Name
 from .nodes import Unary as Unary
 from .nodes import VarDecl as VarDecl
+from .platform import Model as Model
+from .platform import active as on_platform
 
-__all__ = ["layout", "member_offsets", "size_of"]
+__all__ = ["layout", "member_offsets", "rebuild", "size_of"]
 
 #: A size and an alignment, in bytes.
 Layout = tuple[int, int]
 
-#: The pointer's size, and its alignment.
-POINTER: Layout = (8, 8)
 
-#: libc++'s classes of a fixed size, whatever their template arguments: each its size, and
-#: the alignment of the pointers it holds.
-STANDARD: dict[str, Layout] = {
-    **dict.fromkeys(
-        """std::string std::vector std::map std::set std::multimap std::multiset std::list
-        std::basic_string""".split(),
-        (24, 8),
-    ),
-    **dict.fromkeys(["std::string_view", "std::shared_ptr", "std::weak_ptr"], (16, 8)),
-    # ``std::chrono``'s ``rep``: the integer a duration counts its ticks in, as libc++'s
-    # clocks and durations keep theirs - a 64-bit one, measured of the machine's library.
-    **dict.fromkeys(["std::chrono::milliseconds::rep", "std::chrono::nanoseconds::rep",
-                     "std::chrono::seconds::rep", "std::chrono::minutes::rep",
-                     "std::chrono::hours::rep", "std::chrono::microseconds::rep",
-                     "std::chrono::steady_clock::duration::rep"], (8, 8)),
-    # ``std::type_info``: a pointer to the type's name and its flags, as libc++ lays it
-    # out on this reference machine, measured of the machine's own library.
-    **dict.fromkeys(["std::type_info", "std::type_index",
-                     "type_info", "type_index"], (16, 8)),
-    **dict.fromkeys(["std::unique_ptr", "std::nullptr_t", "nullptr_t"], POINTER),
-    **dict.fromkeys(
-        """std::unordered_map std::unordered_set std::unordered_multimap
-        std::unordered_multiset""".split(),
-        (40, 8),
-    ),
-    "std::deque": (48, 8),
-    "std::function": (32, 8),
-    "std::byte": (1, 1),
-}
+def _pointer(model: Model) -> Layout:
+    """The pointer's size and alignment: the platform's word, both."""
+    word = model.pointer_bits // 8
+    return word, word
+
+
+def _tag(model: Model) -> Layout:
+    """A ``std::variant``'s tag: an ``int`` as wide as the platform's is."""
+    width = model.int_bits // 8
+    return width, width
+
+
+def _standard_shapes(model: Model) -> dict[str, Layout]:
+    """libc++'s fixed-shape classes, scaled from the platform's pointer: the 64-bit
+    reference platform gives each the bytes it has there, and a 32-bit platform the
+    same pointers a 32-bit word holds - the numbers a 32-bit libc++'s headers give."""
+    word = model.pointer_bits // 8
+    pointer = (word, word)
+    triple, pair = (3 * word, word), (2 * word, word)
+    return {
+        **dict.fromkeys(
+            """std::string std::vector std::map std::set std::multimap std::multiset std::list
+            std::basic_string""".split(),
+            triple,
+        ),
+        **dict.fromkeys(["std::string_view", "std::shared_ptr", "std::weak_ptr"], pair),
+        # ``std::chrono``'s ``rep``: the 64-bit integer a duration counts its ticks in, on
+        # every platform the library counts ticks in a 64-bit one.
+        **dict.fromkeys(["std::chrono::milliseconds::rep", "std::chrono::nanoseconds::rep",
+                         "std::chrono::seconds::rep", "std::chrono::minutes::rep",
+                         "std::chrono::hours::rep", "std::chrono::microseconds::rep",
+                         "std::chrono::steady_clock::duration::rep"], (8, 8)),
+        # ``std::type_info``: a pointer to its virtual table and one to the type's name, as
+        # libc++ lays it out on the platform.
+        **dict.fromkeys(["std::type_info", "std::type_index",
+                         "type_info", "type_index"], pair),
+        **dict.fromkeys(["std::unique_ptr", "std::nullptr_t", "nullptr_t"], pointer),
+        **dict.fromkeys(
+            """std::unordered_map std::unordered_set std::unordered_multimap
+            std::unordered_multiset""".split(),
+            (5 * word, word),
+        ),
+        "std::deque": (6 * word, word),
+        "std::function": (4 * word, word),
+        "std::byte": (1, 1),
+    }
+
+
+#: The pointer's size, and its alignment: the platform's word, as :func:`rebuild` sets it
+#: for the model in force.
+POINTER: Layout = _pointer(on_platform())
+
+#: libc++'s classes of a fixed shape, whatever their template arguments: how many pointers
+#: each holds - a ``std::string`` three, an ``unordered_map`` five - so the size scales with
+#: the platform's word; the alignment of the pointers it holds.
+STANDARD: dict[str, Layout] = _standard_shapes(on_platform())
 
 #: The standard's class templates that hold one of their arguments and what says which - an
-#: ``unsigned int`` for libc++'s ``std::variant``, a ``bool`` for ``std::optional``.
-TAGGED: dict[str, Layout] = {"std::variant": (4, 4), "std::optional": (1, 1)}
+#: ``int`` for libc++'s ``std::variant``, a ``bool`` for ``std::optional`` - the ``int`` as
+#: wide as the platform's is.
+TAGGED: dict[str, Layout] = {"std::variant": _tag(on_platform()), "std::optional": (1, 1)}
 
 #: The standard's class templates that hold their argument a number of times, and how many.
 REPEATS = {"std::complex": 2, "std::atomic": 1}
 
 #: The standard's class templates whose size is their arguments laid out as a struct's members.
 AGGREGATES = frozenset({"std::pair", "std::tuple"})
+
+
+def rebuild() -> None:
+    """Answer for the platform in force: the pointer's size and every class of the
+    standard's that is pointer-shaped become that platform's, together - as
+    :func:`pycxx.platform.activate` calls this when the platform is switched, so the
+    tables every module imported follow it without being reloaded."""
+    global POINTER
+    model = on_platform()
+    POINTER = _pointer(model)
+    STANDARD.clear()
+    STANDARD.update(_standard_shapes(model))
+    TAGGED["std::variant"] = _tag(model)
 
 
 def size_of(ctype: CType, program: Any) -> int | None:
@@ -179,14 +224,19 @@ def _composed(name: str, kinds: list[CType], program: Any) -> Layout | None:
 
 
 def _sized_template(ctype: CType, program: Any) -> Layout | None:
-    """``std::array<T, N>``: ``N`` of ``T``; ``std::bitset<N>``: ``N`` bits in 64-bit words."""
+    """``std::array<T, N>``: ``N`` of ``T``; ``std::bitset<N>``: ``N`` bits in the words
+    the platform's ``long`` holds, as the library packs them - 64-bit words on the
+    reference platform, whose ``long`` is that wide."""
     if ctype.name == "std::array" and len(ctype.args) == 2 and isinstance(ctype.args[0], CType):
         count = constant(ctype.args[1], program)
         part = layout(ctype.args[0], program)
         return (part[0] * count, part[1]) if part is not None and count is not None else None
     if ctype.name == "std::bitset" and len(ctype.args) == 1:
         bits = constant(ctype.args[0], program)
-        return (8 * max(1, -(-bits // 64)), 8) if bits is not None else None
+        if bits is None:
+            return None
+        word = on_platform().long_bits
+        return word // 8 * max(1, -(-bits // word)), word // 8
     return None
 
 
@@ -459,11 +509,49 @@ def _negated(value: Unary, program: Any) -> int | None:
 
 
 def _named_constant(value: Name, program: Any) -> int | None:
-    """A ``const`` integral global given a constant."""
-    found = program.globals.get(value.last) if program is not None else None
-    if len(value.parts) > 1 or found is None:
+    """A ``const`` integral global given a constant, an enumerator, or a constant of the
+    library's headers that the program never declares.
+
+    A macro writes an enumerator where C++ needs a number - ``int a[kSize]``, or a template's
+    value argument ``Proxy<T, ROOT::kSTLvector>`` - and the enumeration's items in order give
+    it: the first is zero where nothing was written, and each after one more than the last.
+    An enumeration a header defines and the program only includes by angle bracket is no
+    enumeration of the program's, so the dialect - which knows the library's headers - is
+    asked its number.
+    """
+    alone = program is not None and len(value.parts) == 1
+    found = program.globals.get(value.last) if alone else None
+    if found is not None and found.ctype.const and found.ctype.integral:
+        return constant(found.init, program)
+    # A macro names an enumerator bare or through the namespace it is declared in -
+    # ``kSTLvector`` inside ``ROOT``, ``ROOT::kSTLvector`` outside it - and both are it.
+    enumeration = _enumeration_of(value, program) if program is not None else None
+    if enumeration is not None:
+        running: int | None = None
+        for item, written in enumeration.items:
+            running = constant(written, program) if written is not None else (
+                0 if running is None else running + 1)
+            if item == value.last:
+                return running
         return None
-    return constant(found.init, program) if found.ctype.const and found.ctype.integral else None
+    asked = active().library_constant
+    return asked("::".join(value.parts)) if asked is not None else None
+
+
+def _enumeration_of(value: Name, program: Any) -> Any:
+    """The enumeration whose item ``value`` names: the one the qualifier names for a scoped
+    ``Kind::kUnknown``, whose names belong to no scope around it, or, for a bare name, the
+    enumeration declared with that item.
+
+    A scoped enumerator is what a class template's value parameter is often given -
+    ``RColumnElement<bool, ENTupleColumnType::kUnknown>`` - and without it the specialisation
+    is one for arguments the translator cannot work out.
+    """
+    if len(value.parts) > 1:
+        found = program.enums.get(value.parts[-2])
+        if found is not None:
+            return found
+    return program.enumerator_enum.get(value.last)
 
 
 def _operated(value: Binary, program: Any) -> int | None:

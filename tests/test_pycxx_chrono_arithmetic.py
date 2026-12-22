@@ -91,3 +91,20 @@ def test_a_task_can_scale_a_duration_literal_by_its_thread_number(capsys) -> Non
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "7 4.5\n"
+
+
+def test_a_duration_scaled_by_a_number_counts_in_its_own_tick(capsys) -> None:
+    """``2 * milliseconds(5)`` is ``milliseconds(10)`` and ``d / 2`` is half of it: C++
+    scales a duration by its rep, which a thread's number of microseconds is - the
+    ``sleep_for(threadId * 1us)`` ROOT's own slot tests wait with."""
+    source = r"""
+    #include <chrono>
+    #include <cstdio>
+    void p() {
+       auto d = 2 * std::chrono::milliseconds(5);
+       auto e = std::chrono::microseconds(4) * 3;
+       printf("%lld %lld\n", (long long)d.count(), (long long)e.count());
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "10 12\n"

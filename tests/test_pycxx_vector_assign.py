@@ -8,6 +8,7 @@ import pytest
 
 from pycxx import run_program
 from pycxx.std.containers import std
+from pycxx.std.references import assign_into
 
 PROGRAM = r"""
 #include <cstdio>
@@ -51,3 +52,21 @@ def test_a_container_of_c_strings_gives_back_text_and_one_of_strings_gives_strin
     assert type(pointers).__name__ == "vector<const char*>"
     assert std.vector[type(pointers).element] is type(pointers)
     assert type(std.vector["std::string"](["Rene"])[0]) is std.string
+
+
+def test_one_container_of_a_kind_is_copied_element_by_element_into_another() -> None:
+    """``s = t`` of two ``std::sets`` is C++'s copy assignment: the elements ``t`` holds go
+    into the object ``s`` already is, so what else points at ``s`` sees them. A braced list
+    given to a ``set`` was written that way already; a whole container of the same kind is
+    the same store, and the kit's containers iterate their elements - a map's pairs among
+    them - so every kind is copied by clearing and inserting.
+    """
+    first, second = std.set["float"]([1.0, 2.0]), std.set["float"]([3.0])
+    assign_into(first, second)
+    assert list(first) == [3.0]
+    mapped, other = std.map["int", "double"]({1: 1.5}), std.map["int", "double"]({2: 2.5})
+    assign_into(mapped, other)
+    assert [(pair.first, pair.second) for pair in mapped] == [(2, 2.5)]
+    held = std.multiset["float"]([1.0])
+    assign_into(held, std.multiset["float"]([4.0, 4.0]))
+    assert list(held) == [4.0, 4.0]

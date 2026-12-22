@@ -16,6 +16,8 @@ from typing import Any as Any
 
 from .exceptions import caught as caught
 from .exceptions import internal as internal
+from .exceptions import thrown as _thrown
+from .state import STATE as STATE
 from .state import cxx as cxx
 from .state import flush as flush
 from .state import report as report
@@ -42,16 +44,24 @@ __all__ = [
 
 def IsTrue(value: Any, text: str, file: str, line: int, fatal: bool) -> bool:
     """``EXPECT_TRUE(c)``."""
+    if value is True and STATE.pending is None:
+        return True
     return _truth(bool(value), True, text, file, line, fatal)
 
 
 def IsFalse(value: Any, text: str, file: str, line: int, fatal: bool) -> bool:
     """``EXPECT_FALSE(c)``."""
+    if value is False and STATE.pending is None:
+        return True
     return _truth(bool(value), False, text, file, line, fatal)
 
 
 def _truth(value: bool, wanted: bool, text: str, file: str, line: int, fatal: bool) -> bool:
-    flush()
+    # Nothing being reported and the assertion holding is what a loop's assertion is, at
+    # every entry of it: `flush` is asked only when it could have something to print, which
+    # is a read of what the test is reporting against the call.
+    if STATE.pending is not None:
+        flush()
     if value is wanted:
         return True
     said = f"Value of: {text}\n  Actual: {show(value)}\nExpected: {show(wanted)}"
@@ -160,17 +170,6 @@ def Near(a: Any, b: Any, error: Any, left: str, right: str, bound: str, file: st
     return report(file, line, said, fatal)
 
 
-def _thrown(statement: Callable[[], Any]) -> BaseException | None:
-    """What running ``statement`` throws - ``None`` for nothing - letting xrdroot's gaps through."""
-    try:
-        statement()
-    except BaseException as why:
-        if internal(why):
-            raise
-        return why
-    return None
-
-
 def Throws(statement: Callable[[], Any], kind: str, text: str, file: str, line: int,
            fatal: bool) -> bool:  # fmt: skip
     """``EXPECT_THROW(statement, kind)``: the statement throws what a ``catch (kind &)`` takes."""
@@ -217,7 +216,8 @@ def That(value: Any, matcher: Any, text: str, spelled: str, file: str, line: int
     if rule.matches(value):
         return True
     why = f", {rule.explanation}" if rule.explanation else ""
-    said = f"Value of: {text}\nExpected: {rule.describe()}\n  Actual: {show(value)}{why}"
+    actual = rule.actual if rule.actual is not None else f"{show(value)}{why}"
+    said = f"Value of: {text}\nExpected: {rule.describe()}\n  Actual: {actual}"
     return report(file, line, said, fatal)
 
 

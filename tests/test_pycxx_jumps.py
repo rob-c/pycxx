@@ -206,3 +206,21 @@ def test_a_static_that_takes_its_own_address_is_made_before_it_is_filled() -> No
     ``static int x = (f(&x), 0);`` - which Python cannot, so the cell is made first."""
     python = translate("int take(int *p) { return *p; }\nstatic int x = (take(&x), 0);\n")
     assert "x = Cell(0, 'int')" in python and "x.value = " in python
+
+
+def test_a_step_of_a_temporary_is_the_value_one_on(capsys) -> None:
+    """``--(v.begin() + 2)``: C++'s ``operator--`` is a member function, so it can be called on
+    what a call built - an iterator, not an lvalue - and the value is the one step, which is
+    all that is left of a temporary nobody else can read."""
+    source = r"""
+    #include <cstdio>
+    #include <vector>
+    void p() {
+       std::vector<int> v{1, 2, 3, 4};
+       auto back = --(v.begin() + 2);
+       auto same = ++(v.begin() + 1);
+       printf("%d %d\n", *back, *same);
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "2 3\n"

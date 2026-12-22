@@ -11,6 +11,7 @@ seeded with 1, so a program drawing from it draws the numbers it does there.
 
 from __future__ import annotations
 
+import copy
 import math
 import os
 from collections.abc import Callable as Callable
@@ -19,7 +20,16 @@ from typing import ClassVar as ClassVar
 
 import numpy as np
 
+from pycxx.platform import active as _platform_active
+
 from .strings import npos as _npos
+
+#: The standard's typedefs as the platform in force spells them: a variant's alternative is
+#: written with C++'s own names, so ``std::int32_t`` and ``int`` are the one alternative, and
+#: a file that normalises a name spells the other. :mod:`pycxx.ctype` has the same table for
+#: the emitters; this module cannot import it, since the ctype a declaration reads asks the
+#: dialect, which is built on this runtime.
+_TYPEDEFS: dict[str, str] = _platform_active().typedefs()
 
 #: Python's own ``hash``, which :class:`hash` - one of ``ROOT.std``'s names - would
 #: otherwise shadow in this module, where ``integral_constant`` hashes its value.
@@ -64,32 +74,12 @@ def rand() -> int:
     _RAND_STATE[0] = made
     return made % (RAND_MAX + 1)
 
-#: The NumPy type of each C++ arithmetic type ``numeric_limits`` is asked of, as LP64 macOS
-#: on ARM64 has them: ``char`` signed, ``wchar_t`` a signed 32-bit integer, ``long double``
-#: the same as ``double``.
-_KINDS = {
-    "bool": np.bool_,
-    "char": np.int8,
-    "signed char": np.int8,
-    "unsigned char": np.uint8,
-    "wchar_t": np.int32,
-    "char8_t": np.uint8,
-    "char16_t": np.uint16,
-    "char32_t": np.uint32,
-    "short": np.int16,
-    "unsigned short": np.uint16,
-    "int": np.int32,
-    "unsigned int": np.uint32,
-    "unsigned": np.uint32,
-    "long": np.int64,
-    "unsigned long": np.uint64,
-    "long long": np.int64,
-    "unsigned long long": np.uint64,
-    "size_t": np.uint64,
-    "float": np.float32,
-    "double": np.float64,
-    "long double": np.float64,
-}
+#: The NumPy type of each C++ arithmetic type ``numeric_limits`` is asked of, as the
+#: platform in force has them - :mod:`pycxx.platform` is the authority. On the reference
+#: platform, LP64 macOS on ARM64, ``char`` is signed, ``wchar_t`` a signed 32-bit integer
+#: and ``long double`` the same as ``double``; a 32-bit platform's ``long`` and
+#: ``size_t``, and an ILP16 machine's ``int``, are that platform's.
+_KINDS = _platform_active().dtypes()
 
 #: The members of ``numeric_limits<T>`` that are functions, ``epsilon()``; the rest are
 #: constants, ``digits``.
@@ -586,6 +576,29 @@ class _Atomic:
     def fetch_sub(self, value: Any = 1) -> Any:
         old, self._value = self._value, self.value_type(self._value - value)
         return old
+
+    def compare_exchange_strong(self, expected: Any, desired: Any) -> bool:
+        """``std::atomic::compare_exchange_strong``: store ``desired`` if still ``expected``.
+
+        C++ takes ``expected`` by reference and, when the exchange fails, writes the value
+        the atomic was seen to hold into it. The call the translation writes hands the
+        variable over as a cell for exactly that, so a cell's value is compared and written
+        back; a plain value, which is all a hand-written call can pass, is only compared -
+        Python gives the callee no way back to the caller's variable.
+        """
+        cell = hasattr(expected, "value")
+        held = expected.value if cell else expected
+        if self._value != held:
+            if cell:
+                expected.value = self._value
+            return False
+        self._value = self.value_type(desired)
+        return True
+
+    def compare_exchange_weak(self, expected: Any, desired: Any) -> bool:
+        """``std::atomic::compare_exchange_weak``: the strong one's answer. C++ allows a
+        weak exchange to fail for no reason, and nothing here fails for none."""
+        return self.compare_exchange_strong(expected, desired)
 
     def __iadd__(self, value: Any) -> _Atomic:
         self._value = self.value_type(self._value + value)
@@ -1740,12 +1753,34 @@ class optional:
         """``*o`` of a floating-point-holding optional, as a float read converts to."""
         return float(self.value())
 
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> optional:
+        """``T b = a;`` of an optional: the value it holds is copied, as C++'s copies it.
+
+        ``copy.deepcopy`` is what the runtime makes of a copy constructor, so an optional
+        handed to a variant's ``operator=`` copies what it holds rather than sharing the
+        object - and an empty optional is the one sentinel, not a new object.
+        """
+        made = optional.__new__(self.__class__)
+        made._value = self._value if self._value is _EMPTY else _copied(self._value)
+        return made
+
     def __getattr__(self, name: str) -> Any:
         """``o->member``: the held value's member, which the arrow reaches - a held
-        string's C++ members among them, as the emitter would have answered them."""
-        if self._value is _EMPTY:
+        string's C++ members among them, as the emitter would have answered them.
+
+        A name of Python's own is never the held value's: ``copy`` asks an object for its
+        ``__deepcopy__`` and ``__setstate__`` while it is still being made, with no slot
+        filled, and lending the held value's answer to those would answer for an object
+        that is not this one.
+        """
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        try:
+            held = object.__getattribute__(self, "_value")
+        except AttributeError:  # an object being made, whose slot is not filled yet
+            raise AttributeError(name) from None
+        if held is _EMPTY:
             raise AttributeError(f"std::optional without a value has no member {name!r}")
-        held = self._value
         if isinstance(held, str):
             member = _string_member(name)
             if member is not None:
@@ -1779,14 +1814,75 @@ _VARIANT_ZEROES: dict[str, Any] = {
 _VARIANT_CLASSES: dict[tuple[str, ...], type] = {}
 
 
+#: What a stored number is called in the classes the containers here build: a column of
+#: ``std::int8_t`` and one of ``char`` are the same numpy ``int8``, so the class an element
+#: is named for is a ``vector<char>`` either way - and an alternative a file spells
+#: ``std::int8_t`` is that class.
+_STORED_AS = {"signed char": "char"}
+
+
+def _kind_parts(kind: str) -> tuple[str, tuple[str, ...]]:
+    """An alternative's spelling as its class's name and the arguments it takes, both of
+    C++'s own spelling - ``std::optional<std::int32_t>`` is ``('optional', ('int',))``."""
+    text = kind.strip()
+    while text.startswith("std::"):
+        text = text[len("std::"):]
+    stand_in = _TYPEDEFS.get(kind.strip()) or _TYPEDEFS.get(text)
+    if stand_in is not None:  # ``std::int32_t`` is ``int``: one alternative, two spellings
+        return _kind_parts(stand_in)
+    head, sep, rest = text.partition("<")
+    if not sep or not rest.endswith(">"):
+        return _STORED_AS.get(head, head), ()
+    return (head, tuple(_spelled_argument(arg) for arg in _arguments(rest[:-1])))
+
+
+def _spelled_argument(arg: str) -> str:
+    """A template argument as C++ spells it, its typedefs written out and its namespaces gone."""
+    head, args = _kind_parts(arg)
+    return head if not args else f"{head}<{','.join(args)}>"
+
+
+def _arguments(text: str) -> list[str]:
+    """A template argument list's arguments, split at the commas between them."""
+    found: list[str] = []
+    depth, start = 0, 0
+    for index, character in enumerate(text):
+        depth += (character == "<") - (character == ">")
+        if character == "," and depth == 0:
+            found.append(text[start:index])
+            start = index + 1
+    return [*found, text[start:]]
+
+
+def _same_kind(one: str, other: str) -> bool:
+    """Are two alternative spellings one C++ type - the typedefs C++ looks through, and the
+    arguments only compared where both spell them?"""
+    head, args = _kind_parts(one)
+    other_head, other_args = _kind_parts(other)
+    if head != other_head:
+        return False
+    return not args or not other_args or args == other_args
+
+
+def _same_alternatives(one: tuple[str, ...], other: tuple[str, ...]) -> bool:
+    """Are two alternative lists one C++ type's - ``std::optional<int32_t>`` and
+    ``std::optional<int>`` the same, as C++'s own typedefs make them?"""
+    if len(one) != len(other):
+        return False
+    return all(_same_kind(mine, theirs) for mine, theirs in zip(one, other, strict=True))
+
+
 def _holds_kind(kind: str, value: Any) -> bool:
     """Is ``value`` of the C++ kind ``kind`` names - as a variant's alternative matches it?"""
-    found = _VARIANT_KINDS.get(kind)
+    head, args = _kind_parts(kind)
+    found = None if args else (_VARIANT_KINDS.get(kind) or _VARIANT_KINDS.get(head))
     if found is not None:
         if found is int:  # a bool is no integer alternative, as C++ keeps them apart
             return isinstance(value, int) and not isinstance(value, bool)
         return isinstance(value, found)
-    return kind_of(value) == kind.replace("std::", "")
+    # A class alternative - ``std::optional<int>``, ``std::variant<int, float>`` - is the
+    # class the value already is: the typedefs are looked through, as C++ looks through them.
+    return _same_kind(kind, kind_of(value))
 
 
 class variant:
@@ -1819,8 +1915,22 @@ class variant:
             first = self.alternatives[0]
             self._kind, self._value = first, _VARIANT_ZEROES.get(first.replace("std::", ""))
             return
-        self._value = values[0]
-        self._kind = self._alternative_of(values[0])
+        self._kind, self._value = self._taken(values[0])
+
+    def _taken(self, value: Any) -> tuple[str | None, Any]:
+        """The alternative ``value`` puts in this variant, and the value itself.
+
+        A variant of the same alternatives - of the one C++ type, however a file spells the
+        typedefs in it - is copied by the alternative *it* holds, which is what C++'s copy
+        constructor and copy assignment both do. Anything else is the alternative its own
+        class makes it, and two alternatives of one Python class are told apart in order.
+        """
+        if isinstance(value, variant) and _same_alternatives(value.alternatives,
+                                                             self.alternatives):
+            if value.kind is None:
+                return None, None
+            return self.alternatives[value.index()], value.held
+        return self._alternative_of(value), value
 
     def _alternative_of(self, value: Any) -> str:
         """The alternative the value is, among this variant's - or a refusal of them all."""
@@ -1840,18 +1950,70 @@ class variant:
         """The alternative it holds, as the brackets spelled it - or ``""`` held nothing."""
         return self._kind
 
+    #: ``std::variant::npos``: the index a variant that holds no alternative answers.
+    valueless_index: ClassVar[int] = -1
+
     def index(self) -> int:
-        """``index()``: which alternative it holds, counting from zero."""
+        """``index()``: which alternative it holds, counting from zero.
+
+        A variant a throwing copy left holding nothing answers ``variant_npos``, which
+        C++ spells as a ``size_t``'s largest value and is minus one here.
+        """
+        if self._kind is None:
+            return self.valueless_index
         return self.alternatives.index(self._kind)
+
+    def valueless_by_exception(self) -> bool:
+        """``valueless_by_exception()``: whether it holds no alternative because a copy threw."""
+        return self._kind is None
 
     def holds(self, kind: str) -> bool:
         """Is ``kind`` the alternative this one holds?"""
+        if self._kind is None:
+            return False
         return self._kind.replace("std::", "") == str(kind).replace("std::", "")
 
     def assigned(self, value: Any) -> Any:
-        """``v = x``: the value stored in place, which is what C++'s ``operator=`` gives."""
-        self._kind = self._alternative_of(value)
-        self._value = value
+        """``v = x``: the value copied in place, which is what C++'s ``operator=`` gives.
+
+        The variant destroys the alternative it held and copy-constructs the new one, so a
+        copy constructor that throws leaves it valueless - which is what a store through
+        ``v = ThrowForVariant()`` reports of the variant afterwards. The copy is made
+        here, where the store lands, rather than in the constructor the emitter builds for
+        the value: C++ makes it in the same place, into a variant whose own alternative is
+        already gone. A variant assigned into a variant of the *same* alternatives
+        (``v = w``) is C++'s copy assignment, which keeps the alternative ``w`` holds; one
+        of other alternatives is an alternative of this one - ``std::variant<int, float>``
+        inside a ``std::variant<std::variant<int, float>, float>`` - and is copied in as
+        that alternative.
+        """
+        return self._copied_in(*self._taken(value))
+
+    def _copied_in(self, kind: str | None, held: Any) -> Any:
+        """The alternative ``kind`` holding a copy of ``held`` - nothing, if the copy throws."""
+        if kind is None:  # ``w`` held no alternative: the one assigned into holds none either
+            self._kind, self._value = None, None
+            return None
+        try:
+            copied = _copied(held)
+        except Exception:
+            self._kind, self._value = None, None
+            raise
+        self._kind, self._value = kind, copied
+        return self._value
+
+    def assigned_at(self, index: int, value: Any = None) -> Any:
+        """``v.emplace<I>(x)``: the alternative the index names, whatever the value is.
+
+        A file keeps a variant's tag, and two alternatives may be the same Python type -
+        a ``float`` and a ``std::optional<int>``'s empty value are not told apart by the
+        value - so the tag is what decides, not the value. ``valueless_index`` makes the
+        variant hold nothing, as reading a valueless one back leaves it.
+        """
+        if index < 0:
+            self._kind, self._value = None, None
+        else:
+            self._kind, self._value = self.alternatives[index], value
         return self._value
 
     #: The store ``assign_into`` drives, which the references' in-place rule looks for.
@@ -1870,6 +2032,8 @@ class variant:
     __hash__ = None  # type: ignore[assignment]
 
     def __repr__(self) -> str:
+        if self._kind is None:
+            return f"<{type(self).__name__} valueless>"
         return f"<{type(self).__name__} {self._kind} {self._value!r}>"
 
     def __str__(self) -> str:
@@ -1883,6 +2047,36 @@ class variant:
     def __float__(self) -> float:
         """``*v`` as a float: the held value, converted as its kind converts."""
         return float(self.held)
+
+
+#: The names a cell of the translation goes by, whose ``value`` is what it refers to.
+_CELL_NAMES = ("Cell", "ItemRef", "AttrRef")
+
+
+def _copied(value: Any) -> Any:
+    """``T b = a;`` for a value a variant is assigned: a copy, as C++'s ``operator=`` makes.
+
+    ``copy.deepcopy`` is what a class of the program's copy constructor answers to - a
+    translated ``__deepcopy__`` raises where C++'s copy constructor does - so a throw here
+    is the throw that leaves a variant valueless, and it is not swallowed.
+    """
+    if value is None or isinstance(value, (int, float, str, bool)):
+        return value
+    return copy.deepcopy(value)
+
+
+def _through(held: Any) -> Any:
+    """What a pointer or a reference to a value points at: a cell's value, or the object.
+
+    ``std::get_if<T>(&v)`` - and ``std::get_if<T>(p)`` of a ``variant<Ts...>*`` - reach the
+    variant through a pointer, which the translation keeps as a cell, the name's own, or as
+    a library's value holder, which says so with ``_cint_cell``.
+    """
+    if isinstance(held, variant):
+        return held
+    if type(held).__name__ in _CELL_NAMES or getattr(held, "_cint_cell", False):
+        return held.value
+    return held
 
 
 class _HoldsAlternative:
@@ -1913,7 +2107,8 @@ class _GetIf:
     """
 
     def __getitem__(self, kind: str) -> Callable[..., Any]:
-        def pointer(held: Any) -> Any:
+        def pointer(pointer_to: Any) -> Any:
+            held = _through(pointer_to)
             if isinstance(held, variant):
                 return [held.held] if held.holds(kind) else None
             return [held] if _holds_kind(str(kind), held) else None

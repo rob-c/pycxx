@@ -72,3 +72,19 @@ def translate_file(path: str | Path, dialect: Dialect | None = None) -> str:
     """The Python the C++ file at ``path`` becomes, its local headers read in."""
     where = Path(path)
     return translate(where.read_text(encoding="utf-8", errors="replace"), str(where), dialect)
+
+
+def _answer_for_asked_platform() -> None:
+    """Switch to the platform ``PYCXX_PLATFORM`` named, once every module is imported.
+
+    The engine's tables are rewritten in place by :func:`pycxx.platform.activate`,
+    which needs each of them loaded; this is the last line of the package's own
+    import, so it always is.
+    """
+    from .platform import _PENDING, activate
+
+    for name in _PENDING:
+        activate(name)
+
+
+_answer_for_asked_platform()

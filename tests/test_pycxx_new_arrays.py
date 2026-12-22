@@ -35,3 +35,70 @@ def test_an_array_made_with_values_begins_with_them(capsys: pytest.CaptureFixtur
     assert capsys.readouterr().out == (
         "3 4 0 0\n1.5 4.25 0\n1 2 3 0\none two 7 1\n5 6 0\n"
     )
+
+
+#: Placement new writes into memory a program already holds: a slot of an array, an object's
+#: cell, a ``void *`` a library handed on. What clang 17 prints of it compiled is expected.
+PLACED = r"""
+#include <cstdio>
+#include <new>
+#include <string>
+
+struct Spot {
+   int a = 1;
+   Spot() {}
+   Spot(int v) : a(v) {}
+};
+
+void placed() {
+   Spot *slots = new Spot[2];
+   new (&slots[1]) Spot(7);
+   printf("%d %d\n", slots[0].a, slots[1].a);
+   int *numbers = new int[2]{0, 0};
+   new (&numbers[1]) int(42);
+   printf("%d %d\n", numbers[0], numbers[1]);
+   std::string *texts = new std::string[2];
+   new (texts) std::string("built");
+   printf("%s\n", texts[0].c_str());
+}
+"""
+
+
+def test_placement_new_writes_the_object_into_the_memory_it_is_given(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``new (&slots[1]) Spot(7)``, ``new (&numbers[1]) int(42)``: the slot takes the built
+    value, the rest of the array kept - and no cell is made of it, the memory being there."""
+    run_source(PLACED, "placed.C")
+    assert capsys.readouterr().out == "1 7\n0 42\nbuilt\n"
+
+
+#: The same placement new through a ``void *``: the memory is a value's cell here, as a field's
+#: ``ConstructValue(void *where)`` is handed one. What clang 17 prints of it compiled is expected.
+BUILT_THROUGH_A_POINTER = r"""
+#include <cstdio>
+#include <new>
+#include <string>
+
+void build(std::string *where) { new (where) std::string("built"); }
+void build_number(int *where) { new (where) int(9); }
+
+void built() {
+   std::string text;
+   build(&text);
+   printf("%s\n", text.c_str());
+   int number = 0;
+   build_number(&number);
+   printf("%d\n", number);
+}
+"""
+
+
+def test_placement_new_through_a_pointer_writes_the_value_it_points_at(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``new (where) T(args)`` where ``where`` is no element of an array: ``T`` built and
+    stored in the memory the pointer designates, which is the cell the value lives in - so
+    the variable it points at holds the object once the call returns, as C++'s does."""
+    run_source(BUILT_THROUGH_A_POINTER, "built.C")
+    assert capsys.readouterr().out == "built\n9\n"

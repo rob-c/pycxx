@@ -50,7 +50,8 @@ def spelled(ctype: CType, qualified: dict[str, str]) -> str | None:
     if ctype.args:
         text += "<" + ", ".join(_argument(arg, qualified) for arg in ctype.args) + ">"
     const = "const " if ctype.const else ""
-    return const + text + "*" * ctype.pointer + "".join(f"[{dim}]" for dim in ctype.dims)
+    volatile = "volatile " if ctype.volatile else ""
+    return const + volatile + text + "*" * ctype.pointer + "".join(f"[{dim}]" for dim in ctype.dims)
 
 
 def _argument(arg: Any, qualified: dict[str, str]) -> str:

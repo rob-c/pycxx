@@ -23,6 +23,7 @@ from .base import Out as Out
 from .base import P as P
 from .ctype import SMART as SMART
 from .ctype import STD_TYPEDEFS as STD_TYPEDEFS
+from .ctype import STRINGS as STRINGS
 from .ctype import CType as CType
 from .cursor import looks_like_type as looks_like_type
 from .dialect import active as active
@@ -78,11 +79,18 @@ from .operators import conversion as conversion
 from .program import ClassInfo as ClassInfo
 from .program import _same_type as _same_type
 from .program import by_reference as by_reference
+from .sizes import member_offsets as member_offsets
+from .sizes import size_of as size_of
 from .symbols import Symbol as Symbol
 
 __all__ = ["CallEmitter", "WRAPS"]
 
 #: The integer types a store must wrap to their width, and the runtime helper that does.
+#: The wrap a plain integer narrows by, for the widths no spelling of theirs already names:
+#: a value from a wider integer keeps its low bits, as C++'s conversion does.
+NARROWING = {"int": "i32", "long": "i64", "long long": "i64", "unsigned long": "u64",
+             "unsigned long long": "u64"}  # fmt: skip
+
 WRAPS = {
     "unsigned int": "u32",
     "unsigned long": "u64",
@@ -106,8 +114,9 @@ WHOLE_BY = {
 EXTREMES = {"max_element": "max", "min_element": "min"}
 
 #: C's functions that write text into character arrays, and the index their first such
-#: argument has: a scan writes into each of its targets, ``fgets`` into the buffer it fills.
-TEXT_TARGETS = {"fgets": 0, "scanf": 1, "fscanf": 2, "sscanf": 2}
+#: argument has: a scan writes into each of its targets, ``fgets`` into the buffer it fills,
+#: ``fread`` into the ``data()`` of a ``std::string`` whose length its caller resized.
+TEXT_TARGETS = {"fgets": 0, "scanf": 1, "fscanf": 2, "sscanf": 2, "fread": 0}
 
 #: A container's iterator functions, and the index each stands for in a slice.
 ITERATOR_ENDS = {"begin": "0", "cbegin": "0", "end": "None", "cend": "None"}
@@ -189,9 +198,31 @@ class CallEmitter(ExprEmitter):
             return text
         if _piecewise(args):
             return self._piecewise_arguments(ctype, args)
+        clauses = self._one_list_of_fields(ctype, args)
+        if clauses is not None:
+            args = clauses
         positions = self.program.constructor_positions(ctype.name, len(args))
         types = self.program.braced_types(self.own_class(ctype) or "", len(args))
         return self.argument_list(args, positions, self._braced_arguments(args, types))
+
+    def _one_list_of_fields(self, ctype: CType, args: list[Expr]) -> list[Expr] | None:
+        """The clauses of a braced list given as the only argument of an aggregate of the
+        macro's, which C++ initialises field by field from it - or ``None``.
+
+        A braced list handed to a class with no constructor of its own is not one value the
+        constructor takes but the fields one after another, so ``P({1, 2.0})`` is
+        ``P(1, 2.0)`` here: the arguments the class's member-wise ``__init__`` takes. One
+        clause per field it is, and more than one field, since a lone clause is the one
+        field's own value, built from the list by the caller's own rules.
+        """
+        if len(args) != 1 or not isinstance(args[0], InitList) or args[0].ctype is not None:
+            return None
+        name = self.own_class(ctype)
+        info = None if name is None else self.program.classes.get(name)
+        if info is None or info.methods.get(name) or len(info.fields) < 2:
+            return None
+        clauses = list(args[0].items)
+        return clauses if len(clauses) == len(info.fields) else None
 
     def _piecewise_arguments(self, ctype: CType, args: list[Expr]) -> str:
         """``pair<A, B> p(piecewise_construct, forward_as_tuple(x), forward_as_tuple(y, z))``:
@@ -208,13 +239,27 @@ class CallEmitter(ExprEmitter):
         return ", ".join(built)
 
     def _text_of_characters(self, ctype: CType, args: list[Expr]) -> str | None:
-        """``TString s('a')`` and ``s('a', 3)`` of one of the dialect's string classes: the text
-        C++ fills it with, where the character alone is a number like any other here."""
-        if not 1 <= len(args) <= 2 or ctype.pointer or ctype.name not in active().string_classes:
+        """``TString s('a')``, ``s('a', 3)`` and ``s(3, 'a')`` of one of the dialect's string
+        classes: the text C++ fills it with, where the character alone is a number like any
+        other here.  The standard's two-argument forms are the character ``n`` times and,
+        the other way round, the character repeated ``n`` times.
+        """
+        if not 1 <= len(args) <= 2 or ctype.pointer:
+            return None
+        if ctype.name not in active().string_classes and not ctype.is_string:
             return None
         found = self.typeof(args[0])
-        if found is None or not found.is_char:
+        if found is None:
             return None
+        if not found.is_char:
+            # ``std::string(count, c)``: ``c`` written out ``count`` times.
+            if len(args) != 2:
+                return None
+            repeated = self.typeof(args[1])
+            counted = self.typeof(args[0])
+            if repeated is None or not repeated.is_char or counted is None or not counted.integral:
+                return None
+            return f"chr({self.value(args[1])}) * {self.at(args[0], P.MUL + 1)}"
         times = f" * {self.at(args[1], P.MUL + 1)}" if len(args) == 2 else ""
         return f"chr({self.value(args[0])}){times}"
 
@@ -358,7 +403,15 @@ class CallEmitter(ExprEmitter):
     def _named_symbol_call(self, func: Name, node: Call, symbol: Symbol) -> str:
         """A call of a name the program declared: a member function named through its class is
         called on the object C++ gives it implicitly, ``Base::Init()`` in a method being
-        ``Base.Init(self)``, because the plain function is bound to nothing."""
+        ``Base.Init(self)``, because the plain function is bound to nothing.
+
+        A class's name called - ``P(1, 2.0)``, or ``P({1, 2.0})`` of an aggregate - is its
+        constructor, which is asked for its arguments the way any constructed object is: a
+        braced list given as the only one of those is the fields one after another.
+        """
+        if symbol.kind == "class":
+            built = self.constructor_arguments(CType(symbol.name), node.args)
+            return f"{self.use(symbol)[0]}({built})"
         own = ["self"] if symbol.kind == "member" else []
         given = [*own, self.arguments(node), self._template_values(func, symbol)]
         return f"{self.use(symbol)[0]}({', '.join(filter(None, given))})"
@@ -446,10 +499,16 @@ class CallEmitter(ExprEmitter):
         return TEXT_TARGETS.get(func.last) if len(func.parts) == 1 else None
 
     def _text_target(self, arg: Expr) -> bool:
-        """Is ``arg`` a ``char[]`` variable the translation holds as a ``str`` - one a callee
-        writing text into it has to give the text back to through the variable? An array
-        handed to a library to write into is memory, which is written in place, and a
-        parameter's array belongs to the caller, who is the one to give it its text."""
+        """Is ``arg`` a ``char[]`` variable the translation holds as a ``str``, or the ``data()``
+        of a ``std::string`` one - a place a callee writing text into it has to give the text
+        back to through the variable? An array handed to a library to write into is memory,
+        which is written in place, and a parameter's array belongs to the caller, who is the
+        one to give it its text. A ``std::string`` is a ``str`` here as a ``char[]`` is, so
+        ``str.resize(n); fread(str.data(), 1, n, f)`` - ROOT's own way of reading a file into
+        a string - is the same question asked of the string's own characters."""
+        if isinstance(arg, Call) and not arg.args and isinstance(arg.func, Member):
+            if arg.func.name == "data" and self._string_variable(arg.func.obj):
+                return True
         if not isinstance(arg, Name):
             return False
         symbol = self.symbol(arg)
@@ -459,6 +518,18 @@ class CallEmitter(ExprEmitter):
         if found is None or found.name != "char" or len(found.dims) != 1:
             return False
         return arg.last not in self.program.buffers
+
+    def _string_variable(self, node: Expr) -> bool:
+        """Is ``node`` a ``std::string`` variable of the program's own - not a buffer a
+        library was handed, whose characters are that library's to write?"""
+        if not isinstance(node, Name) or len(node.parts) != 1:
+            return False
+        symbol = self.symbol(node)
+        if symbol is None or symbol.kind != "local" or symbol.ctype is None:
+            return False
+        found = self.typeof(node)
+        return bool(found is not None and found.is_string and not found.pointer
+                    and not found.dims)
 
     def _instance_call(self, func: Name, node: Call, symbol: Symbol | None) -> str | None:
         """A call of a function template's instance, a member template's handed ``self``."""
@@ -682,6 +753,15 @@ class CallEmitter(ExprEmitter):
         helper = "sort_range" if func.last in ("sort", "stable_sort") else "reverse_range"
         if len(node.args) < 2:
             raise self.refuse(f"std::{func.last} without a range", node)
+        own = self._begun_name(node.args[0])
+        if own is not None:
+            text = self.value(own)
+            # A name a walrus can assign to: an attribute is no assignment target in Python.
+            if (text.isidentifier()
+                    and self._container_end(node.args[0]) == (text, "0")
+                    and self._container_end(node.args[1]) == (text, "None")):
+                extra = "".join(f", {self.value(arg)}" for arg in node.args[2:3])
+                return f"({text} := {helper}({text}, 0, None{extra}))", P.POSTFIX
         container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
         extra = "".join(f", {self.value(arg)}" for arg in node.args[2:3])
         return f"{helper}({container}, {start}, {stop}{extra})", P.POSTFIX
@@ -725,6 +805,15 @@ class CallEmitter(ExprEmitter):
             raise self.refuse("a range of a std::string that is not the whole of it", node)
         return text
 
+    def _begun_name(self, first: Expr) -> Expr | None:
+        """The name a ``.begin()`` is called on, whatever its type."""
+        while isinstance(first, Binary) and first.op in ("+", "-"):
+            first = first.left
+        if not isinstance(first, Call) or not isinstance(first.func, Member):
+            return None
+        own = first.func.obj
+        return own if isinstance(own, Name) else None
+
     def _string_owner(self, first: Expr) -> Expr | None:
         """The ``std::string`` variable a ``.begin()`` is called on, when that is what it is.
 
@@ -750,6 +839,29 @@ class CallEmitter(ExprEmitter):
         container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
         extra = "".join(f", {self.value(arg)}" for arg in node.args[2:3])
         return f"sorted_range({container}, {start}, {stop}{extra})", P.POSTFIX
+
+    def _offset_of(self, func: Name, node: Call) -> Out | None:
+        """``offsetof(T, member)``: where the member sits in the class, worked out here.
+
+        A macro's second argument is a *member designator*, which C++ never evaluates - it
+        is the name of a member, not a value, which is why ``offsetof(MyStruct, myShort)``
+        is written without a variable of the class to name one from. The layout the
+        translation already works out for ``_cxx_offsets_`` answers the number, so the
+        call is the constant C++ would have compiled.
+        """
+        if len(node.args) != 2:
+            raise self.refuse(f"offsetof with {len(node.args)} arguments", node)
+        owner, member = node.args
+        if not isinstance(owner, Name) or not isinstance(member, Name) or len(member.parts) != 1:
+            raise self.refuse("offsetof of what is not a class and one of its members", node)
+        info = self.program.classes.get(owner.last)
+        found = None if info is None else member_offsets(info, self.program)
+        if found is None or member.last not in found:
+            raise self.refuse(
+                f"offsetof of {member.last} in {owner.last}, whose layout this translator "
+                "does not work out", node
+            )
+        return str(found[member.last]), P.ATOM
 
     def _size(self, func: Name, node: Call) -> Out | None:
         """``std::size(x)``: how many elements ``x`` holds - a container, an array, a string."""
@@ -841,6 +953,15 @@ class CallEmitter(ExprEmitter):
             raise self.refuse(f"std::remove with {len(node.args)} arguments", node)
         container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
         return f"remove_range({container}, {start}, {stop}, {self.value(node.args[2])})", P.POSTFIX
+
+    def _remove_if(self, func: Name, node: Call) -> Out | None:
+        """``std::remove_if(first, last, pred)``: the elements the test holds of compacted
+        away, the new length answered - one pass, as ``std::remove``'s value test is."""
+        if len(node.args) != 3:
+            raise self.refuse(f"std::remove_if with {len(node.args)} arguments", node)
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return (f"remove_if_range({container}, {start}, {stop}, {self.value(node.args[2])})",
+                P.POSTFIX)
 
     def _unique(self, func: Name, node: Call) -> Out | None:
         """``std::unique(first, last)``: the equal neighbours compacted, the new length answered."""
@@ -1048,15 +1169,34 @@ class CallEmitter(ExprEmitter):
 
         The standard's free functions are the same two positions: ``std::begin(v)`` is
         ``v.begin()`` and ``std::end(v)`` is ``v.end()``, which is what ROOT's own
-        ``for_each(std::begin(c), std::end(c), f)`` writes.
+        ``for_each(std::begin(c), std::end(c), f)`` writes. ``std::back_inserter(v)`` is
+        the end too, and the one place an algorithm may write past - which is how the
+        runtime is told to append rather than to overwrite.
         """
         free = self._free_end(it)
         if free is not None:
             return free
+        inserted = self._back_inserter(it)
+        if inserted is not None:
+            return inserted
         if not isinstance(it, Call) or it.args or not isinstance(it.func, Member):
             return None
         position = ITERATOR_ENDS.get(it.func.name)
         return (self.value(it.func.obj), position) if position is not None else None
+
+    def _back_inserter(self, it: Expr) -> tuple[str, str] | None:
+        """``std::back_inserter(v)`` as ``(v, None)``: the container, and its end.
+
+        A range's two ends are where a range is read from and to; this is where an
+        algorithm writes, and ``None`` is the end that a copy grows rather than fills.
+        """
+        if not (isinstance(it, Call) and isinstance(it.func, Name) and len(it.args) == 1):
+            return None
+        if it.func.last != "back_inserter":
+            return None
+        if len(it.func.parts) != 1 and it.func.parts[0] != "std":
+            return None
+        return self.value(it.args[0]), "None"
 
     _LIBRARY: ClassVar[dict[str, Callable[[CallEmitter, Name, Call], Out | None]]] = {
         "unique_ptr": _smart,
@@ -1104,6 +1244,7 @@ class CallEmitter(ExprEmitter):
         "upper_bound": _bound,
         "binary_search": _binary_search,
         "remove": _remove,
+        "remove_if": _remove_if,
         "unique": _unique,
         "clamp": _clamp,
         "next": _step,
@@ -1112,6 +1253,7 @@ class CallEmitter(ExprEmitter):
         "ref": _reference,
         "cref": _reference,
         "getline": _getline_value,
+        "offsetof": _offset_of,
     }
 
     # -- methods -----------------------------------------------------------------
@@ -1128,6 +1270,9 @@ class CallEmitter(ExprEmitter):
             own = "" if written.static else f"{self.value(func.obj)}, "
             call = f"{instance}({own}{arguments})"
             return (f"written_after({call}, {given_back})" if given_back else call), P.POSTFIX
+        written = self._written_method(func, node)
+        if written is not None:  # a dialect's own writing of this method call
+            return written
         special = (
             self._typed_method(owner, func, node)
             if owner is not None
@@ -1136,6 +1281,16 @@ class CallEmitter(ExprEmitter):
         if special is not None:
             return special
         return f"{self.value(func)}({self.arguments(node)})", P.POSTFIX
+
+    def _written_method(self, func: Member, node: Call) -> Out | None:
+        """A method call the dialect writes itself, as it may write a function call: one whose
+        answer is not the library object's - ``gInterpreter->ToString(t, v)``, ROOT's value
+        printing, which reads a value rather than asking the interpreter anything."""
+        hook = active().member_calls.get(func.name)
+        if hook is None:
+            return None
+        found = hook(self, func, node)
+        return None if found is None else found
 
     def _untyped_method(self, func: Member, node: Call) -> Out | None:
         """A method of an object whose type is not known, that only one kind of object has."""
@@ -1163,13 +1318,29 @@ class CallEmitter(ExprEmitter):
         """
         if owner.is_string and not owner.dims:
             return self._string_method(func, node)
+        if owner.pointer == 1 and owner.name in STRINGS and not owner.dims:
+            # ``p->size()`` of a ``std::string *``: the kit keeps the string in the cell ``p``
+            # is, so the member is asked of the cell's value.
+            return self._string_method(func, node, f"{self.value(func.obj)}.value")
         if owner.is_smart and not func.arrow:
             return self._smart_method(func, node)
         if func.name == "what" and not node.args and not func.arrow:
             return f"what_of({self.value(func.obj)})", P.POSTFIX
         if _is_atomic(owner) and func.name in ("compare_exchange_strong", "compare_exchange_weak"):
             return self._compare_exchange(func, node)
-        return self._nonvirtual(owner, func, node)
+        found = self._nonvirtual(owner, func, node)
+        return found if found is not None else self._pointed_get(owner, func, node)
+
+    def _pointed_get(self, owner: CType, func: Member, node: Call) -> Out | None:
+        """``p.get()`` of a pointer to a class: what the pointer designates, which is the
+        object itself - a dialect's field maker hands back the object a field holds, and a
+        program writes a record into that memory through ``get``.
+        """
+        if func.name != "get" or func.arrow or node.args or owner.pointer != 1:
+            return None
+        if self.program.classes.get(owner.name) is None:
+            return None
+        return self.expr(func.obj)
 
     def _compare_exchange(self, func: Member, node: Call) -> Out | None:
         """``a.compare_exchange_strong(expected, desired)``: C++ takes ``expected`` by
@@ -1224,8 +1395,8 @@ class CallEmitter(ExprEmitter):
                 found.extend(self._lineage(other))
         return found
 
-    def _string_method(self, func: Member, node: Call) -> Out:
-        obj = self.value(func.obj)
+    def _string_method(self, func: Member, node: Call, obj: str | None = None) -> Out:
+        obj = self.value(func.obj) if obj is None else obj
         args = [self.value(arg) for arg in node.args]
         rewrite = STRING_METHODS.get(func.name) or active().string_methods.get(func.name)
         if rewrite is None:
@@ -1336,8 +1507,9 @@ class CallEmitter(ExprEmitter):
         if isinstance(func, Member):
             self._own_reference(func.obj, f"its method {func.name}", target)
             obj = self.value(func.obj)
-            if self._element_method(func, target):
-                return f"ItemRef({obj}, {self.value(target.args[0])})"
+            at = self._element_at(func, target)
+            if at is not None:
+                return f"ItemRef({obj}, {at})"
             return f"CallRef({obj}, {args}, {func.name!r})"
         self._own_reference(func, "its operator()", node)
         if isinstance(func, Name) and self._names_class(func):
@@ -1348,15 +1520,29 @@ class CallEmitter(ExprEmitter):
         """``obj.m(args) = v``: an element for ``at``, else through the runtime's ``Set``/copy."""
         self._own_reference(func.obj, f"its method {func.name}", target)
         obj = self.value(func.obj)
-        if self._element_method(func, target):
-            return f"set_item({obj}, {self.value(target.args[0])}, {value})"
+        at = self._element_at(func, target)
+        if at is not None:
+            return f"set_item({obj}, {at}, {value})"
         return f"assign_method({obj}, {func.name!r}, {args}, {value})"
 
     def _element_method(self, func: Member, target: Call) -> bool:
         """``v.at(i)`` or a reader's ``At(i)``: an element of the object, stored as one."""
+        return self._element_at(func, target) is not None
+
+    def _element_at(self, func: Member, target: Call) -> str | None:
+        """The element an accessor names, as an index: ``at(i)``, and ``front()``/``back()``.
+
+        C++'s ``front`` and ``back`` answer the element itself, so ``v.front() = x`` writes
+        into the vector - which is what ROOT's own snapshot test does to the first of the
+        differences it compares - and so does a compound assignment through either.
+        """
         reader = self.reader_method(func, "array")
         at_reader = func.name == "At" and reader is not None and reader.scalar
-        return (func.name == "at" or at_reader) and len(target.args) == 1
+        if (func.name == "at" or at_reader) and len(target.args) == 1:
+            return self.value(target.args[0])
+        if target.args:
+            return None
+        return {"front": "0", "back": "-1"}.get(func.name)
 
     def _names_class(self, func: Name) -> bool:
         symbol = self.symbol(func)
@@ -1422,9 +1608,12 @@ class CallEmitter(ExprEmitter):
         braced = self._from_a_braced_list(ctype, node)
         if braced is not None:
             return braced
-        if ctype.pointer and _is_null(node):
+        if _is_null(node):
             # ``char *p = 0`` is the null pointer as much as ``TObject *o = 0`` is: ROOT's own
             # MainEvent.C leaves an unused argument null and asks ``if (arg)`` before using it.
+            # A local whose deduced type is a class - ``auto writer = RNTupleWriter::Recreate``,
+            # which the kit keeps as the object a pointer holds - is null too, and ``None`` is
+            # what a later ``writer.reset()`` and the scope's end ask it for.
             return "None"
         if self._made_string(ctype, node):
             held = self.constructor_arguments(ctype, [node])
@@ -1529,7 +1718,7 @@ class CallEmitter(ExprEmitter):
             return self.value(node)
         if isinstance(node, Literal) and node.kind in ("int", "char", "bool"):
             return str(_wrapped(int(node.value), ctype))
-        return self._narrowed(ctype, self._whole(ctype, source, node))
+        return self._narrowed(ctype, self._whole(ctype, source, node), source)
 
     def _whole(self, ctype: CType, source: CType | None, node: Expr) -> str:
         """``node`` as a whole number, which its type's width may narrow yet."""
@@ -1564,11 +1753,24 @@ class CallEmitter(ExprEmitter):
             node,
         )
 
-    @staticmethod
-    def _narrowed(ctype: CType, whole: str) -> str:
+    def _narrowed(self, ctype: CType, whole: str, source: CType | None = None) -> str:
         """The whole number ``whole`` as a ``ctype`` keeps it."""
-        wrap = WRAPS.get(ctype.name)
+        wrap = WRAPS.get(ctype.name) or self._narrowing(ctype, source)
         return whole if wrap is None else f"{wrap}({whole})"
+
+    def _narrowing(self, ctype: CType, source: CType | None) -> str | None:
+        """The wrap storing a value of ``source`` into ``ctype`` makes where the source's width
+        is the greater: C++ keeps the low bits of a ``long`` stored in an ``int``, which a NumPy
+        array of that width refuses outright rather than truncating."""
+        if source is None or not source.integral or source.pointer or not ctype.integral:
+            return None
+        wrap = NARROWING.get(ctype.name)
+        if wrap is None:
+            return None
+        given, kept = size_of(source, self.program), size_of(ctype, self.program)
+        if given is None or kept is None or given <= kept:
+            return None
+        return wrap
 
     def _may_be_address(self, node: Expr) -> bool:
         """Is ``node`` a call of a library's method that answers a pointer as a number?"""

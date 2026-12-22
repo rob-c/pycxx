@@ -24,10 +24,17 @@ and the translator makes one instance of each test for each type of the list
 
 from __future__ import annotations
 
-__all__ = ["HEADERS", "PRELUDE", "REFUSED"]
+__all__ = ["HEADERS", "PRELUDE", "REFUSED", "TEMPLATES"]
 
 #: The headers that make a file a GoogleTest program: including any defines the macros.
 HEADERS = frozenset({"gtest/gtest.h", "gmock/gmock.h"})
+
+#: GoogleTest's own templates, whose name begins a template argument list as the standard's
+#: do. ``ThrowsMessage<std::invalid_argument>(HasSubstr("negative"))`` is the exception type
+#: chosen and the matcher handed to it, where a reader that did not know the name would take
+#: the angle brackets for the comparisons ``<`` and ``>``. The runtime names each with the
+#: Python that does what the instance does.
+TEMPLATES = frozenset({"ThrowsMessage"})
 
 #: The comparisons of two values, each an ``EXPECT_`` and an ``ASSERT_`` macro.
 COMPARISONS = (

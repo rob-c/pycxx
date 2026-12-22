@@ -127,6 +127,8 @@ def assign_into(target: Any, value: Any) -> Any:
         own(value)
     elif _vector_assigned(target, value):
         return target
+    elif _refilled(target, value):
+        pass
     elif isinstance(target, np.ndarray):
         target[...] = value
     elif isinstance(target, list):
@@ -141,6 +143,78 @@ def assign_into(target: Any, value: Any) -> Any:
             f"a {type(target).__name__} returned by value cannot be assigned to in place"
         )
     return value
+
+
+def _refilled(target: Any, value: Any) -> bool:
+    """A container set in place: ``v = {1, 2}`` of a ``std::vector`` is C++'s
+    ``operator=(initializer_list)``, and ``v = w`` its copy assignment - both of which fill the
+    container the variable already is, unlike a new one, which nothing else points at."""
+    if isinstance(target, (list, set, dict, np.ndarray)):
+        return False  # Python's own containers are filled in place by the branches below
+    filled = getattr(target, "assign", None)
+    if callable(filled) and _refillable(value, target):
+        if value is not target:
+            filled(list(value) if isinstance(value, tuple) else value)
+        return True
+    clear, insert = getattr(target, "clear", None), getattr(target, "insert", None)
+    if not (callable(clear) and callable(insert)) or not _copied_elements(value, target):
+        return False
+    clear()
+    for one in value:
+        insert(one)
+    return True
+
+
+def _copied_elements(value: Any, target: Any) -> bool:
+    """Does ``value`` hold the elements ``target.insert`` takes, so that clearing ``target``
+    and inserting each is C++'s copy assignment of one container into another - a sequence,
+    or a container of the target's own C++ kind, ``set<float> = set<float>``?
+
+    The kit's containers iterate their elements, a map's pairs among them, so a container of
+    the target's kind is copied element by element into the object the target already is.
+    An unordered spelling is that kind too: it holds the same elements in an order C++
+    promises nothing of, so a ``std::multiset`` a field's entry keeps takes the
+    ``std::unordered_multiset`` a macro assigned to it, element by element, as the copy
+    assignment of one into the other does.
+    """
+    if isinstance(value, (list, tuple)):
+        return True
+    kind = getattr(target, "__cpp_name__", None)
+    return kind is not None and _same_container(getattr(value, "__cpp_name__", None), kind)
+
+
+def _same_container(theirs: Any, mine: str) -> bool:
+    """Whether two C++ container names are one container, however either is ordered."""
+    return isinstance(theirs, str) and theirs.replace("unordered_", "", 1) == mine.replace(
+        "unordered_", "", 1
+    )
+
+
+def _refillable(value: Any, target: Any) -> bool:
+    """Is ``value`` what ``target.assign`` takes: a list of its elements, a container of the
+    same kind, which is copied into it as C++ copies one container into another, or a
+    ``std::pair``, which one class of pair fills from another?"""
+    if isinstance(value, (list, tuple)) or type(value) is type(target):
+        return True
+    if _is_pair(value) and _is_pair(target):
+        return True
+    return _is_container(value) and _is_container(target)
+
+
+def _is_container(value: Any) -> bool:
+    """Is ``value`` one of the runtime's containers? A macro's ``std::vector`` and ``RVec``
+    are one container to C++, so one fills from the other, and a field held as the file
+    spells its type takes the macro's own."""
+    from .containers import _Container  # asked here: the containers import this module
+
+    return isinstance(value, _Container)
+
+
+def _is_pair(value: Any) -> bool:
+    """Is ``value`` a ``std::pair``? Two classes of pair stand for the one C++ type - the
+    runtime's container one and the plain one a declaration makes - so one fills from the
+    other, as C++'s ``operator=`` copies a pair into a pair."""
+    return hasattr(value, "first") and hasattr(value, "second")
 
 
 def _vector_assigned(target: Any, value: Any) -> bool:

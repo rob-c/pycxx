@@ -227,6 +227,10 @@ class Program:
         self.globals: dict[str, VarDecl] = {}
         #: Every enumerator, and the enum (or class) it belongs to.
         self.constants: dict[str, str] = {}
+        #: Each unscoped enumerator's enumeration, by its own name: a name a macro writes
+        #: where a number is needed - an array's size, a template's value argument - stands
+        #: for that enumeration's number, which the items in order give.
+        self.enumerator_enum: dict[str, EnumDecl] = {}
         self.enums: dict[str, EnumDecl] = {}
         self.aliases: dict[str, CType] = {}
         #: The ``using X = T`` a *function's body* writes: a value position's question - what
@@ -252,6 +256,11 @@ class Program:
         #: ``ClassInfo``, so two classes that share a bare name - one inside a namespace,
         #: one at global scope - are each their own, with their own members.
         self.declared_classes: dict[tuple[tuple[str, ...], str], ClassInfo] = {}
+        #: The classes declared inside a function, by the declaration's identity: C++ scopes a
+        #: class to the block that declares it, so two functions may each declare a
+        #: ``struct Point`` of their own - and ROOT's ``treeplayer_regressions`` declares four
+        #: differently-shaped ``DatasetRAII`` - which one ``ClassInfo`` per name would merge.
+        self.block_classes: dict[int, ClassInfo] = {}
         #: For each function (by ``id``), the names in it whose address is taken.
         self.cells: dict[int, set[str]] = {}
         #: The globals whose address is taken somewhere.
@@ -284,7 +293,7 @@ class Program:
         found = [node for _, _, body in list(self.bodies()) for node in walk(body)]
         for node in found:
             if isinstance(node, ClassDecl):
-                self._class(node)
+                self._local_class(node)
             elif isinstance(node, EnumDecl) and node.name:
                 self.enums[node.name] = node
 
@@ -408,6 +417,26 @@ class Program:
         """A class, made of a template here, known from now on as the program's own."""
         return self._class(decl)
 
+    def _local_class(self, decl: ClassDecl) -> ClassInfo:
+        """``struct Point { ... };`` inside a function: a class of that function's own.
+
+        C++ scopes a class to the block that declares it, so two functions may each declare a
+        ``Point`` of their own and each use inside its function means its own - where one
+        ``ClassInfo`` per name would give the second declaration's members to the first. The
+        bare name still answers the last of them, as :attr:`classes` does for a class declared
+        twice at one scope.
+        """
+        info = self.block_classes.get(id(decl))
+        if info is not None:
+            return info
+        info = ClassInfo(decl)
+        self.block_classes[id(decl)] = info
+        self.classes[decl.name] = info
+        self.templates.current = len(self.order)
+        for member in decl.members:
+            self._member(info, member)
+        return info
+
     def _class(self, decl: ClassDecl) -> ClassInfo:
         if decl.template is not None:
             self.templates.add_class(decl)
@@ -432,6 +461,9 @@ class Program:
 
     def info_of(self, decl: ClassDecl) -> ClassInfo:
         """This declaration's own ``ClassInfo``, whichever scopes its name is also spelled in."""
+        local = self.block_classes.get(id(decl))
+        if local is not None:
+            return local
         return self.declared_classes[(decl.namespace, decl.name)]
 
     def qualified_as(self, name: str, where: tuple[str, ...]) -> str:
@@ -478,6 +510,8 @@ class Program:
             if owner is not None:
                 owner.constants[item] = owner.name
             self.constants.setdefault(item, home)
+            if owner is None:  # a class's enumerator is named through the class
+                self.enumerator_enum.setdefault(item, decl)
 
     def _attach(self) -> None:
         """Put each function where it belongs: a method in its class, the rest by name."""
@@ -542,7 +576,18 @@ class Program:
 
     def methods(self) -> list[Function]:
         """Every method of every class of the macro's."""
-        return [func for info in self.classes.values() for func in _all(info.methods)]
+        return [func for info in self.all_classes() for func in _all(info.methods)]
+
+    def all_classes(self) -> list[ClassInfo]:
+        """Every class the program declares, each once: the classes of the names in scope and
+        those declared in a function's block, which ``ClassInfo`` of their own have."""
+        found: list[ClassInfo] = []
+        seen: set[int] = set()
+        for info in (*self.declared_classes.values(), *self.block_classes.values()):
+            if id(info) not in seen:
+                seen.add(id(info))
+                found.append(info)
+        return found
 
     def _escapes(self) -> None:
         for owner, params, body in self.bodies():
@@ -655,7 +700,7 @@ class Program:
     def _methods(self, name: str) -> list[Function]:
         """Every class's method of this name. An instance of a class template comes before
         the template, whose ``T &sum`` does not say whether ``T`` is a number to refer to."""
-        infos = sorted(self.classes.values(), key=lambda info: info.decl.template is not None)
+        infos = sorted(self.all_classes(), key=lambda info: info.decl.template is not None)
         return [f for info in infos for f in info.methods.get(name, [])]
 
     def braced_types(self, name: str, count: int) -> list[CType]:
@@ -687,10 +732,20 @@ class Program:
 
     @staticmethod
     def _user_positions(funcs: list[Function], count: int) -> tuple[int, ...]:
-        for func in funcs:
-            if len(func.params) >= count:
-                return tuple(i for i, p in enumerate(func.params) if by_reference(p.ctype))
-        return ()
+        """Which of ``count`` arguments the function of that name writes through.
+
+        A declaration that is not a template's comes first: its parameters name the types
+        they take, where a template's ``T &`` says nothing until an instance resolves it -
+        and C++ ranks an exact non-template match before the template it would otherwise
+        deduce.  ``rollover(ev, value)`` inside ``increment(T &value)`` is ``rollover(Long64_t,
+        float &)``, so ``value`` is the cell the callee writes, not a read of it.
+        """
+        taking = [func for func in funcs if len(func.params) >= count]
+        ranked = [func for func in taking if func.template is None and len(func.params) == count]
+        chosen = ranked or taking
+        if not chosen:
+            return ()
+        return tuple(i for i, p in enumerate(chosen[0].params) if by_reference(p.ctype))
 
 
 def _parameters(funcs: list[Function], count: int) -> list[CType]:

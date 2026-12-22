@@ -381,3 +381,20 @@ def test_a_function_the_library_s_classes_have_too_is_the_object_s_own_in_a_meth
     assert "getattr(self, 'Note', Note)(1)" in told
     assert told.count("getattr(") == 1
     assert "getattr(" not in translate(source, dialect=noting)
+
+
+def _printed(emitter: Any, func: Any, node: Any) -> tuple[str, int] | None:
+    """``h->Print(1)``: what the library's own object cannot answer, written by the dialect."""
+    if func.name != "Print":
+        return None
+    return f"printed({emitter.arguments(node)})", P.POSTFIX
+
+
+def test_a_method_call_the_dialect_writes_itself_is_not_the_library_object_s() -> None:
+    """A method whose answer is not the library object's - ROOT's ``gInterpreter->ToString``,
+    which prints a value rather than asking the interpreter - is a hook of the dialect's, by
+    the method's name, as a function of the library's is by its own."""
+    source = "int f(LabHist *h) { return h->Print(1); }"
+    written = replace(LAB, member_calls={"Print": _printed})
+    assert "printed(1)" in translate(source, "p.cxx", written)
+    assert "print" not in translate(source, "p.cxx", LAB).split("def f")[1]

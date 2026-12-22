@@ -40,6 +40,7 @@ from pycxx.std.objects import all_of_range as all_of_range
 from pycxx.std.objects import any_of_range as any_of_range
 from pycxx.std.objects import array as array
 from pycxx.std.objects import binary_search_range as binary_search_range
+from pycxx.std.objects import c_text as c_text
 from pycxx.std.objects import clamp as clamp
 from pycxx.std.objects import convertible as convertible
 from pycxx.std.objects import copy_sharing as copy_sharing
@@ -63,8 +64,12 @@ from pycxx.std.objects import moved_in as moved_in
 from pycxx.std.objects import none_of_range as none_of_range
 from pycxx.std.objects import pointee as pointee
 from pycxx.std.objects import postinc as postinc
+from pycxx.std.objects import poststep as poststep
 from pycxx.std.objects import preinc as preinc
+from pycxx.std.objects import prestep as prestep
+from pycxx.std.objects import remove_if_range as remove_if_range
 from pycxx.std.objects import remove_range as remove_range
+from pycxx.std.objects import removed_text as removed_text
 from pycxx.std.objects import replace_if_range as replace_if_range
 from pycxx.std.objects import replace_range as replace_range
 from pycxx.std.objects import reverse_range as reverse_range
@@ -80,6 +85,7 @@ from pycxx.std.objects import throw as throw
 from pycxx.std.objects import unique_range as unique_range
 from pycxx.std.objects import upper_bound_range as upper_bound_range
 from pycxx.std.objects import value_copy as value_copy
+from pycxx.std.references import store_through as _store_through
 
 from ..errors import Refusal as Refusal
 
@@ -96,12 +102,16 @@ __all__ = [
     "replace_if_range",
     "array",
     "char_array",
+    "c_text",
     "convertible",
     "function_template",
     "UNGIVEN",
     "Overloaded",
     "delete",
     "construct_at",
+    "construct_into",
+    "construct_array_into",
+    "reset_pointer",
     "sizeof_value",
     "value_copy",
     "copy_sharing",
@@ -125,6 +135,8 @@ __all__ = [
     "find_range",
     "lower_bound_range",
     "none_of_range",
+    "remove_if_range",
+    "removed_text",
     "remove_range",
     "stepped_iterator",
     "unique_range",
@@ -142,10 +154,16 @@ __all__ = [
     "pointee",
     "preinc",
     "postinc",
+    "poststep",
+    "prestep",
     "INTEGRAL",
     "REAL",
     "AN_OBJECT",
     "uninstantiated",
+    "typeid_unresolved",
+    "sizeof_unresolved",
+    "alignof_unresolved",
+    "unresolved_static",
     "what_of",
     "char_joined",
     "default_filled",
@@ -273,6 +291,65 @@ def construct_at(container: Any, index: Any, obj: Any) -> Any:
     return obj
 
 
+def construct_into(pointer: Any, obj: Any) -> Any:
+    """``new (where) T(args)`` where ``where`` is no element of an array: ``obj`` stored in
+    the memory the pointer designates, and given back as the new-expression's value.
+
+    That memory is the cell a translation keeps a value in - ``void *where`` handed to a
+    field's ``ConstructValue`` is one - so the object takes the cell's value, which is
+    what a reader through the same pointer then finds there.
+    """
+    return _store_through(pointer, obj)
+
+
+def construct_array_into(pointer: Any, values: Any) -> Any:
+    """``new (where) T[n]{a, b}``: the whole array put where the pointer designates.
+
+    Placement new of an array writes every element from the memory's first one, which a
+    store of the array as one value would not do: the pointer designates the first element,
+    so the values go in one at a time, as many as were given.
+    """
+    target = _designated(pointer)
+    flat = values.reshape(-1) if isinstance(values, np.ndarray) else list(values)
+    if isinstance(target, (np.ndarray, list)):
+        target[: len(flat)] = flat
+        return values
+    assign = getattr(target, "assign", None)
+    if callable(assign) and not hasattr(target, "_assign"):
+        # A library's fixed-size array - a ``std::array`` a field's entry holds - keeps
+        # its items where they are: its own ``assign`` writes them one by one, where a
+        # slice of it would be a copy that writes nothing back.
+        assign(flat)
+        return values
+    return _store_through(pointer, values)
+
+
+def _designated(pointer: Any) -> Any:
+    """The array a pointer into memory designates: itself, or what a cell of it holds."""
+    target = pointer
+    for _step in range(4):
+        if isinstance(target, (np.ndarray, list)):
+            return target
+        inner = getattr(target, "value", None)
+        if inner is None or inner is target:
+            return target
+        target = inner
+    return target
+
+
+def reset_pointer(held: Any, replacement: Any = None) -> Any:
+    """``p.reset(q)``: what ``p`` held destroyed there and then, and ``q`` held afterwards.
+
+    ``unique_ptr::reset`` ends the pointee's life at once - not as the holder's scope ends -
+    which is what a program reusing its memory, or reopening the file it wrote, depends on.
+    The kit keeps a smart pointer as the object it holds, so what ends is the object itself.
+    """
+    if held is not None:
+        shared_released(held)
+        delete(held)
+    return replacement
+
+
 def deref(pointer: Any) -> Any:
     """``*p`` when the type of ``p`` was not known: a cell's value, an array's first element.
 
@@ -375,3 +452,68 @@ def uninstantiated(template: str, why: str) -> None:
     be written.
     """
     raise Refusal(f"{template}, used where its template arguments are not known: {why}")
+
+
+def sizeof_unresolved(parameter: str) -> int:
+    """``sizeof`` of a template parameter - or of a type one of its members names,
+    ``typename T::ValueType`` - in the body written for the template's stand-in.
+
+    Every instance of the template is translated with its argument in, so an instance sizes
+    the real type; the stand-in is what is left where nothing gave the template arguments,
+    and asking it is refused here, naming what could not be sized.
+    """
+    raise Refusal(
+        f"sizeof of {parameter}, which the template's own body cannot name: each instance is "
+        "translated with its argument in, and a use of the template without arguments is "
+        "what this is"
+    )
+
+
+def alignof_unresolved(parameter: str) -> int:
+    """``alignof`` of a template parameter, refused as :func:`sizeof_unresolved` is."""
+    raise Refusal(
+        f"alignof of {parameter}, which the template's own body cannot name: each instance is "
+        "translated with its argument in, and a use of the template without arguments is "
+        "what this is"
+    )
+
+
+class unresolved_static:
+    """A static data member of a template's stand-in, its value ``sizeof(T)`` or ``alignof(T)``
+    of a parameter no stand-in can size.
+
+    A class body runs its members' initialisers when the class is made, so the stand-in
+    cannot carry the refusing call as its value - the module would refuse at its import,
+    before any instance is made. The descriptor keeps the call back to the first read:
+    every instance gives the member its real value, and only a program that reaches for
+    the stand-in's own is refused, in the sentence the call raises.
+    """
+
+    __slots__ = ("_name", "_what", "_parameter")
+
+    def __init__(self, name: str, what: str, parameter: str) -> None:
+        self._name = name
+        self._what = what
+        self._parameter = parameter
+
+    def __get__(self, obj: Any, owner: Any) -> Any:
+        raise Refusal(
+            f"{self._what} of the template parameter {self._parameter}, which {self._name}'s own "
+            "stand-in cannot name: each instance is translated with its argument in, and a use of "
+            "the template without arguments is what this is"
+        )
+
+
+def typeid_unresolved(parameter: str) -> Any:
+    """``typeid(T)`` of a template parameter, in the template's own body.
+
+    Each instance of a template is translated with its arguments in, so a body that asks
+    ``typeid`` of a parameter is answered there - ``typeid_of('int')``. The template itself
+    is written once, for a use whose arguments nothing worked out, and asking this there is
+    refused when it happens, with the parameter's own name.
+    """
+    raise Refusal(
+        f"typeid of the template parameter {parameter}, which the template's own body cannot "
+        "name: each instance is translated with its argument in, and a use of the template "
+        "without arguments is what this is"
+    )

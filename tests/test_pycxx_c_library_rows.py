@@ -57,3 +57,23 @@ def test_a_filesystem_path_iterates_its_components(capsys) -> None:
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "/ a b c \n"
+
+
+def test_a_memory_write_into_an_array_a_pointer_names_reaches_the_array(capsys) -> None:
+    """``memset(buf.get() + 1, c, n)``: the destination is an array a call answers, not a
+    name Python could give the new text to, so the write is the call itself - ``filled``
+    writes the bytes where they lie. The statement used to be emitted as an assignment to
+    the expression, which is no Python at all."""
+    source = r"""
+    #include <cstdio>
+    #include <cstring>
+    #include <memory>
+    void p() {
+       std::unique_ptr<unsigned char[]> buf(new unsigned char[6]{'a', 'b', 'c', 'd', 'e', 'f'});
+       std::memset(buf.get() + 1, 'x', 3);
+       for (int i = 0; i < 6; ++i) printf("%c", buf[i]);
+       printf("\n");
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "axxxef\n"

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from pycxx import Unsupported, run_program
-from pycxx.runtime.gtest import provide, runner, testing
+from pycxx.runtime.gtest import checks, provide, runner, state, testing
 from pycxx.runtime.gtest.exceptions import CAUGHT, REFUSAL, adopt, caught, internal
 
 #: A unit test of a class of its own, with a fixture, a parameterised test and a failure.
@@ -65,6 +66,40 @@ def test_a_part_of_googletest_the_runtime_lacks_is_refused_by_name() -> None:
     with pytest.raises(Unsupported, match=r"^testing::Mock is a part of GoogleTest"):
         testing.Mock  # noqa: B018
     assert internal(Unsupported("gap")) and not internal(ValueError("v"))
+
+
+def test_a_failure_prints_when_the_check_that_follows_it_runs(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """GoogleTest prints a failure when the statement that made it ends, so the next check
+    prints it - even a check that holds, which is what a check answering at once must not
+    skip. A loop's assertion takes that path at every entry of it."""
+    saved = state.STATE.result, state.STATE.pending
+    try:
+        state.STATE.result = state.Result("Sums", "AreWrong")
+        assert checks.IsTrue(False, "c", "/x.cxx", 7, False) is False
+        assert capsys.readouterr().out == ""
+        assert checks.IsTrue(True, "c", "/x.cxx", 8, False) is True
+        printed = capsys.readouterr().out
+        assert "/x.cxx:7: Failure" in printed
+        assert "Value of: c" in printed
+    finally:
+        state.STATE.result, state.STATE.pending = saved
+
+
+def test_a_check_of_a_numpy_bool_prints_the_note_before_it_too(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A check's value need not be Python's ``True``: a decoded comparison is a NumPy
+    ``bool_``, and the note before it is printed by the check either way."""
+    saved = state.STATE.result, state.STATE.pending
+    try:
+        state.STATE.result = state.Result("Sums", "AreWrong")
+        assert checks.IsTrue(False, "c", "/x.cxx", 7, False) is False
+        assert checks.IsTrue(np.bool_(True), "c", "/x.cxx", 8, False) is True
+        assert "/x.cxx:7: Failure" in capsys.readouterr().out
+    finally:
+        state.STATE.result, state.STATE.pending = saved
 
 
 def test_a_host_adopts_its_own_exceptions_once_each() -> None:
@@ -153,3 +188,145 @@ def test_a_typed_test_suite_runs_for_the_types_it_is_instantiated_with(tmp_path,
     out = capsys.readouterr().out
     assert "[       OK ] My/Pair_Of/0.Adds_Up" in out and "[       OK ] My/Pair_Of/1.Halves" in out
     assert "[  PASSED  ] 4 tests." in out
+
+
+#: A typed test whose body reaches a static member through an alias of its fixture's - the
+#: ``TestFixture::Helper_t::kColumnType`` of a test that is run for each of its parameters.
+CHAINED = r"""
+#include <gtest/gtest.h>
+
+template <typename PodT, int ColumnT>
+struct Helper {
+   using Pod_t = PodT;
+   static constexpr int kColumnType = ColumnT;
+};
+
+template <typename HelperT>
+class Packing : public testing::Test {
+public:
+   using Helper_t = HelperT;
+};
+
+using PackingTypes = testing::Types<Helper<double, 20>, Helper<float, 16>>;
+TYPED_TEST_SUITE(Packing, PackingTypes);
+
+TYPED_TEST(Packing, Splits)
+{
+   EXPECT_EQ(TestFixture::Helper_t::kColumnType, 12 + sizeof(typename TestFixture::Helper_t::Pod_t));
+}
+"""
+
+
+def test_a_static_member_is_reached_through_an_alias_of_the_fixture(tmp_path, capsys) -> None:
+    assert run_program([_written(tmp_path, "chained_test.cxx", CHAINED)], use_cache=False) == 0
+    out = capsys.readouterr().out
+    assert "[       OK ] Packing/0.Splits" in out and "[       OK ] Packing/1.Splits" in out
+    assert "[  PASSED  ] 2 tests." in out
+
+
+def test_unordered_elements_are_matches_the_elements_in_any_order() -> None:
+    from pycxx.runtime.gtest.matchers import UnorderedElementsAre
+
+    rule = UnorderedElementsAre(1, 2, 3)
+    assert rule.matches([3, 1, 2]) and rule.matches([1, 2, 3])
+    assert not rule.matches([1, 2])  # one matcher with no element to pair with
+    assert not rule.matches([1, 2, 4]) and not rule.matches([1, 2, 3, 3])
+    assert rule.describe() == (
+        "has 3 elements and there exists some permutation of them that:\n"
+        "  - is equal to 1\n  - is equal to 2\n  - is equal to 3"
+    )
+    one = UnorderedElementsAre(7)
+    assert one.describe() == "has 1 element that is equal to 7"
+    assert UnorderedElementsAre().describe() == "is empty"
+    assert UnorderedElementsAre().matches([])
+
+
+#: An unordered container of enumerators, compared with the matchers gmock names them by.
+UNORDERED = r"""
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <string>
+#include <unordered_set>
+
+enum class Kind { kSplitInt64, kSplitReal32, kSplitIndex64 };
+
+TEST(Unordered, TypesInAnyOrder)
+{
+   std::unordered_set<Kind> types{Kind::kSplitInt64, Kind::kSplitReal32, Kind::kSplitIndex64};
+   EXPECT_THAT(types, testing::UnorderedElementsAre(Kind::kSplitInt64, Kind::kSplitReal32,
+                                                    Kind::kSplitIndex64));
+}
+
+TEST(Unordered, WhitespaceStripped)
+{
+   std::string text = " Split Int64 | 3 ";
+   std::string type = text.substr(0, text.find('|'));
+   type.erase(remove_if(type.begin(), type.end(), isspace), type.end());
+   EXPECT_EQ("SplitInt64", type);
+}
+"""
+
+
+def test_a_program_compares_an_unordered_container_of_enumerators_with_matchers(
+    tmp_path, capsys
+) -> None:
+    assert run_program([_written(tmp_path, "unordered_test.cxx", UNORDERED)], use_cache=False) == 0
+    assert "[  PASSED  ] 2 tests." in capsys.readouterr().out
+
+
+#: gmock's ``ThrowsMessage<T>(matcher)``: what a callable throws, and the text it throws with.
+THROWS_MESSAGE = r"""
+#include <gtest/gtest.h>
+#include <stdexcept>
+#include <string>
+
+static void refuse(int n)
+{
+   if (n < 0)
+      throw std::invalid_argument("negative is not allowed");
+}
+
+TEST(Throws, TheMessageItThrowsWith)
+{
+   using ::testing::HasSubstr;
+   using ::testing::ThrowsMessage;
+   EXPECT_THAT([]() { refuse(-1); }, ThrowsMessage<std::invalid_argument>(HasSubstr("negative")));
+}
+
+TEST(Throws, AMessageItDoesNotThrowWith)
+{
+   using ::testing::HasSubstr;
+   using ::testing::ThrowsMessage;
+   EXPECT_THAT([]() { refuse(-1); }, ThrowsMessage<std::invalid_argument>(HasSubstr("too wide")));
+}
+
+TEST(Throws, AnotherTypeThanItThrows)
+{
+   using ::testing::HasSubstr;
+   using ::testing::ThrowsMessage;
+   EXPECT_THAT([]() { refuse(-1); }, ThrowsMessage<std::out_of_range>(HasSubstr("negative")));
+}
+
+TEST(Throws, NothingAtAll)
+{
+   using ::testing::HasSubstr;
+   using ::testing::ThrowsMessage;
+   EXPECT_THAT([]() { refuse(1); }, ThrowsMessage<std::invalid_argument>(HasSubstr("negative")));
+}
+"""
+
+
+def test_a_matcher_reads_the_message_of_the_exception_a_callable_throws(
+    tmp_path, capsys
+) -> None:
+    assert run_program([_written(tmp_path, "throws.cxx", THROWS_MESSAGE)], use_cache=False) == 1
+    out = capsys.readouterr().out
+    assert "[       OK ] Throws.TheMessageItThrowsWith" in out
+    assert "Expected: throws an exception of type std::invalid_argument whose message " \
+        'has substring "too wide"' in out
+    assert '  Actual: it throws an exception whose message is "negative is not allowed".' in out
+    assert "Expected: throws an exception of type std::out_of_range whose message " \
+        'has substring "negative"' in out
+    assert '  Actual: it throws ValueError with description "negative is not allowed".' in out
+    assert "  Actual: it throws nothing." in out
+    assert "[  PASSED  ] 1 test." in out

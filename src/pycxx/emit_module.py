@@ -64,6 +64,10 @@ class Translator(TemplateEmitter):
         self.contexts = []
         self.loops = []
         self.template_names = set()
+        #: The template parameters a *class* declares, whose types every instance it makes
+        #: is translated with - so a body that asks ``typeid`` of one is answered there, and
+        #: only the class's own stand-in cannot name it.
+        self.class_template_names: set[str] = set()
         self.namespaces = _namespaces(program.unit.decls)
         self.scope_where = program.unit.where
         self._emitted: set[str] = set()

@@ -262,6 +262,8 @@ class FunctionEmitter(VariableEmitter):
             if epilogue is not None:
                 epilogue()
         self.template_names -= template
+        if func.kind != "constructor":
+            self._carried(context, py, func.where)
 
     def _value_parameters(self, func: Function, starred: bool) -> list[str]:
         """``template <unsigned N>``: ``N`` as a keyword the call's ``f<3>(...)`` gives."""
@@ -429,6 +431,8 @@ class FunctionEmitter(VariableEmitter):
                 self.out.line(f"def {py}({', '.join(params)}):", node.where)
                 with self.out.indented():
                     self._lambda_body(node, context)
+                self._note_parameters(py, node)
+                self._carried(context, py, node.where)
         finally:
             self.contexts.pop()
         if node.params:
@@ -438,6 +442,30 @@ class FunctionEmitter(VariableEmitter):
         if result:
             self.out.line(f"{py}.__cpp_return_type__ = {result!r}", node.where)
         return py, P.ATOM
+
+    def _note_parameters(self, py: str, node: Lambda) -> None:
+        """``__cpp_parameters__``: the C++ type each parameter is declared with.
+
+        A lambda is a local ``def``, so nothing but this line says what its parameters'
+        types are - and a caller that must make a value of one (an ``Aggregate``'s ``U()``)
+        has no other way to learn it.
+        """
+        from .emit_classes import _declared_type
+
+        types = tuple(_declared_type(param.ctype, {}) for param in node.params)
+        self.out.line(f"{py}.__cpp_parameters__ = {types!r}")
+
+    def _carried(self, context: Context, py: str, where: Any) -> None:
+        """Say what the function answers with, for a library that asks it.
+
+        A C++ caller reads a lambda's return type off its signature - ROOT's frames write a
+        column of the type ROOT's own compilation deduced - and the translation keeps no
+        signature, so the type is written beside the ``def`` as the answer to a question the
+        Python itself can be asked.
+        """
+        found = context.carried()
+        if found is not None:
+            self.out.line(f"{py}.__cxx_returns__ = {_answered(found)!r}", where)
 
     def _lambda_body(self, node: Lambda, context: Context) -> None:
         """A lambda's statements, with no loop around them for ``break`` to leave."""
@@ -502,6 +530,16 @@ def _lambda_return(node: Lambda) -> str | None:
     if result is None or result.pointer or result.reference:
         return None
     return result.name if result.integral or result.floating else None
+
+
+def _answered(ctype: CType) -> str:
+    """A type as C++ spells it, which is how a library names it: the typedef it was written
+    as, its template arguments and its stars - ``ROOT::VecOps::RVec<float>``, ``Float_t``."""
+    args = ", ".join(_answered(each) if isinstance(each, CType) else str(each)
+                     for each in ctype.args)  # fmt: skip
+    name = ctype.written or ctype.name
+    spelled = f"{name}<{args}>" if ctype.args else name
+    return spelled + "*" * ctype.pointer
 
 
 def _receives_a_list(ctype: CType) -> bool:

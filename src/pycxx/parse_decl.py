@@ -461,6 +461,9 @@ class Parser(StmtParser):
         return self.function_rest(where, Specifiers(void, words), void, scope, name, kind)
 
     def _variables(self, where: Where, spec: Specifiers, name: str, ctype: CType) -> Stmt:
+        # ``int x [[maybe_unused]] = 3;``: an attribute written after the declarator says
+        # nothing a translation does, wherever on the declaration it comes.
+        self.attributes()
         first = VarDecl(where, name, ctype, static=spec.static,
                         storage=frozenset(spec.words & {"static", "thread_local", "extern"}))
         self.initializer(first)
