@@ -480,3 +480,53 @@ def test_std_addressof_hands_back_what_a_dereference_reads() -> None:
     held = std.vector["int"]([1])
     assert std.addressof(held) is held
 
+
+
+def test_an_element_pushed_from_the_end_is_handed_back_as_c_hands_its_reference() -> None:
+    numbers = containers.std.vector["int"]()
+    assert numbers.emplace_back(3) == 3
+    assert numbers.emplace_back(4) == 4
+    assert list(numbers) == [3, 4] and numbers.size() == 2
+
+
+def test_a_vectors_element_is_emplaceable_and_read_back_where_it_was_placed() -> None:
+    class Guard:
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+    containers.extend_type_resolver(
+        lambda name: Guard if name == "CppstdPureEmplacedGuard" else None
+    )
+    guards = containers.std.vector["CppstdPureEmplacedGuard"]()
+    placed = guards.emplace_back("one.root")
+    assert isinstance(placed, Guard) and placed is guards[0]
+    assert placed.path == "one.root" and guards.emplace_back("two.root").path == "two.root"
+    containers.ABOVE_RESOLVERS.clear()
+
+
+def test_a_layer_above_answers_first_and_the_installed_resolver_answers_the_rest() -> None:
+    class Above:
+        pass
+
+    class Below:
+        pass
+
+    asked = []
+
+    def below(name: str) -> type | None:
+        asked.append(("below", name))
+        return Below if name == "CppstdPureBelowName" else None
+
+    def above(name: str) -> type | None:
+        asked.append(("above", name))
+        return Above if name == "CppstdPureAboveName" else None
+
+    containers.set_type_resolver(below)
+    containers.extend_type_resolver(above)
+    assert containers.resolved_type("CppstdPureAboveName") is Above
+    assert containers.resolved_type("CppstdPureBelowName") is Below
+    assert containers.resolved_type("CppstdPureNoName") is None
+    assert asked[0] == ("above", "CppstdPureAboveName")  # the layer above is asked first
+    assert ("below", "CppstdPureAboveName") not in asked  # and not asked again for its own
+    containers.set_type_resolver(None)
+    containers.ABOVE_RESOLVERS.clear()

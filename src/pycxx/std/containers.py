@@ -142,6 +142,35 @@ def set_type_resolver(resolver: Callable[[str], type | None] | None) -> None:
     TYPE_RESOLVER = resolver
 
 
+#: Resolvers of layers above the one that installed :data:`TYPE_RESOLVER`, asked first and
+#: in the order they were installed: an interpreter's classes are not the library's, and it
+#: is loaded after the library installs the resolver that walks the library's names.
+ABOVE_RESOLVERS: list[Callable[[str], type | None]] = []
+
+
+def extend_type_resolver(resolver: Callable[[str], type | None]) -> None:
+    """One more resolver, asked before the one the library installed.
+
+    ``xrdroot.pyroot`` installs the resolver that walks ROOT's names, and the interpreter
+    above it declares classes of its own - ``ROOT::TestSupport::FileRaii`` is a name of a
+    unit test's environment and no class of the library - so a container of one of those is
+    typed only when the interpreter's resolver is asked too. The two are kept apart rather
+    than chained into one callable so that the order the two layers are imported in cannot
+    lose either of them.
+    """
+    if resolver not in ABOVE_RESOLVERS:
+        ABOVE_RESOLVERS.insert(0, resolver)
+
+
+def resolved_type(name: str) -> type | None:
+    """The class a declared element type names, asked of every resolver in turn."""
+    for resolver in (*ABOVE_RESOLVERS, *([TYPE_RESOLVER] if TYPE_RESOLVER is not None else [])):
+        found = resolver(name)
+        if found is not None:
+            return found
+    return None
+
+
 def _spelled(name: str) -> str:
     """A C++ type name with its ``std::`` and spare spaces taken out."""
     text = " ".join(name.replace("std::", "").split())
@@ -192,10 +221,10 @@ def _emplaced(text: str) -> Any:
 
 
 def _resolved_class(element: Any) -> Any:
-    """Resolve a declared opaque element through the caller's explicitly supplied adapter."""
+    """Resolve a declared opaque element through the callers' explicitly supplied adapters."""
     if not getattr(element, "opaque", False):
         return None
-    made = TYPE_RESOLVER(str(element.__cpp_name__)) if TYPE_RESOLVER is not None else None
+    made = resolved_type(str(element.__cpp_name__))
     element.emplaced = made
     return made
 
@@ -953,7 +982,14 @@ class _Vector(_Container):
             self.push_back(value)
         return self
 
-    emplace_back = push_back
+    def emplace_back(self, value: Any) -> Any:
+        """``emplace_back(value)``: the element added, as C++ hands its reference back.
+
+        A macro takes it as a reference - ``auto &last = v.emplace_back(x)`` - so the
+        value just placed is what comes back, which for a number is the stored one.
+        """
+        self.push_back(value)
+        return self._shown(self._data[self._size - 1].item())
 
     def pop_back(self) -> None:
         self._checked(-1)
@@ -1218,17 +1254,22 @@ class _ObjectVector(_Container):
             self.push_back(value)
         return self
 
-    def emplace_back(self, *args: Any) -> None:
+    def emplace_back(self, *args: Any) -> Any:
         """``emplace_back(args...)``: an element made of ``args`` - a thread started from a
-        function, a four-vector of its components - or the one value given."""
+        function, a four-vector of its components - or the one value given.
+
+        C++ answers the element's reference, and a macro takes it as one - ``auto &guard =
+        guards.emplace_back(name)`` - so the very object the vector now holds is returned.
+        """
         made = getattr(self.element, "emplaced", None) or _resolved_class(self.element)
         if made is not None and not (len(args) == 1 and isinstance(args[0], made)):
             self._items.append(made(*args))
-            return
+            return self._items[-1]
         if len(args) != 1:
             self._items.append(self.element(*args))
-            return
+            return self._items[-1]
         self.push_back(*args)
+        return self._items[-1]
 
     def pop_back(self) -> None:
         self._items.pop()
