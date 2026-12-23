@@ -125,6 +125,27 @@ LIB = Dialect(
 )
 
 
+def test_a_zero_into_a_librarys_class_is_not_the_null_keyword() -> None:
+    """``v = 0`` where ``v`` is a library's object: the zero is a value that class's own
+    assignment takes - ``TVectorT::operator=(Element)``, which portfolio.C sets a whole
+    vector through - while ``w = nullptr`` of the same class is the null it always is,
+    which only a pointer or the null keyword makes of a zero."""
+    zero = translate(r"""
+    void f() {
+      LibWriter v = LibWriter::Make();
+      v = 0;
+    }
+    """, "f.C", LIB)
+    assert "v = None" not in zero and "v = 0" in zero
+    null = translate(r"""
+    void f() {
+      LibWriter w = LibWriter::Make();
+      w = nullptr;
+    }
+    """, "f.C", LIB)
+    assert "w = None" in null
+
+
 def test_a_pointer_of_a_librarys_class_set_to_null_is_null() -> None:
     """``writer = nullptr`` of a holder the kit keeps as the object itself is the null
     pointer - ``None`` - not a new object of that class built out of nothing, which is

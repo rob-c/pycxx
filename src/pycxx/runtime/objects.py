@@ -24,6 +24,7 @@ from pycxx.std.objects import DTYPES as DTYPES
 from pycxx.std.objects import INTEGRAL as INTEGRAL
 from pycxx.std.objects import REAL as REAL
 from pycxx.std.objects import UNGIVEN as UNGIVEN
+from pycxx.std.objects import CArray as CArray
 from pycxx.std.objects import Candidate as Candidate
 from pycxx.std.objects import CppException as CppException
 from pycxx.std.objects import CTextArray as CTextArray
@@ -93,6 +94,7 @@ from pycxx.std.references import store_through as _store_through
 from ..errors import Refusal as Refusal
 
 __all__ = [
+    "CArray",
     "moved_in",
     "filled",
     "copied",

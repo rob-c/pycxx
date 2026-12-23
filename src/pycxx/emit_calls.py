@@ -1702,12 +1702,14 @@ class CallEmitter(ExprEmitter):
         braced = self._from_a_braced_list(ctype, node)
         if braced is not None:
             return braced
-        if _is_null(node):
+        if _is_null(node) and (ctype.pointer or node.kind == "null"):
             # ``char *p = 0`` is the null pointer as much as ``TObject *o = 0`` is: ROOT's own
             # MainEvent.C leaves an unused argument null and asks ``if (arg)`` before using it.
-            # A local whose deduced type is a class - ``auto writer = RNTupleWriter::Recreate``,
-            # which the kit keeps as the object a pointer holds - is null too, and ``None`` is
-            # what a later ``writer.reset()`` and the scope's end ask it for.
+            # The null keyword is null whatever it is stored into - a holder the kit keeps as
+            # the object a pointer holds is null by it, and ``None`` is what a later
+            # ``writer.reset()`` and the scope's end ask it for. A zero is not: into a class it
+            # is that class's own value, ``TVectorT::operator=(Element)``, which portfolio.C
+            # sets a whole vector through, and only a pointer converts it to null.
             return "None"
         if self._made_string(ctype, node):
             held = self.constructor_arguments(ctype, [node])
