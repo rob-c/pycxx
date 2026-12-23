@@ -1081,6 +1081,8 @@ class CallEmitter(ExprEmitter):
         along - and the array-pointer form the Position it is, at ``n`` from the start
         the array's own decay gives."""
         if not node.args:
+            if func.parts[0] != "std":
+                return None
             raise self.refuse(f"std::{func.last} of nothing", node)
         if self._container_end(node.args[0]) is not None:
             count = self.value(node.args[1]) if len(node.args) > 1 else "1"
@@ -1209,6 +1211,10 @@ class CallEmitter(ExprEmitter):
         addressed = self._element_pointer(it)
         if addressed is not None:
             return addressed
+        if isinstance(it, Unary) and it.op == "&" and isinstance(it.operand, Call):
+            raise self.refuse(
+                "an iterator this translator cannot follow back to its container", node
+            )
         found = self.typeof(it)
         if found is not None and (found.is_array or found.is_pointer):
             return self.value(it), "0"

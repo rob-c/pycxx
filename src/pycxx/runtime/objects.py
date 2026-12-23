@@ -26,6 +26,7 @@ from pycxx.std.objects import REAL as REAL
 from pycxx.std.objects import UNGIVEN as UNGIVEN
 from pycxx.std.objects import Candidate as Candidate
 from pycxx.std.objects import CppException as CppException
+from pycxx.std.objects import CTextArray as CTextArray
 from pycxx.std.objects import Overloaded as Overloaded
 from pycxx.std.objects import Pair as Pair
 from pycxx.std.objects import Position as Position
@@ -104,6 +105,7 @@ __all__ = [
     "replace_if_range",
     "array",
     "char_array",
+    "CTextArray",
     "c_text",
     "convertible",
     "function_template",

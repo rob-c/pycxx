@@ -1538,11 +1538,14 @@ def _non_assoc_stub(forward: str, reverse_name: str) -> Callable[[Any, Any], Any
 
 
 def advance(iterator: Any, count: Any) -> Any:
-    """``std::advance(it, n)``: the iterator ``n`` elements along - a Position moved
-    in place, an array the pointer held advanced as the slice it now is, and a
+    """``std::advance(it, n)``: the iterator ``n`` elements along - a Position or container
+    iterator moved in place, an array the pointer held advanced as the slice it now is, and a
     negative ``n`` going back, which is what a random-access iterator's does."""
     if isinstance(iterator, Position):
         iterator.at += int(count)
+        return iterator
+    if hasattr(iterator, "_position"):
+        iterator._position = iterator._position + int(count)
         return iterator
     if hasattr(iterator, "__getitem__") and not isinstance(iterator, str):
         count = int(count)

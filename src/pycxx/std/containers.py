@@ -782,6 +782,7 @@ def _ranged_vector(template: _Template, first: Any, last: Any) -> Any:
 def _bounds(dtype: Any) -> tuple[int, int, int] | None:
     """An integer storage's wrap bounds - least, greatest and its width in bits - or ``None``
     for a floating one, which NumPy keeps however wide the value (too large an infinity)."""
+    dtype = np.dtype(dtype)
     if dtype.kind not in "iu":
         return None
     info = np.iinfo(dtype)

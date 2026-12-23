@@ -1178,9 +1178,9 @@ class StmtEmitter(CallEmitter):
     def _advanced(self, expr: Call) -> None:
         """``std::advance(it, n)``: the iterator the variable keeps, moved ``n`` along -
         the rebind C++ does to its own, which a bare call statement would drop."""
-        if not expr.args:
-            return
-        moved = self.value(expr.args[1]) if len(expr.args) > 1 else "1"
+        if len(expr.args) != 2:
+            raise self.refuse(f"std::advance with {len(expr.args)} arguments", expr)
+        moved = self.value(expr.args[1])
         self.out.line(f"{self.value(expr.args[0])} = advance({self.value(expr.args[0])}, {moved})",
                       expr.where)
 

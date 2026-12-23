@@ -151,9 +151,9 @@ def _refilled(target: Any, value: Any) -> bool:
     container the variable already is, unlike a new one, which nothing else points at."""
     if isinstance(target, (list, set, dict, np.ndarray)):
         return False  # Python's own containers are filled in place by the branches below
-    from .containers import _ObjectVector
+    from .containers import _ObjectVector, _Vector
 
-    if isinstance(target, _ObjectVector) and type(value) is type(target):
+    if isinstance(target, (_ObjectVector, _Vector)) and type(value) is type(target):
         return False
     filled = getattr(target, "assign", None)
     if callable(filled) and _refillable(value, target):

@@ -102,6 +102,7 @@ def _binds(func: Function, given: list[CType | None]) -> bool:
     names = set(func.template or [])
     return all(
         arg is None
+        or _run_typed(arg)
         or param.ctype.name in names
         or _passes(param.ctype, arg)
         for param, arg in zip(func.params, given, strict=False)
@@ -315,7 +316,9 @@ class TemplateEmitter(ClassEmitter):
         one that takes them at all?"""
         if _taking_exactly(funcs, given):
             return True
-        return any(one is None for one in given) and bool(_fitting(funcs, given, False))
+        return any(one is None or _run_typed(one) for one in given) and bool(
+            _fitting(funcs, given, False)
+        )
 
     def _no_worse_than_a_template(
         self, funcs: list[Function], given: list[CType | None]
@@ -379,7 +382,7 @@ class TemplateEmitter(ClassEmitter):
         costs = _costs(params, given)
         if costs is None:
             return True
-        return all(better <= worst for better, worst in zip(costs, mine, strict=False))
+        return all(ours <= theirs for ours, theirs in zip(mine, costs, strict=False))
 
     def _the_deducing(
         self, func: Name | Member, fitting: list[Function], given: list[CType | None]

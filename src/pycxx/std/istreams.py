@@ -73,6 +73,9 @@ class istream:
         found = PATTERNS[kind].match(self._text, self._at)
         if found is None:
             self._failed = True
+            blanks = BLANKS.match(self._text, self._at)
+            if blanks is not None and blanks.end() >= len(self._text):
+                self._eof = True
             return "" if kind == "word" else 0
         self._at = found.end()
         if self._at >= len(self._text):

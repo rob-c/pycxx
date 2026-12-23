@@ -320,9 +320,12 @@ def char_at(text: Any, index: Any) -> int:
         # member's value - a class's own bytes are the members starting there.
         return int(text[int(index)])
     if not isinstance(text, str):
-        # A buffer of characters that is neither of the two above: what a cast of a numeric
-        # buffer gives - an array of bytes - which is indexed as the two above are.
-        return int(text[int(index)])
+        if isinstance(text, (bytes, bytearray, memoryview, list, tuple)) or hasattr(text, "dtype"):
+            # A buffer of bytes that is neither of the two above: what a cast of a numeric
+            # buffer gives - an array of bytes - which is indexed as the two above are.
+            return int(text[int(index)])
+        # A string-like object such as TString: read through its C string text.
+        text = cstr(text)
     at = int(index)
     if at < len(text):
         return ord(text[at])

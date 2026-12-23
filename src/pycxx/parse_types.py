@@ -58,14 +58,30 @@ DEFAULTED = {
 DEFAULTED_NAMESPACES = frozenset({"std", "std::__1", "std::__cxx11"})
 
 
+#: The standard default helper templates a container's trailing arguments may spell out.
+DEFAULTED_HELPERS = frozenset({"allocator", "less", "hash", "equal_to"})
+
+
+def _is_standard_default(arg: Any) -> bool:
+    """Is ``arg`` a standard default container helper (allocator, less, hash, equal_to)
+    rather than a template parameter such as ``ALLOCATOR`` or a custom helper type?"""
+    if not isinstance(arg, CType):
+        return False
+    head, _, last = arg.name.rpartition("::")
+    return last in DEFAULTED_HELPERS and head in DEFAULTED_NAMESPACES
+
+
 def defaulted(name: str, args: list[Any]) -> list[Any]:
     """``args`` without the trailing ones C++ would have given ``name`` by default, so that
     ``std::vector<int, std::allocator<int>>`` is read as the ``std::vector<int>`` it is - a
     program copied from a compiler error's spelling of the type names the defaults itself,
-    and the translation ignores them as C++ ignores its own."""
+    and the translation ignores them as C++ ignores its own.  A bare template parameter
+    (``std::vector<T, ALLOCATOR>``) or custom helper type is kept so template deduction sees it."""
     head, _, last = name.rpartition("::")
     kept = DEFAULTED.get(last) if head in DEFAULTED_NAMESPACES else None
-    return args[:kept] if kept is not None and len(args) > kept else args
+    if kept is None or len(args) <= kept:
+        return args
+    return args[:kept] if all(_is_standard_default(arg) for arg in args[kept:]) else args
 
 
 @dataclass

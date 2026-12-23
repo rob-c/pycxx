@@ -1319,7 +1319,12 @@ class ExprEmitter(NameEmitter):
         if found is None:
             # Nothing the program declares has a type here, so what the call built is the
             # library's - an iterator, or the position of one.
-            return isinstance(node.operand, (Binary, Call))
+            if isinstance(node.operand, Binary):
+                return True
+            return isinstance(node.operand, Call) and (
+                isinstance(node.operand.func, Member)
+                or (isinstance(node.operand.func, Name) and node.operand.func.parts[0] == "std")
+            )
         if found.arithmetic or found.pointer or found.dims:
             return False
         return found.name not in self.program.classes

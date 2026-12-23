@@ -43,6 +43,8 @@ def qualified_names(decls: list[Stmt], prefix: str = "") -> dict[str, str]:
 def spelled(ctype: CType, qualified: dict[str, str]) -> str | None:
     """``ctype`` as C++ spells it in full - ``const ns::A*``, ``int[3]`` - or ``None`` if one
     of its array sizes is not a number the translator knows."""
+    if not isinstance(ctype, CType):
+        return None
     if not all(isinstance(dim, int) for dim in ctype.dims):
         return None
     name = ctype.enum or ctype.name

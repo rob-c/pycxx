@@ -26,8 +26,9 @@ DURATIONS = {
 
 
 def duration_literal(suffix: str, value: Any) -> Duration | None:
-    """A standard duration - ``5ms`` is ``milliseconds(5)`` - or ``None`` for another's."""
+    """A standard duration - ``5ms`` is ``milliseconds(5)``, ``1.5s`` keeps its fraction -
+    or ``None`` for another's."""
     period = DURATIONS.get(suffix)
     if period is not None:
-        return Duration(value, period, real=False)
+        return Duration(value, period, real=isinstance(value, float))
     return None

@@ -378,7 +378,11 @@ class ostream:
     def unsetf(self, *flags: Any) -> None:
         """``unsetf(mask)``: the masked bits off; a field with none of its bits left in the
         mask's wake stays as it was, as C++'s unsetf leaves no base behind."""
-        self._adopt(self.flags() & ~int(flags[0] if flags else 0))
+        if flags and isinstance(flags[0], Manipulator):
+            mask = FMTFLAGS.get(flags[0].name, 0)
+        else:
+            mask = int(flags[0]) if flags else 0
+        self._adopt(self.flags() & ~mask)
 
     def flags(self) -> int:
         """``flags()``: the format flags in force, as the bits ``ios_base`` spells them -
