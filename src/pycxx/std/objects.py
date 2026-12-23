@@ -38,6 +38,7 @@ __all__ = [
     "CTextArray",
     "c_text",
     "array",
+    "CArray",
     "moved_in",
     "shared_from",
     "shared_released",
@@ -152,6 +153,36 @@ DTYPES = {
 }
 
 
+class CArray(np.ndarray):  # type: ignore[misc]
+    """A C array of numbers: its elements read as Python's numbers, which keep the width
+    C's arithmetic gives them.
+
+    NumPy's own scalar of an array's width, since NumPy 2, holds a Python number added
+    to it at that width too - a ``double`` accumulated with a ``float`` element would
+    round to the float and lose its tail, where C widens the element and keeps the
+    double. An element read is therefore a plain Python number of exactly the value C
+    reads; a slice is the view into the same memory a pointer into the array is, as it
+    ever was.
+    """
+
+    def __getitem__(self, index: Any) -> Any:
+        found = super().__getitem__(index)
+        return _as_c_reads(found) if isinstance(found, np.generic) else found
+
+    def __iter__(self) -> Iterator[Any]:
+        for found in super().__iter__():
+            yield _as_c_reads(found) if isinstance(found, np.generic) else found
+
+
+def _as_c_reads(found: Any) -> Any:
+    """A NumPy scalar as the plain Python number of the same value."""
+    if isinstance(found, (np.bool_, np.integer)):
+        return bool(found) if isinstance(found, np.bool_) else int(found)
+    if isinstance(found, np.floating):
+        return float(found)
+    return complex(found) if isinstance(found, np.complexfloating) else found
+
+
 def _filled(shape: tuple[int, ...], make: Callable[[], Any]) -> ObjectArray:
     """Rows of elements, every level one C++ destroys as its scope ends - ``A a[2][3]``."""
     if len(shape) == 1:
@@ -180,6 +211,8 @@ def array(ctype: str, shape: Any, init: Any = None, make: Callable[..., Any] | N
     out = np.zeros(dims, dtype=dtype)
     if ctype in CHARACTERS:  # memory a char* writes C strings into: :mod:`.buffers`
         out = out.view(CharBuffer)
+    else:  # numbers, whose elements C reads at the width of its own arithmetic
+        out = out.view(CArray)
     if init is not None:
         _fill(out, init)
     return out

@@ -321,3 +321,27 @@ def test_each_argument_is_measured_on_its_own_when_overloads_are_ranked() -> Non
     for scheme in (Scheme(), Written(), None):
         assert chosen(objects.array("TH2*", 3), scheme) == "TH2"
         assert chosen(objects.array("TH1*", 3), scheme) == "TH1"
+
+
+def test_a_double_accumulated_with_float_elements_keeps_its_tail() -> None:
+    """An element read is a Python number, as wide as C's arithmetic makes it.
+
+    NumPy 2 keeps a Python number added to a NumPy scalar of an array's width at
+    that width, so a double accumulated with float elements would round to the
+    float at every step and drift, where C widens each element and keeps the
+    double: a helix of tree107, whose chi2 is exact but whose running sum is not,
+    shows it.
+    """
+    chi2 = objects.array("float", 3, [0.1, 0.2, 0.3])
+    sumstat = 0.0
+    for n in range(3):
+        sumstat += chi2[n]
+    widened = [float(np.float32(each)) for each in (0.1, 0.2, 0.3)]
+    assert sumstat == widened[0] + widened[1] + widened[2]
+    assert isinstance(sumstat, float) and isinstance(chi2[1], float)
+    whole = objects.array("int", 2, [5, 7])
+    total = 0
+    for n in range(2):
+        total += whole[n]
+    assert total == 12 and isinstance(total, int)
+    assert isinstance(chi2[0:2], np.ndarray) and chi2.tolist() == widened
