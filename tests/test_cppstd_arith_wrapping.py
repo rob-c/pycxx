@@ -89,7 +89,13 @@ def test_a_single_precision_round_is_the_nearest_float_even_past_the_types_end()
         0.0, -0.0, 0.1, 1.0, 2.0**-149, 1e-46, 16777217.0, 3.4028235e38, 3.4028236e38,
         -3.4028236e38, 1e308, float("inf"), float("-inf"),
     ):
-        assert repr(f32(value)) == repr(struct.unpack("f", struct.pack("f", value))[0]), value
+        try:
+            wanted = repr(struct.unpack("f", struct.pack("f", value))[0])
+        except OverflowError:
+            # Python 3.13's struct refuses to pack what no float holds, where the
+            # versions before it packed it as the infinity C's conversion makes
+            wanted = repr(float("inf") if value > 0 else float("-inf"))
+        assert repr(f32(value)) == wanted, value
     assert f32(1e308) == float("inf")
     assert f32(-1e308) == float("-inf")
     assert repr(f32(-0.0)) == "-0.0"
