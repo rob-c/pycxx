@@ -50,6 +50,7 @@ from pycxx.std.objects import convertible as convertible
 from pycxx.std.objects import copy_sharing as copy_sharing
 from pycxx.std.objects import count_if_range as count_if_range
 from pycxx.std.objects import count_range as count_range
+from pycxx.std.objects import distance_range as distance_range
 from pycxx.std.objects import dynamic_cast as dynamic_cast
 from pycxx.std.objects import equal_ranges as equal_ranges
 from pycxx.std.objects import extreme_range as extreme_range
@@ -102,6 +103,7 @@ __all__ = [
     "shared_released",
     "Position",
     "count_range",
+    "distance_range",
     "extreme_range",
     "find_if_range",
     "replace_if_range",

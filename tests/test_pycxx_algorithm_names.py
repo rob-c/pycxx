@@ -99,3 +99,38 @@ def test_next_and_prev_step_a_containers_iterator(capsys) -> None:
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "2 3 3\n"
+
+
+def test_the_distance_of_a_range_that_only_walks_counts_its_steps(capsys) -> None:
+    """``std::distance(v.begin(), v.end())`` is the container's length where it has one, and
+    the count of a walk where it does not - ROOT 7's own range objects only step forward,
+    and their test suite asks for the distance of the full range of a histogram's axes."""
+    source = r"""
+    #include <iterator>
+    #include <vector>
+    #include <cstdio>
+    void p() {
+       std::vector<int> v{1, 2, 3, 4};
+       printf("%d %d\n", (int)std::distance(v.begin(), v.end()),
+              (int)std::distance(v.begin() + 1, v.end()));
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "4 3\n"
+
+
+def test_the_distance_of_a_range_object_is_the_walk_over_it() -> None:
+    """A range object with no length to subtract - only ``__iter__`` - is walked, as C++
+    steps the iterator it cannot subtract."""
+    from pycxx.std.objects import distance_range, range_length
+
+    class Walked:
+        def __init__(self, count: int) -> None:
+            self._count = count
+
+        def __iter__(self):
+            return iter(range(self._count))
+
+    assert range_length(Walked(5)) == 5
+    assert distance_range(Walked(5), 0, None) == 5
+    assert distance_range([1, 2, 3], 1, 3) == 2

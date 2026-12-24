@@ -1115,11 +1115,15 @@ class CallEmitter(ExprEmitter):
         return f"count_range({container}, {start}, {stop}, {self.value(node.args[2])})", P.POSTFIX
 
     def _distance(self, func: Name, node: Call) -> Out | None:
-        """``std::distance(first, last)``: how far the two iterators are apart."""
+        """``std::distance(first, last)``: how far the two iterators are apart.
+
+        The runtime counts it, since a range's end is its length for a container but a walk
+        for a range object that only steps forward, as ROOT 7's do.
+        """
         if len(node.args) != 2:
             raise self.refuse(f"std::distance with {len(node.args)} arguments", node)
-        _held, start, stop = self.iterator_range(node.args[0], node.args[1], node)
-        return f"({stop} - {start})", P.POSTFIX
+        container, start, stop = self.iterator_range(node.args[0], node.args[1], node)
+        return f"distance_range({container}, {start}, {stop})", P.POSTFIX
 
     def _begin_or_end(self, func: Name, node: Call) -> Out | None:
         """``std::begin(c)``/``std::end(c)``: the Position at the container's front, or

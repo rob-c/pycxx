@@ -69,6 +69,8 @@ __all__ = [
     "find_if_range",
     "extreme_range",
     "count_range",
+    "distance_range",
+    "range_length",
     "replace_if_range",
     "all_of_range",
     "any_of_range",
@@ -1619,6 +1621,22 @@ def extreme_range(container: Any, start: Any, stop: Any, which: str = "min") -> 
         elif container[index] > container[pick]:
             pick = index
     return Position(container, pick)
+
+
+def range_length(container: Any) -> int:
+    """How many positions a range holds: its length, or - for a range that only walks
+    forward, as ROOT's own range objects do - the count of a walk over it, which is the
+    stepping C++ makes when there is no length to subtract."""
+    try:
+        return len(container)
+    except TypeError:
+        return sum(1 for _ in container)
+
+
+def distance_range(container: Any, start: Any, stop: Any) -> int:
+    """``std::distance(begin, end)``: how many positions lie between two iterators."""
+    end = range_length(container) if stop is None else int(stop)
+    return end - int(start)
 
 
 def count_range(container: Any, start: Any, stop: Any, value: Any) -> int:
