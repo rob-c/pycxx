@@ -72,6 +72,7 @@ from pycxx.std.objects import postinc as postinc
 from pycxx.std.objects import poststep as poststep
 from pycxx.std.objects import preinc as preinc
 from pycxx.std.objects import prestep as prestep
+from pycxx.std.objects import range_length as range_length
 from pycxx.std.objects import remove_if_range as remove_if_range
 from pycxx.std.objects import remove_range as remove_range
 from pycxx.std.objects import removed_text as removed_text
@@ -104,6 +105,7 @@ __all__ = [
     "Position",
     "count_range",
     "distance_range",
+    "range_length",
     "extreme_range",
     "find_if_range",
     "replace_if_range",

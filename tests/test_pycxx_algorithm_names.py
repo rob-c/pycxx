@@ -134,3 +134,13 @@ def test_the_distance_of_a_range_object_is_the_walk_over_it() -> None:
     assert range_length(Walked(5)) == 5
     assert distance_range(Walked(5), 0, None) == 5
     assert distance_range([1, 2, 3], 1, 3) == 2
+
+
+def test_the_runtime_exports_every_name_the_standard_objects_export() -> None:
+    """A name the standard library's own objects offer is a name the runtime a translation runs
+    in offers too, so old pickles of it - and every emitter call - find it either way."""
+    from pycxx.runtime import objects as runtime
+    from pycxx.std import objects as standard
+
+    missing = [name for name in standard.__all__ if not hasattr(runtime, name)]
+    assert missing == []
