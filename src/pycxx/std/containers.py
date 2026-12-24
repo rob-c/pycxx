@@ -444,6 +444,10 @@ class string:
         return repr(self._text)
 
     def __eq__(self, other: object) -> bool:
+        if isinstance(other, bytes):
+            # cppyy converts the bytes to a ``std::string`` and compares the two, so a script
+            # that holds one back from ``RFile::Get`` compares it with the bytes it wrote.
+            return self._text == other.decode()
         return self._text == str(other) if isinstance(other, (str, string)) else False
 
     def __hash__(self) -> int:

@@ -54,7 +54,7 @@ STD = {
         defaultfloat ostringstream ofstream ifstream istringstream sqrt cbrt exp exp2 expm1 log
         log10 log2 log1p pow sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh fabs
         floor ceil trunc fmod remainder hypot erf erfc tgamma lgamma isnan isinf isfinite
-        isnormal copysign
+        isnormal copysign nextafter nexttoward
         fmin fmax to_string stoi stod min max strlen strcmp atoi atof malloc calloc free
         tolower toupper isalnum
         isalpha isblank iscntrl isdigit isgraph islower isprint ispunct isspace isupper isxdigit

@@ -60,6 +60,8 @@ __all__ = [
     "isfinite",
     "isnormal",
     "copysign",
+    "nextafter",
+    "nexttoward",
     "fmin",
     "fmax",
     "fast_exp",
@@ -245,6 +247,10 @@ lgamma = _c(math.lgamma, "lgamma")
 copysign = _c(math.copysign, "copysign")
 fmin = _c(min, "fmin")
 fmax = _c(max, "fmax")
+#: ``nextafter`` and ``nexttoward``: the neighbouring number towards the second argument, which
+#: C's two spellings agree on for the ``double`` a translation holds. ``np.nextafter`` gives it.
+nextafter = _c(lambda x, y: float(np.nextafter(x, y)), "nextafter")
+nexttoward = _c(lambda x, y: float(np.nextafter(x, y)), "nexttoward")
 
 
 #: VDT's fast approximations, which ``ROOT::VecOps`` has as ``fast_exp`` and the rest: here

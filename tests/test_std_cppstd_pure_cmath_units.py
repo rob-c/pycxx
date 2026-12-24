@@ -123,3 +123,14 @@ def _assert_plain_singleton_array_result(result) -> None:
     assert result.dtype == np.float32
     assert result.shape == (1,)
     assert result.tolist() == [2.0]
+
+
+def test_the_neighbouring_number_agrees_with_c_math_and_keeps_its_edges() -> None:
+    # ``nextafter`` walks one representable step towards its second argument, which is what
+    # ROOT's auto-binning asks for when a limit must be nudged past a bin's edge; the two C
+    # spellings agree for a ``double``, and the edges stay C's.
+    assert cmath.nextafter(1.0, 2.0) == math.nextafter(1.0, 2.0) == 1.0000000000000002
+    assert cmath.nexttoward(1.0, 2.0) == math.nextafter(1.0, 2.0)
+    assert cmath.nextafter(0.0, -1.0) == -5e-324
+    assert cmath.nextafter(math.inf, 0.0) == 1.7976931348623157e308
+    assert cmath.nextafter(2.0, 2.0) == 2.0

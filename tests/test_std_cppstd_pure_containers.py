@@ -626,3 +626,12 @@ def test_an_unordered_container_is_copied_into_the_ordered_one_of_its_kind() -> 
     pairs: Any = std.multimap["std::string", "float"]()
     references.assign_into(pairs, std.unordered_multimap["std::string", "float"]([("a", 1.0)]))
     assert pairs.count("a") == 1
+
+
+def test_a_standard_string_compares_with_the_bytes_it_holds_as_cppyy_compares_them() -> None:
+    # A ``std::string`` read back from a file is compared with the bytes a script wrote it
+    # from, which cppyy makes true by converting those bytes to a ``std::string`` first.
+    value = containers.std.string("foobar")
+    assert value == b"foobar" and value == "foobar" and value == containers.std.string("foobar")
+    assert not value == b"fooba" and not value == 7
+    assert hash(value) == hash("foobar")
