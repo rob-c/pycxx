@@ -724,11 +724,19 @@ def _fits(value: Any, kind: Any) -> bool:
     A cell, or a pointer at an element, is handed over where C++ passes a reference: what
     the dispatcher ranks is the number it holds, since ``rollover(ev, value)`` of a ``T &``
     argument is the same call whether the cell holds a ``float`` or an ``int`` - and only
-    the candidate taking that number is the one C++ chooses.
+    the candidate taking that number is the one C++ chooses. A string class of the active
+    dialect's - ROOT's ``TString`` - converts to the string a parameter takes, as C++ does
+    by the class's own operator, and fits it so.
     """
     if isinstance(value, (Cell, ItemRef)):
         value = value.value
-    return kind is None or isinstance(value, kind)
+    if kind is None or isinstance(value, kind):
+        return True
+    if kind is str:
+        from ..dialect import active
+
+        return type(value).__name__ in active().string_classes
+    return False
 
 
 def _matches(args: tuple[Any, ...], declared: tuple[str | None, ...]) -> bool:

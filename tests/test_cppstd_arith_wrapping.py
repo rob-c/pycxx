@@ -102,3 +102,28 @@ def test_a_single_precision_round_is_the_nearest_float_even_past_the_types_end()
     assert f32(float("nan")) != f32(float("nan"))
     # A whole array of them is still rounded element by element, as a fill loop stores it.
     assert list(f32(np.array([0.1, 1.5]))) == [float(np.float32(0.1)), 1.5]
+
+
+def test_a_string_class_fits_a_string_parameter_of_an_overload_set() -> None:
+    """A string class of the active dialect's converts to the string a parameter takes, as
+    C++ does by the class's own operator: a call with one in hand goes to the overload for
+    the string and not to a refusal between it and the others."""
+    from dataclasses import replace
+
+    from pycxx.dialect import active, using
+    from pycxx.std.objects import Overloaded
+
+    def takes_text(name, value):
+        return f"text {value}"
+
+    def takes_int(name, value):
+        return f"int {value}"
+
+    both = Overloaded(
+        "SetParameter",
+        (takes_text, 2, 2, (str, str), ("const char *", "const char *")),
+        (takes_int, 2, 2, (str, int), ("const char *", "int")),
+    )
+    with using(replace(active(), string_classes=frozenset({"TString"}))):
+        made = type("TString", (), {"__str__": lambda self: "a value"})()
+        assert both("n", made) == "text a value"
