@@ -6,7 +6,8 @@ What differs is handled here: the length modifiers (``%ld``, ``%lld``,
 ``%hd``, ``%zu``) are dropped after they have said how wide the argument is,
 ``%u``, ``%x`` and ``%o`` show a negative number as C does - its two's
 complement at that width - ``%s`` of a null pointer is ``(null)``, and the
-thousands flag ``'`` is ignored as the C locale does.
+thousands flag ``'`` is ignored as the C locale does. POSIX's ``n$`` names the
+argument a conversion takes, so ``%2$s %1$s`` prints the two the other way round.
 """
 
 from __future__ import annotations
@@ -24,9 +25,10 @@ from .turns import STDOUT
 
 __all__ = ['cformat', 'printf', 'sprintf', 'fprintf', 'puts', 'putchar']
 
-#: One conversion specification.
+#: One conversion specification, with POSIX's ``n$`` before the flags naming which argument it
+#: takes - ``%3$i`` is the third argument as an integer, whatever the conversions before it took.
 SPEC = re.compile(
-    r"%(?P<flags>[-+ #0']*)(?P<width>\*|\d+)?(?:\.(?P<prec>\*|\d*))?"
+    r"%(?P<at>\d+\$)?(?P<flags>[-+ #0']*)(?P<width>\*|\d+)?(?:\.(?P<prec>\*|\d*))?"
     r"(?P<length>hh|h|ll|l|L|q|j|z|t|I64|I32)?(?P<conv>[diouxXeEfFgGaAcspn%])"
 )
 
@@ -64,7 +66,17 @@ class _Arguments:
         self.args = args
         self.at = 0
 
-    def next(self) -> Any:
+    def next(self, at: str | None = None) -> Any:
+        """The next argument not yet taken, or - where the conversion numbers its own with POSIX
+        ``n$`` - the nth, counting from one, which takes nothing away from the others."""
+        if at is not None:
+            place = int(at.rstrip("$"))
+            if not 1 <= place <= len(self.args):
+                raise TypeError(
+                    f"the format {self.fmt!r} wants argument {place}, and it was given "
+                    f"{len(self.args)}"
+                )
+            return self.args[place - 1]
         if self.at >= len(self.args):
             raise TypeError(
                 f"the format {self.fmt!r} wants more than the {len(self.args)} "
@@ -173,7 +185,7 @@ def _conversion(found: re.Match[str], arguments: _Arguments) -> str:
     if conv == "n":
         raise ValueError("%n writes a count through a pointer, which printf here does not do")
     spec = _spec(found, arguments)
-    value = _value(conv, found["length"], arguments.next())
+    value = _value(conv, found["length"], arguments.next(found["at"]))
     if conv == "p":
         return "0x" + (spec + "x") % value if value else "(nil)"
     if conv in "aA":

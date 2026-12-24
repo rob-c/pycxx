@@ -66,3 +66,17 @@ def test_a_stream_writes_hexadecimal_to_the_last_bit_whatever_its_precision(caps
     streams.cout << " " << streams.showpos << 2.0 << streams.noshowpos << streams.defaultfloat
     streams.cout << streams.setprecision(6) << streams.endl
     assert capsys.readouterr().out == "0x1.8p+0 0x1.999999999999ap-4 +0x1p+1\n"
+
+
+def test_a_conversion_naming_its_argument_by_position_takes_that_one() -> None:
+    """POSIX's ``n$`` is what a macro writes when its format names the arguments out of order;
+    every conversion then counts from one, whatever the conversions before it took."""
+    assert printf.cformat("%3$i-%1$f", 0.5, 0, 5) == "5-0.500000"
+    assert printf.cformat("%1$s %2$s %1$s", "a", "b") == "a b a"
+
+
+def test_a_position_past_the_last_argument_is_refused() -> None:
+    """C reads past its arguments where a format names one too high; a kit that ran arbitrary
+    C++ says so instead of formatting whatever was beside them."""
+    with pytest.raises(TypeError, match="wants argument 4, and it was given 2"):
+        printf.cformat("%4$d", 1, 2)
