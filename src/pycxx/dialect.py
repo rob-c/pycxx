@@ -230,6 +230,10 @@ class Dialect:
     refilled: frozenset[str] = frozenset()
     #: The string classes a C string stored into one is converted to.
     string_classes: frozenset[str] = frozenset()
+    #: The library's classes a C string builds, and a parameter of one takes as its argument:
+    #: ``TCut cut = "x > 1"``, and ``f("x > 1")`` where ``f`` takes a ``TCut``. C++ converts
+    #: the character array with the class's own constructor, which nothing here infers.
+    text_built: frozenset[str] = frozenset()
     #: The library's methods a ``char`` array handed to is memory to write into, or read from
     #: as it changes: such an array is a buffer (``cppstd.buffers``), not text.
     buffer_methods: frozenset[str] = frozenset()

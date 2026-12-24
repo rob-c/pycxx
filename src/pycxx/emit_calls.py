@@ -190,11 +190,13 @@ class CallEmitter(ExprEmitter):
 
     def arguments(self, node: Call) -> str:
         """A call's arguments, with those passed by reference passed as something writable, a
-        braced list built as the parameter of the program's own it is given to, and a number
-        as the number that parameter holds."""
+        braced list built as the parameter of the program's own it is given to, a number
+        as the number that parameter holds, and a string as the text-built class it fills."""
+        types = self._parameter_types(node)
         built = {
             **self._converted_arguments(node.args, self._callees(node.func)),
-            **self._braced_arguments(node.args, self._parameter_types(node)),
+            **self._braced_arguments(node.args, types),
+            **self._text_arguments(node.args, types),
         }
         return self.argument_list(node.args, self.program.reference_positions(node), built)
 
@@ -214,6 +216,7 @@ class CallEmitter(ExprEmitter):
         built = {
             **self._converted_arguments(args, self._built_by(ctype)),
             **self._braced_arguments(args, types),
+            **self._text_arguments(args, types),
         }
         return self.argument_list(args, positions, built)
 
@@ -345,6 +348,27 @@ class CallEmitter(ExprEmitter):
                 given = self.typeof(arg)
                 if given is not None and given.scalar and given.name != "bool":
                     found[index] = f"bool({self.value(arg)})"
+        return found
+
+    def _text_arguments(self, args: list[Expr], types: list[CType]) -> dict[int, str]:
+        """The strings among ``args`` given where the parameter is one of the dialect's
+        text-built classes, by index: ``f("x > 1")`` of a ``TCut`` parameter builds the cut.
+
+        C++ converts the character array with the class's constructor, and no library class
+        is inferred from a ``str`` here, so a bare string would reach the callee as the text
+        itself - where ``c1 || c2`` of two such parameters is the class's own operator.
+        """
+        names = active().text_built
+        if not names:
+            return {}
+        found = {}
+        for index, (arg, kind) in enumerate(zip(args, types, strict=False)):
+            if kind.pointer or kind.dims or kind.name not in names:
+                continue
+            given = self.typeof(arg)
+            if given is None or not given.is_string:
+                continue
+            found[index] = f"{self.class_expr(kind)}({self.value(arg)})"
         return found
 
     def own_class(self, ctype: CType) -> str | None:
