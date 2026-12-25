@@ -40,6 +40,7 @@ import sys
 from collections.abc import Callable as Callable
 from collections.abc import Iterable as Iterable
 from collections.abc import Iterator as Iterator
+from collections.abc import Mapping as Mapping
 from collections.abc import Sequence as Sequence
 from typing import Any as Any
 from typing import ClassVar as ClassVar
@@ -394,7 +395,7 @@ def _converted(kind: Any, value: Any) -> Any:
     if kind is string:
         return string(value)
     if getattr(kind, "opaque", False):
-        return _braced(kind, value) if type(value) is list else value
+        return _braced(kind, value) if type(value) is list else _implicit(kind, value)
     if isinstance(value, kind):
         return value
     if isinstance(value, (list, tuple)) and not issubclass(kind, _Container):
@@ -402,6 +403,21 @@ def _converted(kind: Any, value: Any) -> Any:
     if issubclass(kind, _Pair):  # a pair made elsewhere - make_pair's, a tuple - as two
         return kind(*value)
     return kind(value)
+
+
+def _implicit(kind: Any, value: Any) -> Any:
+    """A value of another type kept as an element of an opaque ``kind``: C++'s implicit
+    conversion, which the element is built from - ``clusters.push_back(j)`` of a
+    ``std::vector<BxCluster>`` stores a ``BxCluster`` built from the ``int``, so the vector
+    holds the class and not the number.
+
+    Nothing is built for a type no dictionary has resolved, nor for a row of members: a
+    mapping is what the layers above hand over for an object already made.
+    """
+    made = _resolved_class(kind)
+    if not isinstance(made, type) or isinstance(value, (made, Mapping)):
+        return value
+    return made(value)
 
 
 def _braced(kind: Any, values: list[Any]) -> Any:

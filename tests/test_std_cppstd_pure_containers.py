@@ -556,6 +556,28 @@ def test_a_layer_above_answers_first_and_the_installed_resolver_answers_the_rest
     containers.ABOVE_RESOLVERS.clear()
 
 
+def test_an_opaque_element_is_built_from_a_value_of_another_type_as_c_plus_plus_converts() -> None:
+    """``clusters.push_back(j)`` of a ``std::vector<BxCluster>`` stores a ``BxCluster``."""
+
+    class Cluster:
+        def __init__(self, hits: int) -> None:
+            self.hits = hits
+
+    containers.extend_type_resolver(
+        lambda name: Cluster if name == "CppstdPureConvertedCluster" else None
+    )
+    clusters = containers.std.vector["CppstdPureConvertedCluster"]()
+    clusters.push_back(7)
+    assert isinstance(clusters[0], Cluster) and clusters[0].hits == 7
+    already = Cluster(9)
+    clusters.push_back(already)
+    assert clusters[1] is not already and clusters[1].hits == 9  # a value is copied, as C++ does
+    unresolved = containers.std.vector["CppstdPureNoSuchCluster"]()
+    unresolved.push_back(4)
+    assert unresolved[0] == 4  # a type nothing resolves keeps what it was given
+    containers.ABOVE_RESOLVERS.clear()
+
+
 def test_a_container_compares_lexicographically_as_c_plus_plus_does() -> None:
     """Every standard container has ``operator<``: its elements in order, the first
     difference deciding and the shorter of two equal prefixes the lesser - which is what
