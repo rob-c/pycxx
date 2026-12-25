@@ -48,6 +48,9 @@ from .nodes import (
     Call as Call,
 )
 from .nodes import (
+    Cast as Cast,
+)
+from .nodes import (
     Expr as Expr,
 )
 from .nodes import (
@@ -425,8 +428,22 @@ class CallEmitter(ExprEmitter):
             elif index in positions and _lvalue(arg) and not self._object(arg):
                 items.append(self.reference(arg))
             else:
-                items.append(self.value(arg))
+                items.append(self._argument(arg))
         return ", ".join(items)
+
+    def _argument(self, arg: Expr) -> str:
+        """An argument as the callee receives it.
+
+        A pointer cast from a null is a null pointer *to the class it was cast to* - ``(T *)0`` -
+        and that class is an argument's type like any other: C++ chooses between the overloads
+        taking ``T *`` and ``U *`` by it, where a bare ``None`` fits both and the first
+        declaration would take the call.
+        """
+        if isinstance(arg, Cast) and _is_null(arg.operand):
+            pointed = arg.ctype.element()
+            if arg.ctype.pointer == 1 and pointed is not None and pointed.is_class:
+                return f"null_of({self.spelled(pointed)!r})"
+        return self.value(arg)
 
     def _object(self, arg: Expr) -> bool:
         """An object, or an array: what a callee writes into is already what is handed over."""

@@ -28,6 +28,7 @@ from pycxx.std.objects import Candidate as Candidate
 from pycxx.std.objects import CArray as CArray
 from pycxx.std.objects import CppException as CppException
 from pycxx.std.objects import CTextArray as CTextArray
+from pycxx.std.objects import NullPointer as NullPointer
 from pycxx.std.objects import Overloaded as Overloaded
 from pycxx.std.objects import Pair as Pair
 from pycxx.std.objects import Position as Position
@@ -67,6 +68,7 @@ from pycxx.std.objects import lower_bound_range as lower_bound_range
 from pycxx.std.objects import moved_at_once as moved_at_once
 from pycxx.std.objects import moved_in as moved_in
 from pycxx.std.objects import none_of_range as none_of_range
+from pycxx.std.objects import null_of as null_of
 from pycxx.std.objects import pointee as pointee
 from pycxx.std.objects import postinc as postinc
 from pycxx.std.objects import poststep as poststep
@@ -127,6 +129,7 @@ __all__ = [
     "copy_sharing",
     "dynamic_cast",
     "set_item",
+    "null_of",
     "set_attr",
     "Pair",
     "iterate",

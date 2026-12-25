@@ -51,6 +51,8 @@ __all__ = [
     "copy_sharing",
     "dynamic_cast",
     "set_item",
+    "null_of",
+    "NullPointer",
     "set_attr",
     "Pair",
     "iterate",
@@ -304,6 +306,39 @@ class AN_OBJECT(metaclass=_ObjectKind):
     so ``Track(const Track &)`` is not chosen for ``Track(1.5)`` over ``Track(Float_t)``."""
 
 
+class NullPointer:
+    """A null pointer of a named class - ``(T *)0`` - kept for the choice it makes.
+
+    A bare ``None`` is a null pointer to every class at once, so a call to a set of overloads
+    taking ``T *`` and ``U *`` had no argument to choose by and took the first declaration. The
+    class the cast was written with is the argument's type, and the callee is handed ``None``:
+    the name is for ranking only, and nothing is ever dereferenced through it.
+    """
+
+    __slots__ = ("cxx_name",)
+
+    def __init__(self, cxx_name: str) -> None:
+        self.cxx_name = cxx_name
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return f"null {self.cxx_name}"
+
+
+def null_of(cxx_name: str) -> NullPointer:
+    """A null pointer to ``cxx_name`` - the class a ``(T *)0`` cast was written with."""
+    return NullPointer(cxx_name + "*")
+
+
+def _unpointed(args: tuple[Any, ...]) -> tuple[Any, ...]:
+    """The arguments as the function of an overload set receives them: a named null is ``None``."""
+    if not any(isinstance(value, NullPointer) for value in args):
+        return args
+    return tuple(None if isinstance(value, NullPointer) else value for value in args)
+
+
 #: One function of an overload set: it, its fewest and most arguments, their kinds, and the
 #: C++ type each object parameter is declared with - ``None`` for one that takes anything.
 Candidate = tuple[Callable[..., Any], int, int, tuple[Any, ...], tuple[str | None, ...]]
@@ -411,7 +446,7 @@ class Overloaded:
         if chosen is None:
             raise TypeError(f"no overload of {self.name} takes {len(args)} arguments")
         try:
-            return chosen[0](*args)
+            return chosen[0](*_unpointed(args))
         except Exception as error:
             if self._mixed_failure(args, error):
                 message = f"Overloads of {self.name} failed with different errors."
@@ -427,7 +462,7 @@ class Overloaded:
                 continue
             bound.apply_defaults()
             if _accepts(candidate, bound.args):
-                return candidate[0](*bound.args)
+                return candidate[0](*_unpointed(bound.args))
         raise TypeError(f"no overload of {self.name} accepts keywords {sorted(kwargs)}")
 
     def _mixed_failure(self, args: tuple[Any, ...], error: Exception) -> bool:
@@ -644,6 +679,8 @@ def _argument_type(value: Any) -> str:
         return _BUFFER_TYPES[fmt] + "*" if fmt in _BUFFER_TYPES else ""
     if isinstance(value, Cell) and value.ctype:
         return _normal_signature(value.ctype) + "*"
+    if isinstance(value, NullPointer):
+        return value.cxx_name
     if getattr(type(value), "_cxx_null_", False):
         return _class_name(type(value)) + "*"
     return ""
@@ -707,6 +744,8 @@ def _same_name(actual: str, declared: str) -> bool:
 def _converts_to(value: Any) -> list[str]:
     """The classes a pointer to ``value`` converts to, its own first. An array of pointers is
     of its own class only: ``TH2 **`` is no ``TH1 **``."""
+    if isinstance(value, NullPointer):
+        return [value.cxx_name]
     if isinstance(value, ObjectArray):
         return [cpp_name_of(value)]
     return [_class_name(base) for base in type(value).__mro__]
@@ -763,6 +802,8 @@ def _fits(value: Any, kind: Any) -> bool:
     A string class of the active dialect's - ROOT's ``TString`` - converts to the string a
     parameter takes, as C++ does by the class's own operator, and fits it so.
     """
+    if isinstance(value, NullPointer):
+        return kind is None or isinstance(kind, _ObjectKind)
     if is_holding(value):
         value = _held_value(value)
     if kind is None or isinstance(value, kind):

@@ -322,8 +322,11 @@ def test_empty_and_size_of_what_a_library_returns_are_the_standards(capsys) -> N
 
 
 def test_casts_of_a_null_and_of_a_number_moved_by_bytes() -> None:
+    """``(S *)0`` and ``(S *)nullptr`` are null pointers *to S* - the class the cast named is
+    what says which overload of ``use`` such an argument fits - and an address is a number."""
     source = "struct S {};\nvoid use(S *);\nvoid f() { use((S *)0); use((S *)nullptr); }"
-    assert "use(None)" in translate(source, "t.C")
+    python = translate(source, "t.C")
+    assert python.count("use(null_of('S'))") == 2
     addressed = translate("struct S {};\nvoid f(S *p) { long a = (long)p; }", "t.C")
     assert "a = address_of(p)" in addressed
     with pytest.raises(Refusal, match=r"pointer arithmetic on a char\*"):
