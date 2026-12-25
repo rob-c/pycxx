@@ -612,7 +612,25 @@ class VariableEmitter(StmtEmitter):
         if element.pointer or element.is_string:
             return f"array({self.spelled(element)!r}, {dims}{values})"
         made = self.class_expr(element)
-        return f"array({self.spelled(element)!r}, {dims}{values}, make={made})"
+        built = None if init is None else self._array_values(element, init, len(ctype.dims))
+        given = f", {built}" if built is not None else ""
+        return f"array({self.spelled(element)!r}, {dims}{given}, make={made})"
+
+    def _array_values(self, element: CType, init: Expr, rank: int) -> str:
+        """``A a[2] = {{1, 2.0}, {3, 4.0}}``: an array of the program's classes, each clause
+        built into an element - which a list left as it stands would not be, its members then
+        the clauses' own items, so ``a[0].name`` of ``{{{"Si"}}, ...}`` was a list's item.
+
+        A clause of an array of arrays is a row of clauses, one level down: the rank the type
+        declares says how deep the braces go, and the last level's clauses are elements.
+        """
+        if not isinstance(init, InitList) or init.ctype is not None:
+            return self.value(init)
+        if rank > 1:
+            rows = [self._array_values(element, item, rank - 1) for item in init.items]
+            return "[" + ", ".join(rows) + "]"
+        built = [self.braced(element, item) for item in init.items]
+        return "[" + ", ".join(built) + "]"
 
     def _dimensions(self, decl: VarDecl, ctype: CType, init: Expr | None) -> str:
         dims = []

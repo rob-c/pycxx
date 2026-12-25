@@ -345,3 +345,41 @@ def test_a_braced_list_given_a_string_is_the_text_that_list_spells(tmp_path: Pat
     source.write_text(SPELLED)
     assert run_program([source], use_cache=False) == 0
     assert capsys.readouterr().out == "Si Fe U ab 14\n"
+
+
+#: An array of aggregates, braced as ROOT's ``test_material_units.cxx`` braces its rows: a
+#: string member given its own braces, a text from a call, and a rank-2 grid beside it.
+ROWS = r"""
+#include <cstdio>
+#include <string>
+struct Row { std::string name; double z; };
+const char *name_of(int i) { return i ? "Fe" : "Si"; }
+Row rows[2] = {{{name_of(0)}, 14.0}, {{name_of(1)}, 26.0}};
+int main() {
+   printf("%s %g %s %g\n", rows[0].name.c_str(), rows[0].z, rows[1].name.c_str(), rows[1].z);
+   Row grid[2][2] = {{{{name_of(0)}, 1.5}, {{name_of(1)}, 2.5}},
+                     {{{name_of(1)}, 3.5}, {{name_of(0)}, 4.5}}};
+   printf("%s %g %s %g\n", grid[0][1].name.c_str(), grid[0][1].z, grid[1][1].name.c_str(),
+          grid[1][1].z);
+   Row *held = new Row[2]{{{"Si"}, 7.0}, {{"U"}, 8.0}};
+   printf("%s %g %s %g\n", held[0].name.c_str(), held[0].z, held[1].name.c_str(), held[1].z);
+   return 0;
+}
+"""
+
+
+def test_an_array_of_aggregates_is_one_object_per_braced_clause(tmp_path: Path, capsys) -> None:
+    """``Row rows[2] = {{{"Si"}, 14.0}, ...}`` builds two ``Row``: a clause of an array of the
+    program's classes initialises an element, and each of its own clauses the element's fields -
+    a list handed the clauses as they stand left ``rows[0]`` a Python list, so a field read
+    from it raised rather than answering the member. A rank-2 array is a row of clauses, and
+    ``new Row[2]{...}`` an array's too."""
+    python = translate(ROWS, "rows.cxx")
+    built = "array('Row', 2, [Row(cstr(name_of(0)), 14.0), Row(cstr(name_of(1)), 26.0)], make=Row)"
+    assert built in python
+    assert "[[Row(cstr(name_of(0)), 1.5), Row(cstr(name_of(1)), 2.5)]" in python
+    assert "[Row(cstr('Si'), 7.0), Row(cstr('U'), 8.0)]" in python
+    source = tmp_path / "rows.cxx"
+    source.write_text(ROWS)
+    assert run_program([source], use_cache=False) == 0
+    assert capsys.readouterr().out == "Si 14 Fe 26\nFe 2.5 Si 4.5\nSi 7 U 8\n"

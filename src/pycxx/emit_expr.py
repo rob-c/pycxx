@@ -1925,7 +1925,8 @@ class ExprEmitter(NameEmitter):
         if ctype.pointer:
             return f"[None] * {self.at(count, P.MUL)}"
         size, make = self.value(count), self.class_expr(ctype)
-        return f"array({self.spelled(ctype)!r}, {size}{given}, make={make})"
+        built = f", [{', '.join(self.braced(ctype, item) for item in items)}]" if items else ""
+        return f"array({self.spelled(ctype)!r}, {size}{built}, make={make})"
 
     def _delete(self, node: Delete) -> Out:
         raise self.refuse("delete inside an expression", node)
