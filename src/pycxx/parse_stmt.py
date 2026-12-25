@@ -500,11 +500,23 @@ class StmtParser(ExprParser):
         if self.at_("enum") and self._defines_type():
             return self._typedef_enum()
         spec = self.specifiers()
-        name, ctype = self.declarator(spec.ctype)
+        name, ctype = self._typedef_declarator(spec.ctype)
         while self.accept(","):
-            self.declarator(spec.ctype)
+            self._typedef_declarator(spec.ctype)
         self.expect(";")
         return self.alias(Typedef(where, name, ctype))
+
+    def _typedef_declarator(self, base: CType) -> tuple[str, CType]:
+        """One name a ``typedef`` declares: ``T``, ``*T``, ``(*T)(int)``, or ``T(int)``.
+
+        ``typedef const Base* init_func_t();`` names a *function type*: the parameters are
+        the type's, not a declaration's, so ``init_func_t*`` is a pointer to a function and
+        :meth:`~.parse_types.Parser.declarator` would leave the ``(`` for the ``;`` to trip on.
+        """
+        name, ctype = self.declarator(base)
+        if self.at_("(") and not ctype.callable:
+            return name, CType("function", callable=True, written=self._function_signature(ctype))
+        return name, ctype
 
     def _typedef_class(self) -> Stmt:
         """``typedef struct [Tag] {...} T, *PT;``: the class, named ``Tag``, or ``T`` if unnamed."""

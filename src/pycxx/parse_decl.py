@@ -562,16 +562,36 @@ class Parser(StmtParser):
         parts: list[str] = []
         while True:
             if self.at_("operator"):
-                return parts, self.operator_name()
+                self.owner_args, self.declared_args = [], None
+                name = self.operator_name()
+                self._named_template_arguments(name)
+                return parts, name
             parts.append(self.identifier())
             self.owner_args, self.declared_args = self.declared_args or [], None
-            if self.at_("<") and parts[-1] in self.templates:
-                self.declared_args = self.trial(self.template_args)
-                if self.declared_args is None:
-                    self.skip_brackets()
+            self._named_template_arguments(parts[-1])
             if not (self.at_("::") and self.peek(1).kind == "id"):
                 return parts[:-1], parts[-1]
             self.take()
+
+    def _named_template_arguments(self, name: str) -> None:
+        """``<int>`` or ``<>`` after a declared ``name``: `template <> void f<int>(int)`, and
+        the ``operator + <>`` a class writes to name the namespace-scope operator for it.
+
+        An empty ``<>`` specialises a template this parse may not have seen - a ``friend``
+        naming one for its own arguments - so it is read whatever the name is.
+        """
+        if not self.at_("<"):
+            return
+        if self.peek(1).is_(">"):
+            # ``operator + <>``: the namespace-scope template's own arguments, which a
+            # ``friend`` may not know - so the tokens are passed over and nothing claimed.
+            self.skip_brackets()
+            return
+        if name.startswith("operator") or name in self.templates:
+            self.declared_args = self.trial(self.template_args)
+            if self.declared_args is None:
+                self.skip_brackets()
+
 
     #: The template arguments written after the last name :meth:`declared_name` read with any:
     #: ``<int>`` of ``template <> void f<int>(int)``.
