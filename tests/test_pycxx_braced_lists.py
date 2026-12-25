@@ -309,3 +309,39 @@ def test_a_variable_made_of_a_containers_element_is_another_object(tmp_path: Pat
     source.write_text(TAKEN)
     assert run_program([source], use_cache=False) == 0
     assert capsys.readouterr().out == "5 1 1 4\n"
+
+
+#: ``std::string`` given braces rather than parentheses: C++ fills it from the list -
+#: one ``const char *`` item is the text, characters are the text they spell - where a
+#: member of an aggregate is initialised the same way as a variable is.
+SPELLED = r"""
+#include <cstdio>
+#include <string>
+struct Mat { std::string name; double z; };
+void spelled() {
+   Mat mat{{"Si"}, 14.0};
+   std::string one{"Fe"};
+   std::string spelled = {"U"};
+   std::string chars{'a', 'b'};
+   printf("%s %s %s %s %g\n", mat.name.c_str(), one.c_str(), spelled.c_str(), chars.c_str(), mat.z);
+}
+int main() {
+   spelled();
+   return 0;
+}
+"""
+
+
+def test_a_braced_list_given_a_string_is_the_text_that_list_spells(tmp_path: Path, capsys) -> None:
+    """A string class is no container the runtime fills from a list: ``{"Si"}`` is the text
+    ``Si`` - the constructor the ``const char *`` item reaches - and ``{'a', 'b'}`` is ``ab``,
+    the ``initializer_list<char>`` one. Fields of an aggregate are initialised as variables
+    are, so a struct's ``std::string`` member takes its braces the same way."""
+    python = translate(SPELLED, "spelled.cxx")
+    assert "mat = Mat(cstr('Si'), 14.0)" in python
+    assert "one = cstr('Fe')" in python and "spelled = cstr('U')" in python
+    assert "chars = chr(ord('a')) + chr(ord('b'))" in python
+    source = tmp_path / "spelled.cxx"
+    source.write_text(SPELLED)
+    assert run_program([source], use_cache=False) == 0
+    assert capsys.readouterr().out == "Si Fe U ab 14\n"

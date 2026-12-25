@@ -343,7 +343,11 @@ class CallEmitter(ExprEmitter):
         passed as they are."""
         found = {}
         for index, (arg, kind) in enumerate(zip(args, types, strict=False)):
-            wanted = self.builds_own(kind) or (is_container(kind) and not kind.pointer)
+            wanted = (
+                self.builds_own(kind)
+                or (is_container(kind) and not kind.pointer)
+                or (self._is_text(kind) and not kind.pointer)
+            )
             if isinstance(arg, InitList) and arg.ctype is None and wanted:
                 found[index] = self.braced(kind, arg)
             elif kind.name == "bool" and not (kind.pointer or kind.reference or kind.dims):
@@ -380,6 +384,26 @@ class CallEmitter(ExprEmitter):
         name = self.nested(name) or name
         return name if name in self.program.classes else None
 
+    def _is_text(self, ctype: CType) -> bool:
+        """Is ``ctype`` a string class, which a braced list of one text fills with that text?"""
+        return ctype.is_string or ctype.name in active().string_classes
+
+    def _string_of_items(self, ctype: CType, items: list[Expr]) -> str | None:
+        """``std::string s{"abc"}``, ``TString t{"a", "b"}``: the text a braced list spells.
+
+        One string is the class's own constructor of it, and characters are the text they
+        spell - C++ fills the string from its ``initializer_list<char>``. A list of anything
+        else fills no string class, and ``None`` leaves it to the caller.
+        """
+        if not self._is_text(ctype) or not items:
+            return None
+        given = [self.typeof(item) for item in items]
+        if len(items) == 1 and given[0] is not None and given[0].is_string:
+            return f"cstr({self.value(items[0])})"
+        if all(one is not None and one.is_char for one in given):
+            return " + ".join(f"chr({self.value(item)})" for item in items)
+        return None
+
     def builds_own(self, ctype: CType | None) -> bool:
         """Is ``ctype`` a class of the program's held by value, or a container of such: what
         a braced list has to be built into here, since no library knows the class?"""
@@ -395,6 +419,9 @@ class CallEmitter(ExprEmitter):
         its items are the constructor's arguments of - and each item in its turn."""
         if not isinstance(node, InitList) or node.ctype is not None:
             return self.value(node)
+        text = self._string_of_items(ctype, node.items)
+        if text is not None:
+            return text
         if is_container(ctype):
             return self._container_of(ctype, self.braced_items(ctype, node.items))
         return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, node.items)})"

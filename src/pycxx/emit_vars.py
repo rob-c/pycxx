@@ -463,6 +463,12 @@ class VariableEmitter(StmtEmitter):
             return self.default(ctype, decl)
         if ctype.scalar:
             return self.store(ctype, args[0])
+        if ctype.is_string and decl.style == "{}":
+            # ``std::string s{'a', 'b'}`` is the text the braces spell, where the parentheses
+            # of ``s('a', 'b')`` are the character ``b`` repeated ``a`` times.
+            text = self._string_of_items(ctype, args)
+            if text is not None:
+                return text
         if ctype.pointer or ctype.is_smart or ctype.callable or ctype.is_string:
             return self._held(ctype, args)
         if self._binds_an_object(ctype, args):
@@ -569,6 +575,9 @@ class VariableEmitter(StmtEmitter):
         """``T x = {a, b}``: the first item for a number, the class built from them otherwise."""
         if ctype.scalar:
             return self.store(ctype, init.items[0]) if init.items else zero(ctype)
+        text = self._string_of_items(ctype, init.items)
+        if text is not None:
+            return text
         if is_container(ctype):
             return self.filled_container(ctype, init.items)
         return f"{self.class_expr(ctype)}({self.constructor_arguments(ctype, init.items)})"
