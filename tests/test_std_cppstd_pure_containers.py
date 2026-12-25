@@ -84,6 +84,34 @@ def test_opaque_construction_uses_only_the_explicit_local_resolver() -> None:
     assert seen == ["CppstdPureP2ValueFixture"]
 
 
+def test_an_object_of_another_class_is_kept_rather_than_built_into_the_element() -> None:
+    """C++ converts a number into a class through a constructor it can see. An object of an
+    unrelated class has no such conversion, so an element keeps it as it was given - which is
+    what a reader hands over when the object it read already stands for the element."""
+
+    class Made:
+        def __init__(self, *arguments: Any) -> None:
+            self.arguments = arguments
+
+    class Elsewhere:
+        def __init__(self) -> None:
+            self.tag = "kept"
+
+    containers.set_type_resolver(lambda name: Made if name == "CppstdPureKeptValue" else None)
+    try:
+        values = containers.std.vector["CppstdPureKeptValue"]()
+        values.push_back(Elsewhere())
+        values.push_back(3)
+        assert type(values[0]) is Elsewhere and values[0].tag == "kept"
+        assert values[1].arguments == (3,)
+        keyed = containers.std.map["int", "CppstdPureKeptValue"]()
+        held = Elsewhere()
+        keyed[1] = held
+        assert type(keyed[1]) is Elsewhere and keyed[1].tag == "kept"
+    finally:
+        containers.set_type_resolver(None)
+
+
 def test_numeric_limits_keep_the_declared_integer_width_and_float_precision() -> None:
     limits = stdlib.numeric_limits
     assert limits["int"].min() == -(2**31) and limits["int"].max() == 2**31 - 1

@@ -412,10 +412,15 @@ def _implicit(kind: Any, value: Any) -> Any:
     holds the class and not the number.
 
     Nothing is built for a type no dictionary has resolved, nor for a row of members: a
-    mapping is what the layers above hand over for an object already made.
+    mapping is what the layers above hand over for an object already made. Nor is anything
+    built from an object of another class: C++ converts a number, a character or a string by
+    itself, and any other conversion is a constructor of the class the library would have to
+    invent - a reader that hands over the object it read keeps that object.
     """
     made = _resolved_class(kind)
     if not isinstance(made, type) or isinstance(value, (made, Mapping)):
+        return value
+    if not isinstance(value, (int, float, complex, str, bytes, np.generic, string)):
         return value
     return made(value)
 
