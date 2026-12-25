@@ -442,8 +442,18 @@ class CallEmitter(ExprEmitter):
         if isinstance(arg, Cast) and _is_null(arg.operand):
             pointed = arg.ctype.element()
             if arg.ctype.pointer == 1 and pointed is not None and pointed.is_class:
-                return f"null_of({self.spelled(pointed)!r})"
+                return f"null_of({self.null_class(pointed)!r})"
         return self.value(arg)
+
+    def null_class(self, pointed: CType) -> str:
+        """The class a null cast points at, with the ``const`` the cast wrote on it.
+
+        ``(const T *)0`` and ``(T *)0`` name the same class, and C++ still tells them apart:
+        ``g(T *)`` is an exact match for the second and a conversion at best for the first, so
+        the class the dispatcher ranks keeps the qualification the cast spelled.
+        """
+        spelled = self.spelled(pointed)
+        return f"const {spelled}" if pointed.const else spelled
 
     def _object(self, arg: Expr) -> bool:
         """An object, or an array: what a callee writes into is already what is handed over."""

@@ -600,26 +600,32 @@ class Overloaded:
             if not spelling:
                 continue
             options = []
+            consted = []
             overflowed = False
             for one, (signature, _) in zip(self.candidates, self.signatures, strict=True):
                 if one not in selected:
                     continue
                 params = _arguments(signature)
                 index = i - (len(one[4]) - len(params))
-                if 0 <= index < len(params):
-                    target = _normal_signature(params[index]).removeprefix("const")
-                    if (
-                        type(value) is int
-                        and not (-(2**31) <= value < 2**31)
-                        and target in ("int", "signedint", "int&")
-                    ):
-                        overflowed = True
-                        continue
-                    if target == spelling or (target.endswith("*") and spelling.endswith("*")
-                                               and _same_name(spelling[:-1], target[:-1])):
-                        options.append(one)
+                if not 0 <= index < len(params):
+                    continue
+                target = _normal_signature(params[index])
+                if (
+                    type(value) is int
+                    and not (-(2**31) <= value < 2**31)
+                    and target.removeprefix("const") in ("int", "signedint", "int&")
+                ):
+                    overflowed = True
+                    continue
+                rank = _spelling_rank(target, spelling)
+                if rank == _EXACT:
+                    options.append(one)
+                elif rank == _DROPPING_CONST:
+                    consted.append(one)
             if options:
                 selected = options
+            elif consted:
+                selected = consted
             elif overflowed:
                 kept = [
                     one for one, (sig, _) in zip(self.candidates, self.signatures, strict=True)
@@ -680,10 +686,39 @@ def _argument_type(value: Any) -> str:
     if isinstance(value, Cell) and value.ctype:
         return _normal_signature(value.ctype) + "*"
     if isinstance(value, NullPointer):
-        return value.cxx_name
+        # A parameter's own spelling is normalised - no ``std::``, no spaces - so a null's must
+        # be too, or ``const MyClass4 *`` would answer no parameter spelled ``constMyClass4*``.
+        return _normal_signature(value.cxx_name)
     if getattr(type(value), "_cxx_null_", False):
         return _class_name(type(value)) + "*"
     return ""
+
+
+#: The parameter is spelled the argument's own type.
+_EXACT = 0
+#: The parameter is the argument's type only once its leading ``const`` is dropped.
+_DROPPING_CONST = 1
+#: The parameter names some other type than the argument's.
+_ELSEWHERE = 2
+
+
+def _spelling_rank(target: str, spelling: str) -> int:
+    """How near a parameter's spelling is to the type of the argument it would be given.
+
+    ``g(MyClass4 *)`` and ``g(const MyClass4 *)`` are both viable for a ``MyClass4 *``, and C++
+    calls the first: qualifying a pointer is a conversion, so only a parameter that already *is*
+    ``MyClass4 *`` is an exact match. A ``str`` argument, spelled ``char *``, still reaches a
+    ``const char *`` parameter, since no overload spells it otherwise - so the const is dropped
+    only when nothing matches with it.
+    """
+    if target == spelling or (
+        target.endswith("*") and spelling.endswith("*") and _same_name(spelling[:-1], target[:-1])
+    ):
+        return _EXACT
+    without_const = target.removeprefix("const")
+    if without_const != target and _spelling_rank(without_const, spelling) == _EXACT:
+        return _DROPPING_CONST
+    return _ELSEWHERE
 
 
 def _pointers_first(args: tuple[Any, ...]) -> tuple[int, ...]:

@@ -89,6 +89,39 @@ def test_an_overload_set_asks_the_argument_that_is_an_address_before_the_number(
     assert (a(0, cells.Cell(0, "int")), a(-1, 3)) == (4, 1)
 
 
+def test_an_overload_set_prefers_the_pointer_parameter_that_keeps_its_constness() -> None:
+    """``g((MyClass4 *)0)`` fits ``g(MyClass4 *)`` and ``g(const MyClass4 *)`` both, and C++
+    calls the plain one: qualifying a pointer is a conversion, so only a parameter that already
+    *is* ``MyClass4 *`` is an exact match. ``roottest/cling/const/runConst.C`` prints
+    ``with const MyClass4*`` and then ``with MyClass4*``, and a ``str`` argument - spelled
+    ``char *`` - still reaches its ``const char *`` parameter, no overload spelling it otherwise.
+    """
+
+    def keeping_const(one: Any) -> str:
+        return "with const MyClass4*"
+
+    def plain(one: Any) -> str:
+        return "with MyClass4*"
+
+    g = objects.Overloaded(
+        "g",
+        (keeping_const, 1, 1, (objects.AN_OBJECT,), ("MyClass4",)),
+        (plain, 1, 1, (objects.AN_OBJECT,), ("MyClass4",)),
+        signatures=(("const MyClass4*", False), ("MyClass4*", False)),
+    )
+    assert (g(objects.null_of("MyClass4")), g(objects.null_of("const MyClass4"))) == (
+        "with MyClass4*",
+        "with const MyClass4*",
+    )
+
+    takes_text = objects.Overloaded(
+        "takes",
+        (lambda one: "text", 1, 1, (str,), (None,)),
+        signatures=(("const char*", False),),
+    )
+    assert takes_text("a") == "text"
+
+
 def test_an_overload_set_reads_a_function_template_s_argument_as_its_shape() -> None:
     """``Print(const std::map<key,value> &)`` is emitted with its template's own parameter
     names, so no argument's type can equal it - the head and the number of arguments are what
