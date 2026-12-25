@@ -255,3 +255,19 @@ def test_a_member_s_const_template_argument_stays_in_the_layout() -> None:
         "holder.C",
     )
     assert "('held', 'std::list<const T*>', '', ()), ('other', 'std::list<T*>', '', ())" in python
+
+
+def test_a_qualified_call_names_the_namespace_s_function_and_never_the_member() -> None:
+    """``utility::Check(n)`` in a class that also declares a ``Check`` is the namespace's:
+    C++ looks a qualified name up in the namespace it names, so the member is not a
+    candidate. Reading it as the member passes the object where a number is due, which is
+    ROOT's ``newstl`` holder calling ``utility::SetOrVerify`` and reaching its own five
+    parameter ``SetOrVerify`` instead."""
+    names = run_source(
+        "namespace utility {\ntemplate <class T> int Check(T &value) { return value; }\n}\n"
+        "class Holder {\npublic:\n   int Check(int entryNumber) { return -entryNumber; }\n"
+        "   int Run() { int n = 7; return utility::Check(n); }\n};\n",
+        "holder.C",
+        call=False,
+    )
+    assert names["Holder"]().Run() == 7
