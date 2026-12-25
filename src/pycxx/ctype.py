@@ -121,6 +121,9 @@ class CType:
     #: The template arguments of the class a nested type is named in: ``<int>`` of
     #: ``List<int>::Node``.
     scope_args: list[Any] = field(default_factory=list)
+    #: Written ``T&&`` rather than ``T&``: it binds to a temporary, so nothing is written back
+    #: through it and the runtime hands over the plain object, never a cell.
+    rvalue: bool = False
 
     # -- what kind of thing it is ------------------------------------------
 

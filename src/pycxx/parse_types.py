@@ -360,8 +360,12 @@ class TypeParser(Cursor):
                 ctype = replace(ctype, pointer=ctype.pointer + 1)
                 while self.accept("const", "volatile", "__restrict", "restrict"):
                     pass
-            elif self.accept("&", "&&"):
-                ctype = replace(ctype, reference=True)
+            elif self.at_("&", "&&"):
+                # An rvalue reference binds to a temporary: it is a reference for spelling and
+                # for choosing overloads, but never a name the caller's variable is written
+                # through, so ``by_reference`` must not see it as one.
+                rvalue = self.take().text == "&&"
+                ctype = replace(ctype, reference=True, rvalue=ctype.rvalue or rvalue)
             else:
                 return ctype
 

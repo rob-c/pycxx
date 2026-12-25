@@ -802,8 +802,9 @@ def _all(functions: dict[str, list[Function]]) -> list[Function]:
 
 
 def by_reference(ctype: CType) -> bool:
-    """A parameter a caller's variable is written through: a non-const reference to a value."""
-    if not ctype.reference or ctype.const:
+    """A parameter a caller's variable is written through: a non-const lvalue reference to a
+    value. An rvalue reference binds to a temporary, so nothing is written back through it."""
+    if not ctype.reference or ctype.const or ctype.rvalue:
         return False
     return ctype.scalar or ctype.is_string or ctype.is_pointer
 

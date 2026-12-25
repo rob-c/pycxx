@@ -130,3 +130,27 @@ def test_a_reference_position_is_taken_from_every_overload_that_could_run(capsys
     assert "value = Cell(0, 'int')" in python
     run_source(source, "r.C")
     assert capsys.readouterr().out == "5\n"
+
+
+def test_an_rvalue_reference_parameter_is_the_value_and_never_a_cell(capsys) -> None:
+    """``std::string &&name`` binds to a temporary, so nothing is written back through it and
+    the runtime hands over the string itself. ROOT's ``VectorisedPDFTests.cxx`` writes
+    ``PDFTest(std::string &&name, std::size_t nEvt) : _name(name)``, whose cell answered
+    ``'str' object has no attribute 'value'``; the ``std::string &`` beside it keeps its cell."""
+    source = r"""
+    #include <cstdio>
+    #include <string>
+    void bump(std::string &name) { name += "!"; }
+    void take(std::string &&name) { printf("%s\n", name.c_str()); }
+    void r() {
+      std::string s = "hi";
+      bump(s);
+      take(std::move(s));
+      printf("%s\n", s.c_str());
+    }
+    """
+    python = translate(source, "r.C")
+    assert "def take(name):\n    printf('%s\\n', name)" in python
+    assert "name.value += '!'" in python
+    run_source(source, "r.C")
+    assert capsys.readouterr().out == "hi!\nhi!\n"
