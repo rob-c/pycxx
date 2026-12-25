@@ -1865,6 +1865,8 @@ class CallEmitter(ExprEmitter):
             return f"{self.host_name(ctype.name.split('::'))}({held})"
         if self._converted_from_pointer(ctype, node) or self._converted_from_class(ctype, node):
             return f"{self.class_expr(ctype)}({self.value(node)})"
+        if self._built_from_a_value(ctype, node):
+            return f"{self.class_expr(ctype)}({self.value(node)})"
         return None
 
     def _from_a_braced_list(self, ctype: CType, node: Expr) -> str | None:
@@ -1919,6 +1921,19 @@ class CallEmitter(ExprEmitter):
                 return True
             name = self._first_base(name)
         return False
+
+    def _built_from_a_value(self, ctype: CType, node: Expr) -> bool:
+        """Is ``T x = v`` a ``T`` of a wrapper class the dialect builds from a value of any type
+        at all - a result holding what a function answered?
+
+        C++ picks the wrapper's constructor from ``v``'s own type, which nothing here infers, so
+        the wrapper is built of the value itself: a plain number standing in for it would leave
+        ``x.Inspect()`` asking a number, and ``x`` still unchecked.
+        """
+        if _not_by_value(ctype) or active().wrapped_values.match(ctype.name) is None:
+            return False
+        found = self.typeof(node)
+        return found is None or not self._same_class(ctype, found)
 
     def _first_base(self, name: str) -> str | None:
         """The class ``name``'s first base, or ``None`` when the program declares none."""

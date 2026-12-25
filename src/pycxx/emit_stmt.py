@@ -338,8 +338,18 @@ class StmtEmitter(CallEmitter):
         special = self._EXPRESSIONS.get(type(expr))
         if special is not None and special(self, expr):
             return
-        self.out.line(self.value(expr), expr.where)
+        self.out.line(self._finished(self.value(expr), expr), expr.where)
         self._given_away(expr)
+
+    def _finished(self, text: str, expr: Expr) -> str:
+        """The Python for ``expr;``'s value, with the method that finishes a temporary of a class
+        whose end does something - C++ destroys it there, and a result wrapper nobody looked at
+        throws over the error it carries."""
+        ctype = self.typeof(expr) if isinstance(expr, Call) else None
+        if ctype is None or ctype.pointer or ctype.reference or ctype.is_array:
+            return text
+        method = active().discarded(ctype.name)
+        return text if method is None else f"{text}.{method}()"
 
     def _given_away(self, expr: Expr) -> None:
         """The locals a call gave away with ``std::move``, emptied after it returned."""

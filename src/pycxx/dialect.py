@@ -110,6 +110,12 @@ def _nothing_parsed(unit: Any) -> Any:
 def _nothing_noted(notes: Any) -> None:
     """Plain C++ has no host keeping a table, so nothing a parse noted is given to one."""
 
+
+def _nothing_discarded(plain: str) -> str | None:
+    """A temporary of this host's classes does nothing as the statement that made it ends."""
+    return None
+
+
 @dataclass(frozen=True, eq=False)
 class Dialect:
     """A library's additions to C++, by name - empty for plain C++ (:data:`CXX`)."""
@@ -245,6 +251,11 @@ class Dialect:
     string_methods: Mapping[str, Callable[[str, list[str]], str]] = field(default_factory=dict)
     #: The classes whose objects do something as their scope ends.
     guards: frozenset[str] = frozenset()
+    #: The classes whose value does something as the statement that made it ends, asked with the
+    #: name the class is spelled with: the method that does it, or ``None``. C++ destroys a
+    #: temporary at the ``;``, and a result wrapper nobody looked at throws there over the error
+    #: it carries.
+    discarded: Callable[[str], str | None] = _nothing_discarded
     #: Classes ``R<T>`` whose ``*r`` is a ``T``, read as ``r.Get()``: value readers.
     value_readers: frozenset[str] = frozenset()
     #: Classes ``R<T>`` whose ``r[i]`` and ``r.At(i)`` are a ``T``: array readers.
@@ -255,6 +266,10 @@ class Dialect:
     assigned_pattern: re.Pattern[str] = NEVER
     #: Classes whose ``= number`` sets every element - ``TMatrixT::operator=(const TElement &)``.
     number_filled: frozenset[str] = frozenset()
+    #: The classes a value of any type builds, by the name they are spelled with: a result
+    #: wrapper, whose constructors take the value it holds and the error it carries alike, so
+    #: ``RResult<int> f() { return 42; }`` initialises one from a plain number.
+    wrapped_values: re.Pattern[str] = NEVER
     #: Predicate objects that combine with &, | and ~ in the host library.
     logical_objects: frozenset[str] = frozenset()
 
