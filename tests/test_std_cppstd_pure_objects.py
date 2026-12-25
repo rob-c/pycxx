@@ -68,6 +68,27 @@ def test_an_overload_set_prefers_the_candidate_whose_declared_type_is_the_argume
     assert print_out(Row()) == "value rows"
 
 
+def test_an_overload_set_asks_the_argument_that_is_an_address_before_the_number() -> None:
+    """``a(0, &i)`` fits ``a(int, int)`` and ``a(int *, int *)`` alike - a ``0`` is C++'s null
+    pointer constant as well as an ``int`` - and only ``&i`` says which call it is, since an
+    ``int *`` does not convert to an ``int``. ROOT's plain ``TheClass::a`` answers 4 for that
+    call and 1 for ``a(-1, 3)``, so the address is the argument a set is narrowed by first."""
+
+    def of_int(one: Any, two: Any) -> int:
+        return 1
+
+    def of_pointer(one: Any, two: Any) -> int:
+        return 4
+
+    a = objects.Overloaded(
+        "a",
+        (of_int, 2, 2, (objects.INTEGRAL, objects.INTEGRAL), (None, None)),
+        (of_pointer, 2, 2, (None, None), (None, None)),
+        signatures=(("int,int", False), ("int*,int*", False)),
+    )
+    assert (a(0, cells.Cell(0, "int")), a(-1, 3)) == (4, 1)
+
+
 def test_an_overload_set_reads_a_function_template_s_argument_as_its_shape() -> None:
     """``Print(const std::map<key,value> &)`` is emitted with its template's own parameter
     names, so no argument's type can equal it - the head and the number of arguments are what

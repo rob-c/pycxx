@@ -595,8 +595,8 @@ class Overloaded:
     def _typed_candidates(self, args: tuple[Any, ...], taking: list[Candidate]) -> list[Candidate]:
         """Prefer exact scalar and buffer element types within the viable candidates."""
         selected = taking
-        for i, value in enumerate(args):
-            spelling = _argument_type(value)
+        for i in _pointers_first(args):
+            value, spelling = args[i], _argument_type(args[i])
             if not spelling:
                 continue
             options = []
@@ -684,6 +684,20 @@ def _argument_type(value: Any) -> str:
     if getattr(type(value), "_cxx_null_", False):
         return _class_name(type(value)) + "*"
     return ""
+
+
+def _pointers_first(args: tuple[Any, ...]) -> tuple[int, ...]:
+    """The arguments to narrow an overload set by, an argument that is a pointer first.
+
+    A ``0`` is both an ``int`` and C++'s null pointer constant, so ``a(0, &i)`` fits both
+    ``a(int, int)`` and ``a(int *, int *)`` while ``&i`` fits only the second: narrowing by the
+    number would choose ``a(int, int)`` for an argument that is already an address. The
+    pointer is asked first, since it is the argument that says which overload the call is.
+    """
+    spellings = [_argument_type(value) for value in args]
+    pointers = [i for i, spelling in enumerate(spellings) if spelling.endswith("*")]
+    numbers = [i for i, spelling in enumerate(spellings) if spelling and not spelling.endswith("*")]
+    return (*pointers, *numbers)
 
 
 def _accepts(one: Candidate, args: tuple[Any, ...]) -> bool:
