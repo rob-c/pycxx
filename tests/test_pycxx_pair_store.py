@@ -7,7 +7,7 @@ reached through a pointer fills the one the pointer points at.
 
 from __future__ import annotations
 
-from pycxx import run_source
+from pycxx import run_source, translate
 
 
 def test_a_braced_store_fills_the_pair_a_reference_parameter_names(capsys) -> None:
@@ -78,3 +78,23 @@ def test_a_container_fills_from_a_container_of_its_own_kind() -> None:
     held = held_class([std.vector["float"]([0.5, 1.5])])
     assign_into(target, held)
     assert [list(inner) for inner in target] == [[0.5, 1.5]]
+
+
+def test_a_default_constructed_pair_is_built_with_its_two_declared_types(capsys) -> None:
+    """``std::pair<float, int> held;`` is a pair *of those two types* before anything is stored
+    in it - a bare ``Pair()`` would leave each member untyped, and the reads of them are the
+    types the declaration gave."""
+    source = r"""
+    #include <utility>
+    #include <cstdio>
+    void p() {
+      std::pair<float, int> held;
+      held.first = 1.5f;
+      held.second = 7;
+      printf("%.1f %d\n", held.first, held.second);
+    }
+    """
+    python = translate(source, "p.C")
+    assert "std.pair['float', 'int']()" in python
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "1.5 7\n"

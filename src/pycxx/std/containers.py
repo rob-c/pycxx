@@ -510,6 +510,20 @@ class string:
     def assign(self, text: Any) -> None:
         self._text = str(text)
 
+    @property
+    def value(self) -> str:
+        """The text, read and written as a ``T &`` parameter's reference stores into it.
+
+        A translated ``void f(std::string &s) { s = "x"; }`` holds the caller's string, and
+        C++ writes through the reference: the store is the text's, not a new binding of the
+        parameter, which the caller would never see.
+        """
+        return self._text
+
+    @value.setter
+    def value(self, text: Any) -> None:
+        self._text = text.decode() if isinstance(text, bytes) else str(text)
+
     def append(self, text: Any) -> string:
         self._text += str(text)
         return self

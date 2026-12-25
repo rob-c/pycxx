@@ -28,6 +28,7 @@ import numpy as np
 from .buffers import CharBuffer as CharBuffer
 from .cells import Cell as Cell
 from .cells import ItemRef as ItemRef
+from .cells import is_holding as is_holding
 from .ranges import filled_at_once
 from .ranges import moved_at_once as moved_at_once
 from .valuecopy import copy_sharing as copy_sharing
@@ -664,9 +665,16 @@ def _ranked(fitting: list[Candidate], args: tuple[Any, ...]) -> Candidate | None
     exact = [one for one in fitting if _matches(args, one[4])]
     if exact:
         return exact[0]
-    return _nearest(fitting, args) or max(
-        (one for one in fitting if _shaped(args, one[4])), key=_pins, default=None
-    )
+    nearest = _nearest(fitting, args)
+    if nearest is not None:
+        return nearest
+    shaped = [one for one in fitting if _shaped(args, one[4])]
+    if shaped:
+        return max(shaped, key=_pins)
+    # No candidate's declared type is the argument's at all: what is left is the overload that
+    # asked for the most - ``fill(std::string &)`` over ``fill(T &)`` - and never merely the
+    # first that fits, which may be a template written for something else entirely.
+    return max(fitting, key=_concretely, default=None)
 
 
 def _nearest(fitting: list[Candidate], args: tuple[Any, ...]) -> Candidate | None:
@@ -716,28 +724,56 @@ def _pins(one: Candidate) -> int:
     return sum(spelled.count("<") for spelled in one[4] if spelled is not None)
 
 
+def _concretely(one: Candidate) -> int:
+    """How many of a candidate's parameters are a kind named outright - ``str``, ``REAL`` -
+    rather than a marker taking any object at all.
+
+    Two candidates can fit an argument without either being its declared type - a ``str``, a
+    number, a pair's half - and C++ then calls the one that asked for the more: ``fill(string
+    &, UInt_t)`` over ``template <class T> fill(T &, UInt_t)``, whichever the translation
+    listed first.
+    """
+    return sum(1 for kind in one[3] if kind is not None and not isinstance(kind, _ObjectKind))
+
+
 def _first(candidates: list[Candidate]) -> Candidate | None:
     return candidates[0] if candidates else None
+
+
+def _held_value(held: Any) -> Any:
+    """What a cell, an attribute reference or an element reference holds.
+
+    A reference into an empty ``std::string`` - one nothing has filled yet - has no value to
+    read, and what it is a reference *to* is a character, which is what its container holds.
+    Ranking an overload by the value cannot ask for one that is not there yet.
+    """
+    try:
+        return held.value
+    except (IndexError, TypeError):
+        return "" if isinstance(getattr(held, "container", None), str) else None
 
 
 def _fits(value: Any, kind: Any) -> bool:
     """Does ``value`` fit the kind its parameter is?
 
-    A cell, or a pointer at an element, is handed over where C++ passes a reference: what
-    the dispatcher ranks is the number it holds, since ``rollover(ev, value)`` of a ``T &``
-    argument is the same call whether the cell holds a ``float`` or an ``int`` - and only
-    the candidate taking that number is the one C++ chooses. A string class of the active
-    dialect's - ROOT's ``TString`` - converts to the string a parameter takes, as C++ does
-    by the class's own operator, and fits it so.
+    A cell, a reference at an attribute, or a pointer at an element, is handed over where C++
+    passes a reference: what the dispatcher ranks is the number it holds, since
+    ``rollover(ev, value)`` of a ``T &`` argument is the same call whether the cell holds a
+    ``float`` or an ``int`` - and only the candidate taking that number is the one C++ chooses.
+    A string class of the active dialect's - ROOT's ``TString`` - converts to the string a
+    parameter takes, as C++ does by the class's own operator, and fits it so.
     """
-    if isinstance(value, (Cell, ItemRef)):
-        value = value.value
+    if is_holding(value):
+        value = _held_value(value)
     if kind is None or isinstance(value, kind):
         return True
     if kind is str:
         from ..dialect import active
 
-        return type(value).__name__ in active().string_classes
+        # pycxx's own ``std::string`` holds text a ``str`` parameter takes, and a dialect's
+        # string class - ROOT's ``TString`` - converts to it by its own operator.
+        named = _class_name(type(value))
+        return named == "string" or named in active().string_classes
     return False
 
 

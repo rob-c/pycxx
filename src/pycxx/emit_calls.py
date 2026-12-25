@@ -520,6 +520,10 @@ class CallEmitter(ExprEmitter):
             built = self.constructor_arguments(CType(symbol.name), node.args)
             return f"{self.use(symbol)[0]}({built})"
         own = ["self"] if symbol.kind == "member" else []
+        if not own and self.program.reference_positions(node):
+            # ``fill(*val, seed)`` of the program's own function: what the callee writes through
+            # has to be given back the way a library call's is.
+            return self._write_back(self.use(symbol)[0], node)
         given = [*own, self.arguments(node), self._template_values(func, symbol)]
         return f"{self.use(symbol)[0]}({', '.join(filter(None, given))})"
 
@@ -549,7 +553,62 @@ class CallEmitter(ExprEmitter):
         if func.parts in (["string"], ["std", "string"]) and len(node.args) > 1:
             return self._string_of(node.args), P.MUL
         text = self._text_of_characters(CType(func.last), node.args)
-        return f"{self.library(func)[0]}({text or self.arguments(node)})", P.POSTFIX
+        if text is not None:
+            return f"{self.library(func)[0]}({text})", P.POSTFIX
+        return self._given_back(func, node), P.POSTFIX
+
+    def _given_back(self, func: Name, node: Call) -> str:
+        """A call of a library function the runtime dispatches among overloads, where one of
+        them may write through an argument, with what it writes given back."""
+        return self._write_back(self.library(func)[0], node)
+
+    def _write_back(self, name: str, node: Call) -> str:
+        """The call of ``name``, its writable arguments given back after it.
+
+        Which overload runs is known only once it has, so a variable that no cell holds cannot
+        be handed over as itself: it goes in a cell of its own and is given the cell's value
+        after the call - ``written_after(fill(ref := Cell(val), seed), val := ref.value)``.
+        A class object is written in place and needs none of this, and a variable a cell
+        already holds is that cell, as :meth:`argument_list` passes it.
+
+        ``*p`` of a pointer to a ``std::string`` writes through the string the pointer holds,
+        which is the text itself here - so the variable given back is ``p``'s, and the text
+        the cell collected becomes what it points at.
+        """
+        positions = self.program.reference_positions(node)
+        replaced: dict[int, str] = {}
+        given_back: list[str] = []
+        for index in positions:
+            arg = node.args[index] if index < len(node.args) else None
+            if arg is None or self._object(arg):
+                continue
+            variable = self._given_back_target(arg)
+            if variable is None:
+                continue
+            held = self.fresh("ref")
+            replaced[index] = f"{held} := Cell({self.value(arg)})"
+            given_back.append(variable(held))
+        given = self.argument_list(node.args, positions, replaced or None)
+        call = f"{name}({given})"
+        return f"written_after({call}, {', '.join(given_back)})" if given_back else call
+
+    def _given_back_target(self, arg: Expr) -> Callable[[str], str] | None:
+        """How what a writable argument writes through takes the cell's value back: the
+        variable itself, or the element a ``*p`` of a number or character pointer is at -
+        which no assignment of Python's may name, so a call stores it. The object a pointer
+        to a class points at is the variable."""
+        if not isinstance(arg, Unary) or arg.op != "*":
+            name = self.local_name(arg) if isinstance(arg, Name) else None
+            return None if name is None else lambda held: f"{name} := {held}.value"
+        operand = arg.operand
+        if not isinstance(operand, Name):
+            return None
+        named = self.local_name(operand)
+        if named is None:
+            return None
+        if self._dereference_names_itself(operand):
+            return lambda held: f"{named} := {held}.value"
+        return lambda held: f"set_item({named}, 0, {held}.value)"
 
     def _string_of(self, args: list[Expr]) -> str:
         """``std::string(n, c)``, ``n`` of ``c``; ``std::string(p, n)``, ``n`` characters from
@@ -679,12 +738,12 @@ class CallEmitter(ExprEmitter):
                     and len(arg.args) == 1 and isinstance(arg.args[0], Name)):
                 # ``std::ref(a)``: the reference named, which a bare ``a`` already is
                 arg = arg.args[0]
-            variable = self.local_name(arg) if arg is not None else None
+            variable = self._given_back_target(arg) if arg is not None else None
             if variable is None:
                 continue
             held = self.fresh("ref")
             replaced[index] = f"{held} := Cell({self.value(arg)})"
-            given_back.append(f"{variable} := {held}.value")
+            given_back.append(variable(held))
         return self.argument_list(node.args, positions, replaced), ", ".join(given_back)
 
     def method_instance(self, owner: CType | None, func: Member, node: Call) -> str | None:

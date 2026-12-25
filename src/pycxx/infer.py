@@ -327,6 +327,28 @@ def _best_arithmetic(taking: list[Function], types: list[CType]) -> Function | N
     return None
 
 
+#: The two members of a ``std::pair``, in the order of its template arguments.
+PAIR_MEMBERS = ("first", "second")
+
+#: The spellings a ``std::pair`` is named with: the standard's, and the one its own short
+#: name is written as inside ``std``.
+PAIR_NAMES = frozenset({"pair", "std::pair"})
+
+
+def pair_half(owner: CType, name: str) -> CType | None:
+    """What ``first`` or ``second`` of a ``std::pair`` of type ``owner`` is: the template
+    argument that member is.
+
+    A pair is no class of the program's, so its two members are named nowhere else: without
+    this, ``p.first`` has no type and a call given it goes to whatever overload accepts
+    anything - ``fill(p.first, seed)`` to a template written for a container's element.
+    """
+    if name not in PAIR_MEMBERS or owner.name not in PAIR_NAMES or len(owner.args) != 2:
+        return None
+    half = owner.args[PAIR_MEMBERS.index(name)]
+    return half if isinstance(half, CType) else None
+
+
 class Inference(EmitterBase):
     """The emitter's type pass: :meth:`typeof` of any expression, or ``None``."""
 
@@ -661,6 +683,9 @@ class Inference(EmitterBase):
         owner = self.typeof(node.obj)
         if owner is None:
             return None
+        half = pair_half(owner, node.name)
+        if half is not None:
+            return half
         info = self.program.classes.get(owner.name)
         if info is None:
             kept = active().data_members.get((owner.name, node.name))

@@ -87,3 +87,24 @@ def test_a_value_held_by_reference_or_in_a_class_is_the_number_it_holds() -> Non
     assert "return int(int(a.value) == int(b.value))" in emitted
     assert "return int(int(s.v) == int(t.v))" in emitted
     assert "return int(int(a) == int(b))" in emitted
+
+
+def test_a_const_cast_reference_is_the_variable_the_assignment_writes(capsys) -> None:
+    """``const_cast<std::string&>(filled) = text`` writes the variable ``filled`` names: the
+    cast is not a new place, so the store is the variable's own and the caller reads it back.
+
+    ROOT's ``roottest/root/io/newstl`` fills a ``const std::string &`` this way, through the
+    ``TString`` overload that writes and hands the text on."""
+    source = r"""
+    #include <cstdio>
+    #include <string>
+    void c() {
+      const std::string filled = "before";
+      const_cast<std::string &>(filled) = "after";
+      printf("%s\n", filled.c_str());
+    }
+    """
+    python = translate(source, "c.C")
+    assert "const_cast" not in python
+    run_source(source, "c.C")
+    assert capsys.readouterr().out == "after\n"

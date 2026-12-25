@@ -59,3 +59,74 @@ def test_a_cell_is_ranked_by_the_number_it_holds_and_not_as_an_object(capsys) ->
     assert "value.value = not value.value" in python
     run_source(source, "b.C")
     assert capsys.readouterr().out == "1\n"
+
+
+def test_a_dereferenced_string_pointer_is_the_text_and_is_given_back(capsys) -> None:
+    """``fill(*val, seed)`` of a ``std::string *val`` writes through the string ``val`` points
+    at, and a ``std::string`` is the text itself here - so ``*val`` is ``val``, not element 0
+    of it, which is the character a ``str`` has no room to write. The cell carries the text
+    across the call and the variable it came from takes it back.
+
+    ROOT's own ``roottest/root/io/newstl`` fills a ``ROOT::RVec<std::string*>`` this way, and
+    the template's ``T &`` hides which overload writes."""
+    source = r"""
+    #include <cstdio>
+    #include <string>
+    template <class T>
+    void fill(T &filled, unsigned int seed) { filled.clear(); }
+    void fill(std::string &filled, unsigned int seed) { filled = "written"; }
+    std::string *make() { return new std::string; }
+    void r() {
+      std::string *val = make();
+      fill(*val, 3u);
+      std::string out = *val;
+      printf("%s\n", out.c_str());
+    }
+    """
+    python = translate(source, "r.C")
+    assert "ItemRef(val, 0)" not in python
+    assert "val := ref_1.value" in python
+    run_source(source, "r.C")
+    assert capsys.readouterr().out == "written\n"
+
+
+def test_a_dereferenced_number_pointer_is_still_its_first_element(capsys) -> None:
+    """``*p`` of an ``int *`` is the number the pointer is at, which a reference to it writes
+    in place: the object rule is the class's, not every pointer's."""
+    source = r"""
+    #include <cstdio>
+    void bump(int &value) { value += 1; }
+    void r() {
+      int *p = new int;
+      *p = 4;
+      bump(*p);
+      printf("%d\n", *p);
+    }
+    """
+    python = translate(source, "r.C")
+    assert "written_after(bump(ref_1 := Cell(p[0])), set_item(p, 0, ref_1.value))" in python
+    run_source(source, "r.C")
+    assert capsys.readouterr().out == "5\n"
+
+
+def test_a_reference_position_is_taken_from_every_overload_that_could_run(capsys) -> None:
+    """``put(value, 1u)`` of an ``int`` is ``put(int &, unsigned)``, which the ``const
+    std::string &`` twin declared before it is the same call as until the argument's type
+    picks one. The positions a call writes through are every candidate's, or the first
+    declaration - a ``const`` one that writes nothing - would hide the cell the write needs:
+    the variable would be passed by value and the callee's ``value = 5`` would reach nothing."""
+    source = r"""
+    #include <cstdio>
+    #include <string>
+    void put(const std::string &text, unsigned int seed) { (void)text; (void)seed; }
+    void put(int &value, unsigned int seed) { (void)seed; value = 5; }
+    void r() {
+      int value = 0;
+      put(value, 1u);
+      printf("%d\n", value);
+    }
+    """
+    python = translate(source, "r.C")
+    assert "value = Cell(0, 'int')" in python
+    run_source(source, "r.C")
+    assert capsys.readouterr().out == "5\n"

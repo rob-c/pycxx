@@ -28,6 +28,7 @@ from .emit_expr import is_container as is_container
 from .emit_expr import zero as zero
 from .emit_stmt import StmtEmitter as StmtEmitter
 from .errors import Refusal as Refusal
+from .infer import PAIR_NAMES as PAIR_NAMES
 from .nodes import (
     Call as Call,
 )
@@ -442,6 +443,12 @@ class VariableEmitter(StmtEmitter):
             return zero(ctype)
         if ctype.is_string:
             return "''"
+        if ctype.name in PAIR_NAMES and len(ctype.args) == 2:
+            # ``std::pair<float,int> p;``: the template with its two arguments, so the members
+            # are of those types before anything fills them. C++ types ``p.first`` a ``float``
+            # whatever the variable's value is, and a call given it picks the float overload;
+            # a bare ``Pair()`` would hold two names for nothing and leave ``p.first`` untyped.
+            return f"{self.host_name(['std', 'pair'])}{self.targs(ctype.args)}()"
         if ctype.name in self.template_names:
             raise self.refuse(f"a variable of the template parameter type {ctype.name}", decl)
         if ctype.callable:

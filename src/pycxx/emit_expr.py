@@ -43,6 +43,7 @@ from .errors import Refusal as Refusal
 from .freeops import UNARY as FREE_UNARY
 from .infer import is_elementwise as is_elementwise
 from .infer import is_predicate as is_predicate
+from .infer import pair_half as pair_half
 from .instantiate import sequence_ints as sequence_ints
 from .nodes import (
     Assign as Assign,
@@ -1112,10 +1113,7 @@ class ExprEmitter(NameEmitter):
         if owner is None and isinstance(operand.obj, Index):
             held = self.typeof(operand.obj.obj)
             owner = _held_type(held) if held is not None and is_container(held) else None
-        if owner is None or owner.name not in ("pair", "std::pair") or len(owner.args) != 2:
-            return None
-        half = owner.args[HALVES.index(operand.name)]
-        return half if isinstance(half, CType) else None
+        return pair_half(owner, operand.name) if owner is not None else None
 
     def _element_address(self, operand: Index) -> Out:
         borrowed = self.reader_reference(operand)
@@ -1157,8 +1155,23 @@ class ExprEmitter(NameEmitter):
         if found is not None:
             return found
         if isinstance(target, Unary) and target.op == "*":
+            # ``*p`` of a pointer to an object is the object itself, which a reference to it
+            # already is - ``filled.push_back(*val)`` of a ``std::string *val`` passes the
+            # string. Only a pointer into characters or numbers has an element 0 to refer to.
+            pointee = self.typeof(target.operand)
+            if pointee is not None and self._dereference_names_itself(target.operand):
+                return self.dereference(target.operand)[0]
             return f"ItemRef({self.value(target.operand)}, 0)"
         raise self.refuse("changing this in the middle of an expression", target)
+
+    def _dereference_names_itself(self, operand: Expr) -> bool:
+        """Is ``*operand`` the object itself - what a pointer to a class, or to a std::string,
+        points at - rather than an element of the numbers or characters a pointer walks?"""
+        found = self.typeof(operand)
+        if found is None:
+            return False
+        shared = found.pointer == 1 and found.name in STRINGS
+        return found.is_object_pointer or (found.is_class and not found.pointer) or shared
 
     def reader_reference(self, target: Expr) -> str | None:
         if isinstance(target, Unary) and target.op == "*":
@@ -1413,6 +1426,18 @@ class ExprEmitter(NameEmitter):
     def extraction(self, node: Binary) -> Out:
         raise NotImplementedError
 
+    def _cast_target(self, target: Expr) -> Expr:
+        """What an assignment's target is once a no-op cast is seen through.
+
+        ``const_cast<std::string &>(filled) = temp.Data()`` writes the object ``filled`` is,
+        not a copy of it: a cast to a reference names the operand itself, so the store has to
+        be the operand's, and the machinery that stores into a name, an attribute or a
+        borrowed reference must be handed it rather than the cast.
+        """
+        if isinstance(target, Cast) and target.ctype.reference and target.kind == "const":
+            return target.operand
+        return target
+
     def stored_through(self, node: Assign, result: bool = True) -> str | None:
         """``f(i) = v`` and ``*p = v`` of a pointer to an object or of unknown type, if it is one.
 
@@ -1420,7 +1445,7 @@ class ExprEmitter(NameEmitter):
         the runtime: into the cell ``p`` is (a smart pointer to a value that
         a library made, say), or into the object it points at.
         """
-        target = node.target
+        target = self._cast_target(node.target)
         borrowed = self.reader_reference(target)
         if borrowed is not None:
             return self.assigned_reference(node, borrowed) + (".value" if result else "")

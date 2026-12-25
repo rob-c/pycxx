@@ -97,9 +97,15 @@ def _only_zero(index: Any) -> None:
 #: spellings a macro declares a variable with, which is what ``Cell.ctype`` keeps.
 def is_holding(value: Any) -> bool:
     """Is ``value`` a cell, a reference or a library's value holder - something a C++ pointer to
-    a variable reads and writes through ``.value``?"""
+    a variable reads and writes through ``.value``?
+
+    The class, or the marker a library's holder carries, decides, and ``.value`` is not read to
+    find out: a reference to a character of an empty ``std::string`` is a cell whose value
+    cannot be read yet, and asking whether it had one raised the ``IndexError`` a read would
+    have raised - from a question about a type rather than a read of it.
+    """
     named = type(value).__name__ in ("Cell", "ItemRef", "AttrRef")
-    return hasattr(value, "value") and (named or getattr(value, "_cint_cell", False))
+    return named or bool(getattr(value, "_cint_cell", False))
 
 
 def number_bytes(cell: Any) -> bytes:

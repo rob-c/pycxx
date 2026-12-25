@@ -399,7 +399,7 @@ class StmtEmitter(CallEmitter):
         return self._plain_assignment(expr)
 
     def _plain_assignment(self, expr: Assign) -> bool:
-        target = expr.target
+        target = self._cast_target(expr.target)
         refusal = self._unassignable(target)
         if refusal is not None:
             raise self.refuse(refusal, expr)

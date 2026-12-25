@@ -739,13 +739,23 @@ class Program:
         and C++ ranks an exact non-template match before the template it would otherwise
         deduce.  ``rollover(ev, value)`` inside ``increment(T &value)`` is ``rollover(Long64_t,
         float &)``, so ``value`` is the cell the callee writes, not a read of it.
+
+        A set of overloads the runtime chooses between may write through any position one of
+        them takes by a writable reference, and which one runs is only known once it has. So
+        the positions are every candidate's: ``fill(std::string &, UInt_t)`` and its
+        ``const`` twin are the same call until the argument's type picks one, and a call that
+        passed the text itself could not see the one that writes it.
         """
         taking = [func for func in funcs if len(func.params) >= count]
         ranked = [func for func in taking if func.template is None and len(func.params) == count]
         chosen = ranked or taking
         if not chosen:
             return ()
-        return tuple(i for i, p in enumerate(chosen[0].params) if by_reference(p.ctype))
+        return tuple(
+            index
+            for index in range(count)
+            if any(by_reference(func.params[index].ctype) for func in chosen)
+        )
 
 
 def _parameters(funcs: list[Function], count: int) -> list[CType]:

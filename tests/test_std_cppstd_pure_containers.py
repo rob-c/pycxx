@@ -657,3 +657,23 @@ def test_a_standard_string_compares_with_the_bytes_it_holds_as_cppyy_compares_th
     assert value == b"foobar" and value == "foobar" and value == containers.std.string("foobar")
     assert not value == b"fooba" and not value == 7
     assert hash(value) == hash("foobar")
+
+
+def test_a_standard_string_stores_through_its_value_as_a_reference_parameter_does() -> None:
+    """A translated ``T &`` writes ``filled.value = text``, and a ``std::string`` here is the
+    text: the property is the only way to take that write, and it keeps the object identity a
+    cell handed across a call needs."""
+    value = containers.std.string("before")
+    value.value = "after"
+    assert str(value) == "after" and value == "after"
+
+
+def test_a_character_reference_into_an_empty_string_is_a_cell_that_has_no_value_yet() -> None:
+    """``is_holding`` answers from the class: an ``ItemRef`` into a ``std::string`` that is
+    still empty cannot be read, and being asked whether it *is* a cell must not read it."""
+    from pycxx.std.cells import ItemRef, is_holding
+
+    held = ItemRef(containers.std.string(""), 0)
+    assert is_holding(held)
+    with pytest.raises(IndexError):
+        _ = held.value
