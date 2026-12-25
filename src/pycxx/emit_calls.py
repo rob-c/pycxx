@@ -599,6 +599,14 @@ class CallEmitter(ExprEmitter):
             arg = node.args[index] if index < len(node.args) else None
             if arg is None or self._object(arg):
                 continue
+            live = self.reader_reference(arg)
+            if live is not None:
+                # A dialect reader's element is a pointer into the buffer the reader reads -
+                # ``*value`` of a ``TTreeReaderValue<T>`` is that branch's own storage, which
+                # reads and writes the entry. A cell of the number it holds now is a copy, and
+                # the callee's write would reach nothing.
+                replaced[index] = live
+                continue
             variable = self._given_back_target(arg)
             if variable is None:
                 continue
