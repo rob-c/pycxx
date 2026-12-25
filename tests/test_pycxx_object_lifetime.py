@@ -377,3 +377,31 @@ def test_a_declaration_whose_type_is_unknown_copies_what_it_takes():
     python = translate("void f() { auto t1 = labFactory(); auto t2{t1}; }", "f.cxx")
     assert "t1 = CXX.labFactory()" in python
     assert "t2 = value_copy(t1)" in python
+
+
+def test_a_cell_answers_the_two_members_a_smart_pointer_to_a_number_has() -> None:
+    """A ``std::unique_ptr<int>`` taken out of a call whose type nothing names is a cell, so
+    ``p.reset(q)`` and ``p.release()`` are asked of the cell: what a pointer to a number holds
+    owns nothing to end, and re-pointing it holds the number given, which the read after it
+    must see.
+
+    ROOT's ``gtest/core/foundation/testException`` re-points a ``unique_ptr<int>`` unwrapped
+    from an ``RResult`` exactly so, and the holder there has no type the translation can name -
+    ``auto number = labPointer(); number.reset(2);`` is written as the call it is. A type the
+    program does have is the smart pointer's own statement, unchanged."""
+    from pycxx.std.cells import Cell
+
+    python = translate("void f() { auto number = labPointer(); number.reset(2); }", "f.cxx")
+    assert "number.reset(2)" in python
+    typed = translate(
+        "#include <memory>\nvoid f() { auto p = std::make_unique<int>(1); p.reset(); }", "f.cxx"
+    )
+    assert "p = reset_pointer(p)" in typed
+
+    number = Cell(1, "int")
+    number.reset()
+    assert number.value == 0
+    number.reset(2)
+    assert number.value == 2
+    assert number.release() == 2
+    assert number.value == 0

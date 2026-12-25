@@ -71,6 +71,20 @@ class Cell:
     def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray[Any, Any]:
         return _alone(self.value, dtype, copy)
 
+    def reset(self, replacement: Any = 0) -> None:
+        """``p.reset(q)`` of the holder a smart pointer to a number becomes.
+
+        A ``std::unique_ptr<int>`` reached through a call of a type nothing here names is this
+        cell, so a program that re-points it and reads it afterwards asks the cell: what the
+        pointer held is a number, which owns nothing to end, and ``q`` is held from now on.
+        """
+        self.value = replacement
+
+    def release(self) -> Any:
+        """``p.release()``: the number handed over, an empty pointer held here afterwards."""
+        held, self.value = self.value, 0
+        return held
+
 
 class Static(Cell):
     """A static local: one cell for the whole run, and whether it has been initialised yet.
