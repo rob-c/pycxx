@@ -532,12 +532,18 @@ class FunctionEmitter(VariableEmitter):
             if symbol is not None and symbol.kind in ("local", "param") and not symbol.cell:
                 found.append(f"{symbol.py}={symbol.py}")
         if any(capture.name == "=" for capture in node.captures):
+            own = self.contexts[-1].declared
             for name in _referenced_names(node.body):
                 if name in taken:
                     continue
                 taken.add(name)
                 symbol = self.lookup(name)
-                if symbol is not None and symbol.kind in ("local", "param") and not symbol.cell:
+                if (
+                    symbol is not None
+                    and id(symbol) not in own
+                    and symbol.kind in ("local", "param")
+                    and not symbol.cell
+                ):
                     found.append(f"{symbol.py}={symbol.py}")
         return found
 

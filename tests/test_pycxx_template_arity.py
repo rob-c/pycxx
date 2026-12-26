@@ -119,10 +119,10 @@ def test_a_default_capture_holds_a_loop_variable_from_when_the_lambda_was_made(c
     #include <functional>
     #include <iostream>
     void p() {
-        std::vector<std::function<int()>> fs;
-        for (int i = 0; i < 3; ++i) { fs.push_back([=]() { return i; }); }
-        std::cout << fs[0]() << " " << fs[1]() << " " << fs[2]() << std::endl;
+        std::vector<std::function<int(int)>> fs;
+        for (int i = 0; i < 3; ++i) { fs.push_back([=](int x) { return i + x; }); }
+        std::cout << fs[0](10) << " " << fs[1](10) << " " << fs[2](10) << std::endl;
     }
     """
     run_source(source, "p.C")
-    assert capsys.readouterr().out == "0 1 2\n"
+    assert capsys.readouterr().out == "10 11 12\n"
