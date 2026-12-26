@@ -198,3 +198,21 @@ def test_a_lambda_that_gives_a_holder_away_says_nonlocal():
     lines = [line.strip() for line in python.splitlines()]
     assert "take(CXX.std.move(up))" in lines
     assert "nonlocal up" in lines
+
+
+def test_moving_a_vector_leaves_the_source_empty(capsys) -> None:
+    """``std::vector<int> w = std::move(v)``: the source's storage moves to ``w``, so ``v`` is
+    empty afterwards and ``w`` holds every element."""
+    run_source(
+        r"""
+        #include <cstdio>
+        #include <vector>
+        void m() {
+          std::vector<int> v{1, 2, 3};
+          std::vector<int> w = std::move(v);
+          printf("%d %d\n", (int)v.empty(), (int)w.size());
+        }
+        """,
+        "m.C",
+    )
+    assert capsys.readouterr().out == "1 3\n"

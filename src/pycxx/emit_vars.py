@@ -23,10 +23,12 @@ from .ctype import CType as CType
 from .dialect import active as active
 from .emit_calls import _streambuf as _streambuf
 from .emit_ctad import copies, deduced_type
+from .emit_expr import _held_type as _held_type
 from .emit_expr import _is_null as _is_null
 from .emit_expr import is_container as is_container
 from .emit_expr import zero as zero
 from .emit_stmt import StmtEmitter as StmtEmitter
+from .emit_stmt import moved_from as moved_from
 from .errors import Refusal as Refusal
 from .infer import PAIR_NAMES as PAIR_NAMES
 from .nodes import (
@@ -209,6 +211,7 @@ class VariableEmitter(StmtEmitter):
         )
         symbol.const_value = self._constant_local(decl, ctype)
         self.write_variable(symbol, value, decl)
+        self._emptied_containers(decl, ctype)
         self._remember_return(decl, symbol, destructs)
         if destructs:
             assert self.destructed is not None
@@ -247,6 +250,19 @@ class VariableEmitter(StmtEmitter):
         self.out.line(f"{symbol.py} = {reference}", decl.where)
         return True
 
+    def _emptied_containers(self, decl: VarDecl, ctype: CType | None) -> None:
+        """``std::vector<int> v2 = std::move(v)``: the moved-from vector is left empty.
+
+        A container's move constructor takes the source's storage and leaves the source
+        valid but empty, as C++ requires; the runtime's ``std::move`` is the identity, so
+        the assignment is followed by remaking the source empty.
+        """
+        if ctype is None or not is_container(ctype) or ctype.pointer or ctype.reference:
+            return
+        for moved in moved_from(decl.init) if decl.init is not None else []:
+            target = self.value(moved)
+            self.out.line(f"{target} = type({target})()", decl.where)
+
     def _destructible(self, decl: VarDecl, ctype: CType | None) -> bool:
         """Does ``decl`` hold an object whose destructor does something as its scope ends?
 
@@ -258,13 +274,28 @@ class VariableEmitter(StmtEmitter):
             return False
         named = self._owned(ctype)
         guarded = named.name in GUARDS or named.name in active().guards
-        if not (guarded or self._destructs(named.name)):
+        if not (guarded or self._destructs(named.name) or self._container_destructs(named)):
             return False
         if self.destructed is None:
             where = "declared in a condition or a for's first part"
             why = f"the local {ctype.name} {decl.name} {where}, whose destructor C++ runs"
             raise self.refuse(f"{why} as that statement ends", decl)
         return True
+
+    def _container_destructs(self, ctype: CType) -> bool:
+        """Does a container local hold elements whose destructors C++ runs with its own?"""
+        if not is_container(ctype) or ctype.pointer or ctype.reference:
+            return False
+        held = _held_type(ctype)
+        if held is None:
+            return False
+        if held.dims:
+            held = held.element()
+        if held.pointer or held.reference:
+            return False
+        if is_container(held):
+            return self._container_destructs(held)
+        return self._destructs(held.name)
 
     def _destruction(self, py: str, ctype: CType | None) -> str:
         """The statement that destroys a local as its scope ends. A destructor that another

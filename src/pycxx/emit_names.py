@@ -649,16 +649,23 @@ class NameEmitter(Inference):
     def spelled(self, ctype: CType) -> str:
         """``ctype`` as a library's template is given it: instances of the program's templates
         by their C++ names."""
-        return type_text(self.worked_out(ctype), self.program.templates.spellings)
+        return type_text(
+            self.worked_out(ctype, expressions=False), self.program.templates.spellings
+        )
 
-    def worked_out(self, ctype: CType) -> CType:
+    def worked_out(self, ctype: CType, *, expressions: bool = True) -> CType:
         """``ctype`` with every ``decltype(m)`` in it, at any depth, the type ``m`` was declared
         with - ``MakeField<decltype(Event::id)>`` is given the member's type, not a word to
-        guess from. One naming nothing the macro declares is ``auto``, as before."""
+        guess from. One naming nothing the macro declares is ``auto``, as before.
+
+        An expression inside ``decltype`` is worked out for a type trait, which asks what the
+        expression's type is; a template spelling still says ``auto`` for one, since a template
+        argument is not where an expression's type can be worked out, as
+        ``vector<decltype(x + 1)>`` has always been written here."""
         if ctype.name == "decltype" and ctype.args:
             arg = ctype.args[0]
             if isinstance(arg, CType):
-                return self.worked_out(arg)
+                return self.worked_out(arg, expressions=expressions)
             if isinstance(arg, str):
                 named = Name(Where("<decltype>", 0), arg.split("::"))
                 if len(named.parts) == 1:
@@ -666,12 +673,15 @@ class NameEmitter(Inference):
                     if symbol is not None and symbol.ctype is not None:
                         return symbol.ctype
                 found = self.typeof(named)
+            elif not expressions:
+                return CType("auto")
             else:
                 found = self.typeof(arg)
             return found if found is not None else CType("auto")
         if not ctype.args:
             return ctype
-        args = [self.worked_out(arg) if isinstance(arg, CType) else arg for arg in ctype.args]
+        args = [self.worked_out(arg, expressions=expressions)
+                if isinstance(arg, CType) else arg for arg in ctype.args]
         return replace(ctype, args=args)
 
     def targs(self, targs: list[Any] | None) -> str:

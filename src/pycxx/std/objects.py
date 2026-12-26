@@ -1650,7 +1650,13 @@ def find_range(container: Any, start: Any, stop: Any, value: Any) -> Position:
 
 
 def fill_n_at(container: Any, start: Any, count: Any, value: Any) -> int:
-    """``std::fill_n(first, n, value)``: ``n`` elements from ``start`` set, and the index after."""
+    """``std::fill_n(first, n, value)``: ``n`` elements from ``start`` set, and the index after.
+
+    A ``std::back_inserter`` passes ``None``, which appends each of the ``n`` elements."""
+    if start is None:
+        for _ in range(int(count)):
+            container.push_back(value)
+        return len(container)
     at = int(start)
     for index in range(at, at + int(count)):
         container[index] = value

@@ -405,3 +405,50 @@ def test_a_cell_answers_the_two_members_a_smart_pointer_to_a_number_has() -> Non
     assert number.value == 2
     assert number.release() == 2
     assert number.value == 0
+
+
+def test_a_vector_destroys_its_elements_as_the_scope_ends(capsys) -> None:
+    """A ``std::vector`` of a class with a destructor runs each element's destructor when its
+    block ends, before the statement after the block."""
+    run_source(
+        r"""
+        #include <cstdio>
+        #include <vector>
+        struct B { ~B() { printf("gone\n"); } };
+        void d() {
+          {
+            std::vector<B> v;
+            v.emplace_back(B{});
+            printf("in\n");
+          }
+          printf("after\n");
+        }
+        """,
+        "d.C",
+    )
+    assert capsys.readouterr().out == "gone\nin\ngone\nafter\n"
+
+
+def test_dereferencing_a_new_array_copies_its_first_element(capsys) -> None:
+    """``*p`` of a ``new C[2]`` pointer is the first element, which ``push_back`` copies."""
+    run_source(
+        r"""
+        #include <cstdio>
+        #include <vector>
+        struct C {
+          int v;
+          static int copies;
+          C(int x = 0) : v(x) {}
+          C(const C &o) : v(o.v) { ++copies; }
+        };
+        int C::copies = 0;
+        void p() {
+          C *p = new C[2];
+          std::vector<C> v;
+          v.push_back(*p);
+          printf("%d %d %d\n", (int)v.size(), v[0].v, C::copies);
+        }
+        """,
+        "p.C",
+    )
+    assert capsys.readouterr().out == "1 0 1\n"

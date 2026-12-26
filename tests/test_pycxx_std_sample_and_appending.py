@@ -395,3 +395,19 @@ def test_a_pack_the_call_wrote_no_arguments_for_is_filled_by_the_arguments(capsy
         "packs.C",
     )
     assert capsys.readouterr().out.split() == ["15", "6"]
+
+
+def test_fill_n_into_a_back_inserter_appends_the_elements(capsys) -> None:
+    """``std::fill_n(std::back_inserter(v), n, value)`` appends ``n`` copies of ``value``."""
+    run_source(
+        HEADERS
+        + r"""
+        void fill() {
+            std::vector<int> out;
+            std::fill_n(std::back_inserter(out), 3, 7);
+            printf("%d %d %d %d\n", (int)out.size(), out[0], out[1], out[2]);
+        }
+        """,
+        "fill.C",
+    )
+    assert capsys.readouterr().out == "3 7 7 7\n"

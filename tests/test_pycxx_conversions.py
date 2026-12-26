@@ -443,3 +443,24 @@ def test_a_used_namespace_that_refuses_a_name_does_not_keep_it_from_the_next() -
     assert host.sum([1, 2]) == 3
     with pytest.raises(NotImplementedError, match="Lib::New::product is not supported"):
         _ = host.product
+
+
+def test_decltype_of_an_expression_is_auto_in_a_template_and_worked_out_in_a_trait(
+    capsys,
+) -> None:
+    """``std::vector<decltype(x + 1)>`` keeps the ``auto`` spelling it always had, while a type
+    trait asking what ``decltype(x + 1)`` is still works the expression's type out."""
+    python = translate(
+        "#include <vector>\nvoid f() { int x = 1; std::vector<decltype(x + 1)> e; }",
+        "f.C",
+    )
+    assert "CXX.std.vector['auto']()" in python
+    run_source(
+        r"""
+        #include <cstdio>
+        #include <type_traits>
+        void f() { int x = 2; printf("%d\n", (int)std::is_same_v<decltype(x + 1), int>); }
+        """,
+        "f.C",
+    )
+    assert capsys.readouterr().out == "1\n"

@@ -392,6 +392,9 @@ def _converted(kind: Any, value: Any) -> Any:
     constructor's arguments - ``std::array<Holder,3> a; a[0] = {1,2,3};`` builds the
     element from the three, as ``Holder(1,2,3)`` builds it.
     """
+    if isinstance(value, list) and hasattr(value, "ctype") and value:
+        # An object array is a pointer to its first object: *p dereferences to that element.
+        return value[0]
     if kind is string:
         return string(value)
     if getattr(kind, "opaque", False):
@@ -571,6 +574,21 @@ class _Container:
         """Release container contents on explicit destruction (``cppyy`` protocol)."""
         clear = getattr(self, "clear", None)
         if clear is not None:
+            clear()
+
+    def _destruct(self) -> None:
+        """Destroy each element, then clear, as C++'s container destructor does."""
+        items = getattr(self, "_items", None)
+        if isinstance(items, dict):
+            held = list(items.values())
+        else:
+            held = list(self)
+        for item in held:
+            destroy = getattr(item, "_destruct", None)
+            if callable(destroy):
+                destroy()
+        clear = getattr(self, "clear", None)
+        if callable(clear):
             clear()
 
 
