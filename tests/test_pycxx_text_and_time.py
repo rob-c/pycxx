@@ -63,3 +63,43 @@ def test_durations_and_times_have_the_arithmetic_of_chrono() -> None:
     now = TimePoint(8.0)
     assert now - Duration(3) == TimePoint(5.0) and now != 8.0
     assert now <= TimePoint(8.0) and (now - TimePoint(7.0)).count() == 10**9
+
+
+def test_clock_counts_processor_time_in_clocks_per_sec(capsys) -> None:
+    run_source(
+        """
+#include <ctime>
+#include <iostream>
+void f() {
+   clock_t before = clock();
+   clock_t after = clock();
+   std::cout << CLOCKS_PER_SEC << " " << (after >= before) << (before >= 0) << std::endl;
+}
+""",
+        "f.C",
+    )
+    assert capsys.readouterr().out == "1000000 11\n"
+
+
+def test_a_time_point_type_is_named_with_its_clock_and_makes_the_point(capsys) -> None:
+    run_source(
+        """
+#include <chrono>
+#include <iostream>
+void f() {
+   std::chrono::time_point<std::chrono::steady_clock> start = std::chrono::steady_clock::now();
+   std::chrono::time_point<std::chrono::steady_clock> zero;
+   std::cout << (zero <= start) << (zero < start) << std::endl;
+}
+""",
+        "f.C",
+    )
+    assert capsys.readouterr().out == "11\n"
+
+
+def test_the_time_point_kind_wraps_a_point_already_made_whatever_clock_it_is_given() -> None:
+    from pycxx.std.chrono import chrono
+
+    kind = chrono.time_point["std::chrono::steady_clock"]
+    point = kind(3.5)
+    assert kind(point) is point and point.seconds == 3.5

@@ -15,8 +15,8 @@ import re
 import time
 from typing import Any as Any
 
-__all__ = ["chrono", "c_time", "formatted_time", "gmtime", "localtime", "strftime", "tm",
-           "Duration", "TimePoint"]  # fmt: skip
+__all__ = ["chrono", "c_time", "clock", "CLOCKS_PER_SEC", "formatted_time", "gmtime",
+           "localtime", "strftime", "tm", "Duration", "TimePoint"]  # fmt: skip
 
 #: ``std::ratio``'s names - the SI prefixes a ``std::ratio<N, D>`` is - and the seconds
 #: one tick of each is.
@@ -181,10 +181,16 @@ class _Clock:
 
 
 class _TimePointKind:
-    """``clock::time_point`` named as a type: it makes the point a value already is."""
+    """``clock::time_point`` and ``time_point<Clock>`` named as a type: it makes the point a
+    value already is."""
 
     def __call__(self, value: Any = 0) -> TimePoint:
         return value if isinstance(value, TimePoint) else TimePoint(_seconds(value))
+
+    def __getitem__(self, clock: Any) -> _TimePointKind:
+        """``time_point<Clock>``: every clock's point is this one kind, so which clock it was
+        asked of is not kept."""
+        return self
 
 
 class _Kind:
@@ -249,6 +255,7 @@ class _Chrono:
 
     duration = _Durations()
     duration_cast = _Casts()
+    time_point = _TimePointKind()
     high_resolution_clock = _Clock(time.perf_counter)
     steady_clock = _Clock(time.perf_counter)
     system_clock = _Clock(time.time)
@@ -269,6 +276,20 @@ def c_time(where: Any = None) -> int:
     if where is not None and hasattr(where, "value"):
         where.value = now
     return now
+
+
+#: ``CLOCKS_PER_SEC``: how many ``clock()`` ticks a second holds. POSIX and the C standard
+#: set it to a million, so a tick is a microsecond of processor time.
+CLOCKS_PER_SEC = 1_000_000
+
+
+def clock() -> int:
+    """C's ``clock()``: the processor time the program has used, in ``CLOCKS_PER_SEC`` ticks.
+
+    ``time.process_time`` is the same measure - the processor time of the process, not the
+    wall clock and not including sleep - so C's count is those seconds in microsecond ticks.
+    """
+    return int(time.process_time() * CLOCKS_PER_SEC)
 
 
 class tm:
