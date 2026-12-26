@@ -225,6 +225,34 @@ def test_a_static_member_is_reached_through_an_alias_of_the_fixture(tmp_path, ca
     assert "[  PASSED  ] 2 tests." in out
 
 
+#: A typed test that reads a fixture's data member through an alias of the fixture.
+FIELD = r"""
+#include <gtest/gtest.h>
+
+template <typename T>
+class Boxed : public testing::Test {
+protected:
+   T fNumber = T(4);
+};
+
+using BoxedTypes = testing::Types<int, long>;
+TYPED_TEST_SUITE(Boxed, BoxedTypes);
+
+TYPED_TEST(Boxed, ReadsItsField)
+{
+   TestFixture::fNumber += 1;
+   EXPECT_EQ(TestFixture::fNumber, 5);
+}
+"""
+
+
+def test_a_typed_test_reads_a_fixture_field_through_its_alias(tmp_path, capsys) -> None:
+    assert run_program([_written(tmp_path, "field_test.cxx", FIELD)], use_cache=False) == 0
+    out = capsys.readouterr().out
+    assert "[       OK ] Boxed/0.ReadsItsField" in out
+    assert "[       OK ] Boxed/1.ReadsItsField" in out
+
+
 def test_unordered_elements_are_matches_the_elements_in_any_order() -> None:
     from pycxx.runtime.gtest.matchers import UnorderedElementsAre
 

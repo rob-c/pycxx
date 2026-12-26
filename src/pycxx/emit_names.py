@@ -162,6 +162,22 @@ def _dimension(dim: Any) -> Any:
     return getattr(dim, "value", dim)
 
 
+def _lineage(program: Any, name: str) -> list[Any]:
+    """The class ``name`` and the program's classes it derives from, nearest first."""
+    found: list[Any] = []
+    seen: set[str] = set()
+    pending = [name]
+    while pending:
+        klass = pending.pop(0)
+        if klass in seen or klass not in program.classes:
+            continue
+        seen.add(klass)
+        info = program.classes[klass]
+        found.append(info)
+        pending.extend(base.ctype.name for base in info.decl.bases)
+    return found
+
+
 class NameEmitter(Inference):
     """The emitter's layer for names and literals."""
 
@@ -235,6 +251,26 @@ class NameEmitter(Inference):
             kind = self._method_kind(info.methods[name])
             return Symbol(name, kind, f"{klass}.{member_name(python_operator(name))}",
                           owner=klass)  # fmt: skip
+        field = self._field_member(klass, name)
+        if field is not None:
+            return Symbol(name, "field", member_name(name), field.ctype.value(),
+                          cell=bool(field.ctype.reference and field.ctype.value().scalar))
+        return None
+
+    def _field_member(self, klass: str, name: str) -> Any:
+        """The field ``klass::name`` names on the object whose method is being written.
+
+        C++ allows a non-static data member to be named through its class - ``TestFixture::m1``
+        of a typed GoogleTest body - and reads it on ``*this``, not as a class attribute.
+        """
+        current = self.scope.klass
+        if current is None or getattr(self.scope.function, "static", False):
+            return None
+        if not any(one.name == klass for one in _lineage(self.program, current)):
+            return None
+        for one in _lineage(self.program, klass):
+            if name in one.fields:
+                return one.fields[name]
         return None
 
     def _method_kind(self, overloads: list[Any]) -> str:
