@@ -127,3 +127,20 @@ def test_a_string_class_fits_a_string_parameter_of_an_overload_set() -> None:
     with using(replace(active(), string_classes=frozenset({"TString"}))):
         made = type("TString", (), {"__str__": lambda self: "a value"})()
         assert both("n", made) == "text a value"
+
+
+def test_mod_leaves_a_collection_to_its_own_remainder() -> None:
+    import numpy as np
+
+    from pycxx.std.arith import mod
+
+    class Vectorish:
+        def __init__(self, values: list[int]) -> None:
+            self.values = values
+
+        def __mod__(self, other: int) -> list[int]:
+            return [value % other for value in self.values]
+
+    assert mod(Vectorish([1, 2, 3]), 2) == [1, 0, 1]
+    assert list(mod(np.array([4, 5, 6]), 2)) == [0, 1, 0]
+    assert mod(5.5, 2.0) == 1.5

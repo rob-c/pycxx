@@ -101,10 +101,12 @@ def div(a: Any, b: Any) -> Any:
 
 
 def mod(a: Any, b: Any) -> Any:
-    """``a % b`` when the types were not known."""
+    """``a % b`` when the types were not known: numbers as C's remainder, collections as theirs."""
     if _integer(a) and _integer(b):
         return imod(a, b)
-    return math.fmod(a, b)
+    if isinstance(a, (int, float, np.number)) and isinstance(b, (int, float, np.number)):
+        return math.fmod(a, b)
+    return a % b
 
 
 def to_int(value: Any) -> int:
