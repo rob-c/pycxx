@@ -868,12 +868,29 @@ class ExprEmitter(NameEmitter):
 
     def _pointer_arithmetic(self, node: Binary) -> bool:
         left = self.typeof(node.left)
-        if left is None or not (left.is_pointer or left.is_array):
+        if left is None:
+            return self._an_unknown_address(node.left)
+        if not (left.is_pointer or left.is_array):
             return False
         if left.is_string:
             right = self.typeof(node.right)
             return right is not None and right.integral
         return not left.is_object_pointer or left.is_array
+
+    def _an_unknown_address(self, node: Expr) -> bool:
+        """Is ``node`` the address of a place whose type is not known?
+
+        ``&(outputsBatch[0]) + begin`` is pointer arithmetic whatever ``outputsBatch`` is:
+        C++ has no other meaning for a number added to an address. The vector came back
+        from a lambda whose result is deduced, a type this translation cannot name, so the
+        element is unknown while the address still points into that vector - and the span
+        built from two such addresses must read the vector's own elements.
+        """
+        if isinstance(node, Unary) and node.op == "&":
+            return self.typeof(node) is None
+        if isinstance(node, Binary) and node.op in ("+", "-"):
+            return self._an_unknown_address(node.left)
+        return False
 
     def _concatenation(self, node: Binary) -> bool:
         """``"text" + s``: a C string joined to a string, which C++ does through ``s``'s class."""
@@ -892,15 +909,16 @@ class ExprEmitter(NameEmitter):
 
     def _offset(self, node: Binary) -> Out:
         left = self.typeof(node.left)
-        assert left is not None
         moved = self._object_bytes(node)
         if moved is not None:
             return moved, P.POSTFIX
-        text = self._text_offset(node, left)
+        text = self._text_offset(node, left) if left is not None else None
         if text is not None:
             return text, P.POSTFIX
         back = node.op == "-"
-        if (back and left.is_array) or left.is_string or not left.element().scalar:
+        if left is not None and (
+            (back and left.is_array) or left.is_string or not left.element().scalar
+        ):
             raise self.refuse(f"pointer arithmetic on a {_spelled(left)}", node)
         count = f"-{self.at(node.right, P.UNARY)}" if back else self.value(node.right)
         return f"pointer_moved({self.value(node.left)}, {count})", P.POSTFIX

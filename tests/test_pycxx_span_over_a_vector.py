@@ -53,6 +53,30 @@ def test_a_span_built_from_a_vectors_pointers_reads_and_writes_that_vector(capsy
     assert capsys.readouterr().out == ("2: 1 2\n2: 3 4\ntotal 4\n1 2\n3 1\n99 2\n99 1 1 1\n0 1\n")
 
 
+#: A vector a lambda's deduced return type made: the translation cannot name its type, yet
+#: ``&(values[0]) + n`` is still pointer arithmetic into the vector and the span reads it.
+LAMBDA_PROGRAM = r"""
+#include <cstdio>
+#include <span>
+#include <vector>
+void spans_lambda() {
+   auto make = [](int n) { return std::vector<double>{1.0, 2.0, 3.0, 4.0}; };
+   auto values = make(4);
+   std::vector<std::span<const double>> batch;
+   batch.emplace_back(&(values[1]), &(values[1]) + 3);
+   std::span<double> part(&(values[0]) + 1, &(values[0]) + 3);
+   part[0] = 9.0;
+   printf("%zu: %g %g\n", part.size(), part[0], part[1]);
+   printf("%zu: %g %g\n", batch[0].size(), batch[0][1], batch[0][2]);
+}
+"""
+
+
+def test_a_vector_a_deduced_lambda_returned_still_moves_its_elements_pointers(capsys) -> None:
+    run_source(LAMBDA_PROGRAM, "spans_lambda.cxx")
+    assert capsys.readouterr().out == "2: 9 3\n3: 3 4\n"
+
+
 def test_a_vector_of_spans_is_a_known_element_type() -> None:
     span = containers.std.span
     assert containers.element_type("std::span<double>") is span
