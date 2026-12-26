@@ -109,3 +109,20 @@ def test_a_vector_of_std_function_holds_the_callables(capsys) -> None:
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "6 50\n"
+
+
+def test_a_default_capture_holds_a_loop_variable_from_when_the_lambda_was_made(capsys) -> None:
+    """``[=]`` copies an outer loop variable at the lambda's creation, so every lambda made
+    in the loop keeps its own value instead of all reading the loop variable's last one."""
+    source = r"""
+    #include <vector>
+    #include <functional>
+    #include <iostream>
+    void p() {
+        std::vector<std::function<int()>> fs;
+        for (int i = 0; i < 3; ++i) { fs.push_back([=]() { return i; }); }
+        std::cout << fs[0]() << " " << fs[1]() << " " << fs[2]() << std::endl;
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "0 1 2\n"

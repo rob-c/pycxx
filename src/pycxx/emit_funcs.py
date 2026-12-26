@@ -43,6 +43,7 @@ from .nodes import VarDecl as VarDecl
 from .nrvo import candidate as candidate
 from .program import by_reference as by_reference
 from .program import parameters_key as parameters_key
+from .program import walk as walk
 
 __all__ = ["FunctionEmitter", "kind_of", "noted"]
 
@@ -520,15 +521,34 @@ class FunctionEmitter(VariableEmitter):
         return self.value(init) if len(init.parts) > 1 else None
 
     def _captured(self, node: Lambda) -> list[str]:
-        """``[x]`` captures ``x`` by value: bound now, as a default, not looked up later."""
-        found = []
+        """``[x]`` and ``[=]`` capture by value: bound now, as a default, not looked up later."""
+        found: list[str] = []
+        taken = {"=", "&", "this"}
         for capture in node.captures:
+            taken.add(capture.name)
             if capture.byref or capture.init is not None or capture.name in ("=", "&", "this"):
                 continue
             symbol = self.lookup(capture.name)
             if symbol is not None and symbol.kind in ("local", "param") and not symbol.cell:
                 found.append(f"{symbol.py}={symbol.py}")
+        if any(capture.name == "=" for capture in node.captures):
+            for name in _referenced_names(node.body):
+                if name in taken:
+                    continue
+                taken.add(name)
+                symbol = self.lookup(name)
+                if symbol is not None and symbol.kind in ("local", "param") and not symbol.cell:
+                    found.append(f"{symbol.py}={symbol.py}")
         return found
+
+
+def _referenced_names(node: Any) -> list[str]:
+    """The unqualified names a lambda body mentions, each once, for a default capture."""
+    names: list[str] = []
+    for child in walk(node):
+        if isinstance(child, Name) and len(child.parts) == 1 and child.parts[0] not in names:
+            names.append(child.parts[0])
+    return names
 
 
 def _lambda_return(node: Lambda) -> str | None:
