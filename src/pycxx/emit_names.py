@@ -276,9 +276,29 @@ class NameEmitter(Inference):
             return f"self.{symbol.py}{'.value' if symbol.cell else ''}", P.POSTFIX
         if symbol.kind == "method":
             return f"self.{symbol.py}", P.POSTFIX
+        if self._mangled_in_class(symbol):
+            name = f"globals()[{symbol.py!r}]"
+            return f"{name}.value" if symbol.cell else name, P.POSTFIX
         if symbol.cell:
             return f"{symbol.py}.value", P.POSTFIX
         return symbol.py, P.ATOM if "." not in symbol.py else P.POSTFIX
+
+    def _mangled_in_class(self, symbol: Symbol) -> bool:
+        """Would Python read this module-level name as a private name of the class body?
+
+        A class body mangles every identifier of the form ``__name`` to ``_Class__name``.
+        C++ has no such rule: ``__itt_resume`` declared at file scope and called from a
+        member function is the free function it names, so a free function, global or class
+        the program declared at namespace scope is read through the module's ``globals()``.
+        A name with a dot is an attribute, and a local or parameter is mangled with its uses.
+        """
+        return (
+            self.scope.klass is not None
+            and symbol.kind in ("function", "global", "class")
+            and "." not in symbol.py
+            and symbol.py.startswith("__")
+            and not symbol.py.endswith("__")
+        )
 
     def name(self, node: Name) -> Out:
         # An enumerator or static initialiser in the primary cannot look up a
