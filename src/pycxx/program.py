@@ -48,6 +48,9 @@ from .nodes import (
     Function as Function,
 )
 from .nodes import (
+    Index as Index,
+)
+from .nodes import (
     InitList as InitList,
 )
 from .nodes import (
@@ -603,9 +606,28 @@ class Program:
 
     def _buffers(self) -> None:
         """The names handed to a method - or to one of the dialect's ``buffer_functions`` - that
-        the dialect says writes into a buffer it is given."""
+        the dialect says writes into a buffer it is given, and those whose element has its
+        address taken: a pointer kept from ``&buffer[i]`` writes through the array."""
         for _, _, body in self.bodies():
-            self.buffers |= self._method_buffers(body) | self._function_buffers(body)
+            self.buffers |= (
+                self._method_buffers(body)
+                | self._function_buffers(body)
+                | self._addressed_buffers(body)
+            )
+
+    @staticmethod
+    def _addressed_buffers(body: Node) -> set[str]:
+        """The ``char`` arrays whose element has its address taken: ``iovec[0].fBuffer =
+        &buffer[0]; f.ReadV(iovec, 2)``. A library reading through that pointer writes into
+        the array, so it must be memory (:mod:`pycxx.std.buffers`), not immutable text."""
+        return {
+            node.operand.obj.last
+            for node in walk(body)
+            if isinstance(node, Unary)
+            and node.op == "&"
+            and isinstance(node.operand, Index)
+            and isinstance(node.operand.obj, Name)
+        }
 
     @staticmethod
     def _method_buffers(body: Node) -> set[str]:

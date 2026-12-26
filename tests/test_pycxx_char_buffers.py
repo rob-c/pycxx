@@ -184,6 +184,27 @@ def test_a_char_array_a_library_writes_into_is_a_buffer() -> None:
     assert with_char(buffer, 3, 0, True) is buffer and str(buffer) == "one"
 
 
+def test_a_char_array_whose_element_address_is_taken_is_a_buffer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """ROOT's ``RRawFile`` vector read fills ``char buffer[2]`` through ``iovec[0].fBuffer =
+    &buffer[0]``: taking an element's address makes the array memory a pointer writes."""
+    body = """
+struct W { char *p; };
+void poke(W &w) { w.p[0] = 'H'; w.p[1] = 'i'; }
+int main() {
+   char buffer[2];
+   buffer[0] = buffer[1] = 0;
+   W w;
+   w.p = &buffer[0];
+   poke(w);
+   printf("%c%c\\n", buffer[0], buffer[1]);
+   return 0;
+}
+"""
+    assert run(tmp_path, capsys, body) == "Hi\n"
+
+
 def test_a_line_read_and_scanned_gives_its_text_to_the_variables_they_stand_for(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
