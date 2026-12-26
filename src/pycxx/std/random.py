@@ -78,12 +78,12 @@ class mt19937:
 
 
 class default_random_engine:
-    """``std::default_random_engine``: libc++'s ``minstd_rand0``, the 31-bit LCG of
-    ``16807 * x mod (2**31 - 1)``, seeded 1. `std::shuffle` and the distributions
+    """``std::default_random_engine``: libc++'s ``minstd_rand``, the 31-bit LCG of
+    ``48271 * x mod (2**31 - 1)``, seeded 1. `std::shuffle` and the distributions
     take one where a macro names no engine of its own."""
 
     MODULUS = 2147483647
-    MULTIPLIER = 16807
+    MULTIPLIER = 48271
 
     def __init__(self, seed: int = 1) -> None:
         self.seed(seed)
@@ -118,16 +118,22 @@ def _tempered(state: np.ndarray[Any, Any]) -> list[int]:
     return list((y & 0xFFFFFFFF).tolist()[::-1])
 
 
+def _span(engine: Any) -> float:
+    """The engine's width as libc++'s ``generate_canonical`` measures it, not ``2**32``."""
+    return float(engine.max() - engine.min() + 1)
+
+
 def canonical(engine: Any) -> float:
-    """libc++'s ``generate_canonical<double, 53>``: two words, the second the high one."""
-    low = float(engine())
-    return (low + float(engine()) * 4294967296.0) / 18446744073709551616.0
+    """libc++'s ``generate_canonical<double, 53>``: two words over the engine's own span."""
+    span = _span(engine)
+    low = float(engine() - engine.min())
+    return (low + float(engine() - engine.min()) * span) / (span * span)
 
 
 def canonical_float(engine: Any) -> np.float32:
-    """libc++'s ``generate_canonical<float, 24>``: one word, made a float, over ``2**32`` - in
-    float arithmetic, so that a word near the top rounds to 1.0, as libc++'s does."""
-    return np.float32(engine()) / np.float32(4294967296.0)
+    """libc++'s ``generate_canonical<float, 24>``: one word over the engine's span, in float
+    arithmetic, so that a word near the top rounds to 1.0, as libc++'s does."""
+    return np.float32(engine() - engine.min()) / np.float32(_span(engine))
 
 
 class uniform_real_distribution:

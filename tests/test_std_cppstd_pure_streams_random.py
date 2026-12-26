@@ -63,9 +63,9 @@ def test_normal_distribution_reuses_its_pair_then_reset_uses_the_current_engine_
     assert distribution(engine) == fresh(clone)
 
 
-def test_the_default_engine_is_libcxxs_minstd_rand0_and_spans_its_modulus() -> None:
+def test_the_default_engine_is_libcxxs_minstd_rand_and_spans_its_modulus() -> None:
     engine = random.default_random_engine()
-    assert engine() == 16807
+    assert engine() == 48271
     assert random.default_random_engine(0)() == 0
     reseeded = random.default_random_engine(7)
     reseeded.discard(2)
@@ -75,6 +75,15 @@ def test_the_default_engine_is_libcxxs_minstd_rand0_and_spans_its_modulus() -> N
     assert reseeded() == stepped()
     assert random.default_random_engine.min() == 1
     assert random.default_random_engine.max() == 2147483646
+
+
+def test_canonical_draws_over_the_engines_own_span_as_libcxx_does() -> None:
+    """``std::uniform_real_distribution(0., 1.)`` on libc++'s default engine draws two words
+    over its 31-bit span; with ``minstd_rand0``'s 16807 multiplier it was only ever [0, 0.5)."""
+    engine = random.default_random_engine(12345)
+    assert engine() == 595905495
+    engine = random.default_random_engine(12345)
+    assert random.uniform_real_distribution(0.0, 1.0)(engine) == 0.7255846763628813
 
 
 def test_width_is_the_member_cpp_declares_and_the_one_field_it_applies_to() -> None:
