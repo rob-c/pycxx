@@ -199,10 +199,39 @@ def _escape(found: re.Match[str]) -> str:
     return ESCAPES.get(other, other)
 
 
+def _bytes_escape(found: re.Match[str]) -> bytes:
+    octal, hexa, small, big, other = found.groups()
+    if octal is not None:
+        return bytes([int(octal, 8) & 0xFF])
+    if hexa is not None:
+        return bytes([int(hexa, 16) & 0xFF])
+    if small is not None or big is not None:
+        return chr(int(small or big, 16) % 0x110000).encode("utf-8")
+    return ESCAPES.get(other, other).encode("utf-8")
+
+
+def _u8_bytes(body: str) -> str:
+    """A ``u8`` literal is its bytes: Latin-1 characters, one per byte as strings here are."""
+    out = bytearray()
+    at = 0
+    for found in ESCAPE.finditer(body):
+        out += body[at : found.start()].encode("utf-8")
+        out += _bytes_escape(found)
+        at = found.end()
+    out += body[at:].encode("utf-8")
+    return bytes(out).decode("latin-1")
+
+
 def unescape(literal: str) -> str:
     """What a string or character literal stands for, its prefix and quotes taken off."""
-    raw = re.match(r'(?:u8|u|U|L)?R"([^(]*)\((.*)\)\1"$', literal, re.DOTALL)
+    raw = re.match(r'(?P<prefix>u8|u|U|L)?R"([^(]*)\((.*)\)\2"$', literal, re.DOTALL)
     if raw is not None:
-        return raw.group(2)
-    body = re.sub(r"^(?:u8|u|U|L)?", "", literal)[1:-1]
+        body = raw.group(3)
+        return _u8_bytes(body) if raw.group("prefix") == "u8" else body
+    prefixed = re.match(r"(u8|u|U|L)?(.*)", literal, re.DOTALL)
+    assert prefixed is not None
+    prefix, rest = prefixed.groups()
+    body = rest[1:-1]
+    if prefix == "u8":
+        return _u8_bytes(body)
     return ESCAPE.sub(_escape, body)
