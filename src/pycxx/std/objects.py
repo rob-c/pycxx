@@ -891,7 +891,11 @@ def _agrees(args: tuple[Any, ...], declared: tuple[str | None, ...], *, exact: b
             continue
         named = True
         mine = cpp_name_of(value)
-        if _same_name(mine, wanted) or (not exact and _same_shape(mine, wanted)):
+        aliases = getattr(type(value), "__cpp_aliases__", ())
+        if any(
+            _same_name(one, wanted) or (not exact and _same_shape(one, wanted))
+            for one in (mine, *(_spaceless(str(alias)) for alias in aliases))
+        ):
             continue
         return False
     return named

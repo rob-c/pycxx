@@ -68,6 +68,26 @@ def test_an_overload_set_prefers_the_candidate_whose_declared_type_is_the_argume
     assert print_out(Row()) == "value rows"
 
 
+def test_an_overload_matches_a_typedef_name_the_class_is_known_by() -> None:
+    """``TMatrixD`` is how the source spells a ``TMatrixT<double>``; the class names the
+    typedef it also answers to so an exact overload matches under either spelling."""
+
+    class Matrix:
+        __cpp_name__ = "Matrix<double>"
+        __cpp_aliases__ = ("MatrixD",)
+
+    class FloatMatrix(Matrix):
+        __cpp_name__ = "Matrix<float>"
+        __cpp_aliases__ = ("MatrixF",)
+
+    def one(wanted: str) -> Any:
+        return (lambda value: wanted, 1, 1, (objects.AN_OBJECT,), (wanted,))
+
+    chosen = objects.Overloaded("compare", one("MatrixF"), one("MatrixD"))
+    assert chosen(Matrix()) == "MatrixD"
+    assert chosen(FloatMatrix()) == "MatrixF"
+
+
 def test_an_overload_set_asks_the_argument_that_is_an_address_before_the_number() -> None:
     """``a(0, &i)`` fits ``a(int, int)`` and ``a(int *, int *)`` alike - a ``0`` is C++'s null
     pointer constant as well as an ``int`` - and only ``&i`` says which call it is, since an
