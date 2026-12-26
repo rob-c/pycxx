@@ -1341,7 +1341,18 @@ class _ObjectVector(_Container):
 
     def assign(self, values: Any, *rest: Any) -> None:
         """Replace everything held, as a vector of numbers does."""
-        self._items = [self._stored(value) for value in _assigned(values, rest)]
+        items = _assigned(values, rest)
+        if (
+            isinstance(items, (list, tuple))
+            and len(items) == 1
+            and isinstance(items[0], (list, tuple, _ObjectVector))
+            and (
+                _smart_pointer(str(self.value_type))
+                or str(self.value_type).rstrip().endswith("*")
+            )
+        ):
+            items = items[0]
+        self._items = [self._stored(value) for value in items]
 
     def data(self) -> list[Any]:
         return self._items

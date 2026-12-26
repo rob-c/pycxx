@@ -705,3 +705,19 @@ def test_a_character_reference_into_an_empty_string_is_a_cell_that_has_no_value_
     assert is_holding(held)
     with pytest.raises(IndexError):
         _ = held.value
+
+
+def test_a_vector_of_smart_pointers_unwraps_one_braced_collection_of_them() -> None:
+    """``std::vector<std::unique_ptr<T>> v{parts}``: braces around a container copy its elements."""
+
+    class Item:
+        def __init__(self, value: int) -> None:
+            self.value = value
+
+    first, second = Item(1), Item(2)
+    parts = [first, second]
+    held = containers.std.vector["std::unique_ptr<Item>"]([parts])
+    assert len(held) == 2
+    assert held[0] is first and held[1] is second
+    nested = containers.std.vector["std::vector<int>"]([[1, 2]])
+    assert len(nested) == 1 and list(nested[0]) == [1, 2]
