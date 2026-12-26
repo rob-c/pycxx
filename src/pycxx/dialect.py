@@ -279,6 +279,8 @@ class Dialect:
     containers: frozenset[str] = frozenset()
     #: Those of them whose name gives their element type, built from a list as they are.
     typed_containers: frozenset[str] = frozenset()
+    #: The method a container has for ``std::swap``'s move-assignment exchange.
+    vector_swap: str = "swap"
     #: The library's vector class whose operators work element by element, by last name.
     vector: str | None = None
     #: The library's names for vectors of one element type: ``VecD`` is of ``double``.

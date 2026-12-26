@@ -33,6 +33,7 @@ from typing import Any as Any
 from .base import Out as Out
 from .base import P as P
 from .ctype import CType as CType
+from .dialect import active as active
 from .emit_classes import ClassEmitter as ClassEmitter
 from .emit_funcs import _ordered as _ordered
 from .emit_funcs import kind_of as kind_of
@@ -146,6 +147,29 @@ def _passes(param: CType, arg: CType) -> bool:
     return wanted == came or (wanted in numbers and came in numbers)
 
 
+def _same_exact_type(param: CType, arg: CType) -> bool:
+    """Whether a parameter and argument name the same type, including a vector's alias."""
+    if param.pointer != arg.pointer or param.dims != arg.dims:
+        return False
+    one, other = _vector_family(param), _vector_family(arg)
+    if one is not None or other is not None:
+        return one == other
+    return param.name == arg.name
+
+
+def _vector_family(ctype: CType) -> tuple[str, str] | None:
+    """The dialect vector and element a type names, by template spelling or alias."""
+    dialect = active()
+    family, _, name = ctype.name.rpartition("::")
+    if family == "std" or (family and family not in dialect.vector_namespaces):
+        return None
+    if name in dialect.vector_aliases:
+        return dialect.vector or "vector", dialect.vector_aliases[name]
+    if name == dialect.vector and len(ctype.args) == 1 and isinstance(ctype.args[0], CType):
+        return name, ctype.args[0].name
+    return None
+
+
 def _taking_exactly(funcs: list[Function], given: list[CType | None]) -> bool:
     """Does one of the name's ordinary functions take these arguments as they stand, every
     type its own, with no conversion?  C++ prefers such a function to a template that also
@@ -157,9 +181,9 @@ def _taking_exactly(funcs: list[Function], given: list[CType | None]) -> bool:
     return any(
         not _is_template(func)
         and func.specialises is None
-        and len(func.params) == len(given)
+        and _takes(func, len(given))
         and all(
-            one is not None and one.name == param.ctype.name and one.pointer == param.ctype.pointer
+            one is not None and _same_exact_type(param.ctype, one)
             for param, one in zip(func.params, given, strict=False)
         )
         for func in funcs
@@ -197,8 +221,10 @@ def _conversion(param: CType, arg: CType) -> int | None:
     ordinary function does, so the two sequences are indistinguishable and C++'s own
     tie-break - the function that is no template - takes the call.
     """
-    if param.name == arg.name and param.pointer == arg.pointer and param.dims == arg.dims:
+    if _same_exact_type(param, arg):
         return 0
+    if param.is_string and arg.is_string:
+        return 1
     if param.pointer or param.dims or arg.pointer or arg.dims:
         return None
     if param.reference and not param.const:

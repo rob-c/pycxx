@@ -603,7 +603,18 @@ class Inference(EmitterBase):
         if name == "abs" and node.args:
             return self.typeof(node.args[0])
         found = RETURNS.get(name)
-        return found if found is not None else self._class_or_return(name, node)
+        if found is None:
+            return self._class_or_return(name, node)
+        vector = self._elementwise_argument(node)
+        return vector if vector is not None else found
+
+    def _elementwise_argument(self, node: Call) -> CType | None:
+        """The vector type of a maths call given one - an RVec is returned element by element."""
+        for arg in node.args:
+            kind = self.typeof(arg)
+            if is_elementwise(kind):
+                return kind
+        return None
 
     def _class_or_return(self, name: str, node: Call) -> CType | None:
         """What a name the program did not declare is: the dialect's known return, or - a name

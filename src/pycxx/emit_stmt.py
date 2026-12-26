@@ -1251,7 +1251,21 @@ class StmtEmitter(CallEmitter):
             if isinstance(arg, Name) and self.symbol(arg) is not None:
                 self.assigned(self.symbol(arg))
         a, b = (self.value(arg) for arg in expr.args)
+        if self._swaps_in_place(expr.args[0], expr.args[1]):
+            self.out.line(f"{a}.{active().vector_swap}({b})", expr.where)
+            return
         self.out.line(f"{a}, {b} = {b}, {a}", expr.where)
+
+    def _swaps_in_place(self, left: Expr, right: Expr) -> bool:
+        """Whether ``std::swap`` of these names is their class's own in-place swap."""
+        if not (isinstance(left, Name) and isinstance(right, Name)):
+            return False
+        one, other = self.symbol(left), self.symbol(right)
+        if one is None or other is None or one.ctype is None or other.ctype is None:
+            return False
+        if one.ctype.name != other.ctype.name:
+            return False
+        return one.ctype.name.rsplit("::", 1)[-1] in active().containers
 
     def _getline(self, expr: Call) -> None:
         if len(expr.args) < 2:
