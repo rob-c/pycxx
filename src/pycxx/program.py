@@ -333,7 +333,9 @@ class Program:
         functions agree on is also kept in :attr:`local_aliases` for the calls emitted with no
         function in view.
         """
-        aliases = [one for one in self._aliases_in(decl) if one.ctype.args]
+        aliases = [
+            one for one in self._aliases_in(decl) if one.ctype.args or one.ctype.is_class
+        ]
         if not aliases:
             return
         own = self.function_aliases.setdefault(id(decl), {})

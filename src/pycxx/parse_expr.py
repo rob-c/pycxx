@@ -424,7 +424,8 @@ class ExprParser(TypeParser):
     def _braces(self, expr: Expr) -> Expr:
         assert isinstance(expr, Name)
         braced = self.braced()
-        braced.ctype = CType(canonical(expr.text), expr.targs or [])
+        alias = self._alias(list(expr.parts), expr.targs or [])
+        braced.ctype = alias or CType(canonical(expr.text), expr.targs or [])
         return braced
 
     _POSTFIX: ClassVar[dict[str, Callable[[ExprParser, Expr], Expr]]] = {

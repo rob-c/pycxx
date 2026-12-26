@@ -709,12 +709,20 @@ class CallEmitter(ExprEmitter):
         """
         if len(func.parts) != 1:
             return None
-        alias = self.program.alias_in(self.scope.function, func.last) or self.program.aliases.get(
-            func.last
-        )
+        alias = self._alias_in_scope(func.last) or self.program.aliases.get(func.last)
         if alias is None or alias.name in SMART or alias.is_pointer:
             return None
         return f"{self.class_expr(alias)}({self.arguments(node)})"
+
+    def _alias_in_scope(self, name: str) -> CType | None:
+        """The local alias ``name`` names where the call is, innermost function first."""
+        scope = self.scope
+        while scope is not None:
+            own = self.program.function_aliases.get(id(scope.function)) if scope.function else None
+            if own is not None and name in own:
+                return own[name]
+            scope = scope.parent
+        return self.program.local_aliases.get(name)
 
     def _typedef_cast(self, func: Name, node: Call) -> str | None:
         """``std::size_t(1)`` or ``uint8_t(x)``: written as a call, a standard typedef's name
