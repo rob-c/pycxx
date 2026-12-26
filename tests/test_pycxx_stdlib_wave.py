@@ -262,6 +262,12 @@ def test_the_value_of_an_optional_without_one_raises_bad_optional_access():
         stdlib.optional["int"]().value()
 
 
+def test_std_nullopt_is_an_empty_optional_and_equals_another_empty_one():
+    assert std.nullopt is stdlib.nullopt
+    assert std.nullopt == stdlib.optional()
+    assert std.nullopt != stdlib.optional("value")
+
+
 def test_the_empty_optionals_value_or_answers_the_other_one():
     assert stdlib.optional["int"]().value_or(5) == 5
 

@@ -41,7 +41,7 @@ __all__ = ["numeric_limits", "remove", "rename", "getenv", "smart_pointer", "ran
            "RAND_MAX", "complex_type", "atomic_type", "integral_constant", "true_type",
            "false_type", "norm", "conj", "polar", "regex", "regex_constants", "regex_error",
            "regex_match", "regex_search", "regex_replace", "bad_any_cast", "smatch",
-           "regex_iterator", "sregex_iterator", "optional", "bad_optional_access",
+           "regex_iterator", "sregex_iterator", "optional", "nullopt", "bad_optional_access",
            "variant", "bad_variant_access", "holds_alternative", "get_if", "forward",
            "labs", "llabs", "div", "div_t", "ldiv", "ldiv_t", "lldiv", "lldiv_t",
            "byte", "to_integer"]
@@ -1807,6 +1807,10 @@ class optional:
     def __repr__(self) -> str:
         held = "empty" if self._value is _EMPTY else repr(self._value)
         return f"<std::optional {held}>"
+
+
+#: ``std::nullopt``: the empty optional, the one value every empty optional equals.
+nullopt = optional()
 
 
 #: What each C++ arithmetic and string kind is in Python, as a variant matches them.

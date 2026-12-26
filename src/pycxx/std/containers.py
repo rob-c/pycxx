@@ -3586,6 +3586,8 @@ class _Namespace:
     sregex_iterator = _stdlib.sregex_iterator
     regex_iterator = _stdlib.regex_iterator
     optional = _stdlib.optional
+    #: ``std::nullopt``: the empty optional the tests compare an absent one with.
+    nullopt = _stdlib.nullopt
     variant = _stdlib.variant
     get_if = _stdlib.get_if
     holds_alternative = _stdlib.holds_alternative
