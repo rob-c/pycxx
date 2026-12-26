@@ -222,6 +222,9 @@ class ClassEmitter(FunctionEmitter):
         self.out.line(f"_cxx_decl_ = {(where.file, where.line, info.decl.kind)!r}", where)
         self.out.line(f"_cxx_size_ = {size_of(CType(info.name), self.program)!r}", where)
         self.out.line(f"_cxx_methods_ = {_methods_layout(info, spellings)!r}", info.decl.where)
+        pure = tuple(sorted({func.name for func in info.overloads.values() if func.special == "0"}))
+        if pure:
+            self.out.line(f"_cxx_pure_ = {pure!r}", info.decl.where)
         self.out.line("_cxx_destroyed = False", info.decl.where)
         self.out.line("_cxx_released = False", info.decl.where)
         self.out.line("__python_owns__ = Overloaded.ownership", where)
