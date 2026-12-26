@@ -347,6 +347,7 @@ class CallEmitter(ExprEmitter):
                 self.builds_own(kind)
                 or (is_container(kind) and not kind.pointer)
                 or (self._is_text(kind) and not kind.pointer)
+                or self.braced_library_class(kind)
             )
             if isinstance(arg, InitList) and arg.ctype is None and wanted:
                 found[index] = self.braced(kind, arg)
@@ -403,6 +404,14 @@ class CallEmitter(ExprEmitter):
         if all(one is not None and one.is_char for one in given):
             return " + ".join(f"chr({self.value(item)})" for item in items)
         return None
+
+    def braced_library_class(self, ctype: CType) -> bool:
+        """Is ``ctype`` a library class a braced list builds by its constructor?"""
+        if ctype is None or ctype.pointer or ctype.dims or ctype.callable:
+            return False
+        if ctype.scalar or ctype.is_string or ctype.enum is not None:
+            return False
+        return not is_container(ctype) and not self.builds_own(ctype)
 
     def builds_own(self, ctype: CType | None) -> bool:
         """Is ``ctype`` a class of the program's held by value, or a container of such: what

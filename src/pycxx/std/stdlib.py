@@ -1004,11 +1004,26 @@ class hash(_TemplateAlias):
         return int(_builtin_hash(value))
 
 
+class _InitializerList(list):  # type: ignore[type-arg]
+    """``std::initializer_list<T>``: a list whose elements are built as ``T``."""
+
+    __slots__ = ()
+    kind: Any = None
+
+    def __init__(self, items: Any = ()) -> None:
+        from .containers import _element
+
+        super().__init__(_element(self.kind, item) for item in items)
+
+
 class initializer_list(_TemplateAlias):
     """``std::initializer_list<T>``: the list a braced argument becomes here."""
 
     def __class_getitem__(cls, kind: Any) -> type:
-        return list
+        from .containers import element_type
+
+        element = element_type(kind) if isinstance(kind, str) else kind
+        return type(f"initializer_list<{kind}>", (_InitializerList,), {"kind": element})
 
 
 class char_traits(_TemplateAlias):

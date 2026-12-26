@@ -383,3 +383,22 @@ def test_an_array_of_aggregates_is_one_object_per_braced_clause(tmp_path: Path, 
     source.write_text(ROWS)
     assert run_program([source], use_cache=False) == 0
     assert capsys.readouterr().out == "Si 14 Fe 26\nFe 2.5 Si 4.5\nSi 7 U 8\n"
+
+
+def test_an_initializer_list_of_pairs_builds_each_pair(tmp_path: Path, capsys) -> None:
+    """``std::initializer_list<std::pair<double,double>>{{a, b}, ...}`` holds pairs, not
+    lists: C++ builds each element as the pair its type names before the loop sees it."""
+    source = tmp_path / "pairs.cxx"
+    source.write_text(r"""
+    #include <cstdio>
+    #include <initializer_list>
+    #include <utility>
+    int main() {
+        auto limits = std::initializer_list<std::pair<double, double>>{{0.1, 1.5}, {-0.3, 2.0}};
+        for (auto item : limits)
+            printf("%g %g\n", item.first, item.second);
+        return 0;
+    }
+    """)
+    assert run_program([source], use_cache=False) == 0
+    assert capsys.readouterr().out == "0.1 1.5\n-0.3 2\n"
