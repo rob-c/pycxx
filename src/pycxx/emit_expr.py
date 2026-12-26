@@ -1046,7 +1046,9 @@ class ExprEmitter(NameEmitter):
         """``*p`` of a plain pointer: the object it points at, the first character of a C
         string - 0 at its end - or the first of the numbers it points at."""
         if found.is_object_pointer or (found.is_class and not found.pointer):
-            return self.expr(operand)
+            # A template parameter may be an iterator class whose ``operator*`` is its
+            # ``__deref__``; ``deref`` reads through one and returns anything else itself.
+            return f"deref({self.value(operand)})", P.POSTFIX
         if _c_string(found):
             return f"char_at({self.value(operand)}, 0)", P.POSTFIX
         return f"{self.at(operand, P.POSTFIX)}[0]", P.POSTFIX

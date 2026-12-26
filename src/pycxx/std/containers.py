@@ -1451,6 +1451,10 @@ class _VectorIterator:
     def __init__(self, owner: Any, position: int) -> None:
         self._owner, self._position = owner, position
 
+    def __value_copy__(self) -> _VectorIterator:
+        """``auto it = begin``: the same position over the same container, not a copy of it."""
+        return type(self)(self._owner, self._position)
+
     def _element(self) -> Any:
         """The thing at :attr:`_position` - read through the owner, which is what an
         iterator of another container overrides, as a set's does."""
@@ -1953,6 +1957,9 @@ class _MapIterator:
 
     def __init__(self, owner: _Map, position: int) -> None:
         self._owner, self._position = owner, position
+
+    def __value_copy__(self) -> _MapIterator:
+        return _MapIterator(self._owner, self._position)
 
     def _key(self) -> Any:
         return self._owner.keys()[self._position]
