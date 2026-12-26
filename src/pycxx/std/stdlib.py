@@ -555,10 +555,12 @@ class _Atomic:
     def value(self, value: Any) -> None:
         self._value = self.value_type(value)
 
-    def load(self) -> Any:
+    def load(self, order: Any = None) -> Any:
+        del order
         return self._value
 
-    def store(self, value: Any) -> None:
+    def store(self, value: Any, order: Any = None) -> None:
+        del order
         self._value = self.value_type(value)
 
     def assigned(self, value: Any) -> Any:
@@ -571,7 +573,8 @@ class _Atomic:
         old, self._value = self._value, self.value_type(value)
         return old
 
-    def fetch_add(self, value: Any = 1) -> Any:
+    def fetch_add(self, value: Any = 1, order: Any = None) -> Any:
+        del order
         old, self._value = self._value, self.value_type(self._value + value)
         return old
 

@@ -3563,6 +3563,14 @@ class _Namespace:
     string_view = string
     #: ``std::thread``: ``std.thread(f, args...)``, and ``std.thread.hardware_concurrency()``.
     thread = _threads.thread
+    #: ``std::memory_order`` and its enumerators, which atomic operations accept.
+    memory_order = _threads.memory_order
+    memory_order_relaxed = _threads.memory_order.relaxed
+    memory_order_consume = _threads.memory_order.consume
+    memory_order_acquire = _threads.memory_order.acquire
+    memory_order_release = _threads.memory_order.release
+    memory_order_acq_rel = _threads.memory_order.acq_rel
+    memory_order_seq_cst = _threads.memory_order.seq_cst
     numeric_limits = _stdlib.numeric_limits
     unique_ptr = _stdlib.smart_pointer("unique_ptr")
     shared_ptr = _stdlib.smart_pointer("shared_ptr")

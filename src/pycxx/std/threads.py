@@ -14,6 +14,7 @@ import functools
 import os
 import threading
 import time
+from enum import IntEnum
 from typing import Any as Any
 
 from .turns import STDERR, STDOUT
@@ -26,11 +27,40 @@ __all__ = [
     "unique_lock",
     "scoped_lock",
     "atomic",
+    "memory_order",
+    "memory_order_relaxed",
+    "memory_order_consume",
+    "memory_order_acquire",
+    "memory_order_release",
+    "memory_order_acq_rel",
+    "memory_order_seq_cst",
     "condition_variable",
     "this_thread",
     "ref",
     "cref",
 ]
+
+
+class memory_order(IntEnum):
+    """``std::memory_order``: the ordering an atomic operation asks for.
+
+    Python's atomic operations run under a lock, which gives every thread the strongest
+    ordering C++ has, so each order is accepted and the strongest is the one applied."""
+
+    relaxed = 0
+    consume = 1
+    acquire = 2
+    release = 3
+    acq_rel = 4
+    seq_cst = 5
+
+
+memory_order_relaxed = memory_order.relaxed
+memory_order_consume = memory_order.consume
+memory_order_acquire = memory_order.acquire
+memory_order_release = memory_order.release
+memory_order_acq_rel = memory_order.acq_rel
+memory_order_seq_cst = memory_order.seq_cst
 
 
 def ref(value: Any) -> Any:
@@ -180,10 +210,12 @@ class atomic:
         self._value = value
         self._lock = threading.Lock()
 
-    def load(self) -> Any:
+    def load(self, order: Any = None) -> Any:
+        del order
         return self._value
 
-    def store(self, value: Any) -> None:
+    def store(self, value: Any, order: Any = None) -> None:
+        del order
         with self._lock:
             self._value = value
 
@@ -192,7 +224,8 @@ class atomic:
         self.store(value)
         return value
 
-    def fetch_add(self, delta: Any) -> Any:
+    def fetch_add(self, delta: Any, order: Any = None) -> Any:
+        del order
         with self._lock:
             old = self._value
             self._value = old + delta

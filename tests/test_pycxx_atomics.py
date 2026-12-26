@@ -155,3 +155,43 @@ def test_the_aliased_atomic_exchanges_as_the_template_one_does(
     declared as the alias, and the exchange is what decides the entry it returns."""
     run_source(ALIASED, "aliased.cxx")
     assert capsys.readouterr().out == "1 1\n0 0\n0\n"
+
+
+ORDERS = r"""
+#include <atomic>
+#include <cstdio>
+int orders() {
+   std::atomic<int> a{1};
+   a.store(4, std::memory_order_release);
+   int old = a.fetch_add(1, std::memory_order_acq_rel);
+   int now = a.load(std::memory_order_acquire);
+   a.store(a.load(std::memory_order_relaxed), std::memory_order_seq_cst);
+   printf("%d %d %d %d %d %d\n", old, now, a.load(), (int)std::memory_order_relaxed,
+          (int)std::memory_order_consume, (int)std::memory_order_seq_cst);
+   return 0;
+}
+"""
+
+
+def test_atomic_memory_orders_are_named_and_accepted_by_the_runtime(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """C++ passes a memory order to ``load``, ``store`` and ``fetch_add`` by name.
+
+    Python's atomic operations run under a lock, which gives the strongest ordering, so
+    each name is accepted and the value changed whole."""
+    assert run_source(ORDERS, "orders.cxx") == 0
+    assert capsys.readouterr().out == "4 5 5 0 1 5\n"
+
+
+def test_the_std_atomic_a_host_makes_accepts_memory_orders() -> None:
+    from pycxx.std.containers import std
+
+    orders = (std.memory_order_relaxed, std.memory_order_consume,
+              std.memory_order_acquire, std.memory_order_release,
+              std.memory_order_acq_rel, std.memory_order_seq_cst)  # fmt: skip
+    assert tuple(order.value for order in orders) == (0, 1, 2, 3, 4, 5)
+    a = atomic_type("int")(3)
+    assert a.store(4, std.memory_order_release) is None
+    assert a.fetch_add(2, std.memory_order_acq_rel) == 4
+    assert a.load(std.memory_order_acquire) == 6
