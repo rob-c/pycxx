@@ -59,11 +59,22 @@ def test_a_string_object_of_known_type_is_joined_where_it_is_translated() -> Non
 
 
 def test_what_the_translation_cannot_type_is_joined_when_it_runs() -> None:
+    source = (
+        "#include <map>\n#include <string>\n"
+        "auto f(std::map<std::string, std::string> m) { return m[\"k\"] + '/'; }"
+    )
+    element = translate(source, "f.C")
+    assert "char_joined(m['k'], ord('/'))" in element
+    leading = translate(source.replace("m[\"k\"] + '/'", "'#' + m[\"k\"]"), "f.C")
+    assert "char_joined(ord('#'), m['k'])" in leading
+
+
+def test_a_vectors_element_type_is_known_so_a_character_is_written_as_text() -> None:
     source = "#include <vector>\nauto f(std::vector<std::string> v) { return v[0] + '/'; }"
     element = translate(source, "f.C")
-    assert "char_joined(v[0], ord('/'))" in element
+    assert "v[0] + cstr(ord('/'))" in element and "char_joined" not in element
     leading = translate(source.replace("v[0] + '/'", "'#' + v[1]"), "f.C")
-    assert "char_joined(ord('#'), v[1])" in leading
+    assert "cstr(ord('#')) + v[1]" in leading and "char_joined" not in leading
 
 
 def test_numbers_and_pointers_are_added_as_they_were() -> None:

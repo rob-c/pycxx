@@ -17,14 +17,31 @@ through a ``const`` span would not have compiled in C++ either.
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Iterator as Iterator
 from typing import Any as Any
+
+from .cells import ItemRef
 
 __all__ = ["span"]
 
 
+def _distance(first: Any, last: Any) -> int:
+    """How many elements the two-pointer constructor ``span(first, last)`` spans.
+
+    Two ``ItemRef``s into one container - what ``&(v[0]) + i`` gives for a ``std::vector`` -
+    differ by their keys; two tails of one array view differ by their lengths.
+    """
+    if isinstance(first, ItemRef) and isinstance(last, ItemRef):
+        return int(last.key) - int(first.key)
+    return len(first) - len(last)
+
+
 class span:
     """``count`` elements starting at what ``data`` indexes; all of it if ``count`` is absent.
+
+    A ``count`` that is a pointer rather than a number is the second of C++'s two-pointer
+    constructor - ``span(first, last)`` - so the span runs from ``data`` up to it.
 
     ``std::span<double> s;`` is a legal C++ declaration of an empty span, so a
     span made from nothing is empty rather than an error.
@@ -34,7 +51,12 @@ class span:
 
     def __init__(self, data: Any = None, count: Any = None) -> None:
         self._data = [] if data is None else data
-        self._size = len(self._data) if count is None else int(count)
+        if count is None:
+            self._size = len(self._data)
+        elif hasattr(count, "__index__") and not isinstance(count, ItemRef):
+            self._size = operator.index(count)
+        else:
+            self._size = _distance(self._data, count)
 
     @classmethod
     def __class_getitem__(cls, element: Any) -> type[span]:

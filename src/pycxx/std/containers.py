@@ -363,7 +363,7 @@ def _class_type(given: type) -> Any:
         return np.dtype(given)
     if _OPAQUE.get(given.__name__) is given:
         return given
-    if issubclass(given, (string, _CharPointer, _Container)):
+    if issubclass(given, (string, _CharPointer, _Container, _span.span)):
         return given
     if issubclass(given, str):
         return string
@@ -2934,9 +2934,15 @@ def _valarray_class(kind: Any) -> type:
     return type(name, (_Valarray,), {"__slots__": (), **members})
 
 
+def _span_class(kind: Any) -> type:
+    """The class ``std::span<kind>`` is: the one span, whichever element it views."""
+    return _Span
+
+
 TEMPLATES: dict[str, _Template] = {
     "vector": _Template("vector", 1, _vector_class),
     "valarray": _Template("valarray", 1, _valarray_class),
+    "span": _Template("span", 1, _span_class),
     "map": _Template("map", 2, _map_class),
     "pair": _Template("pair", 2, _pair_class),
     "set": _Template("set", 1, _set_class),
@@ -2959,7 +2965,7 @@ TEMPLATES: dict[str, _Template] = {
 
 #: The template heads whose product is a container - one that holds elements to iterate -
 #: against a wrapper that merely has a type parameter, ``complex`` or ``atomic``.
-_CONTAINER_HEADS = frozenset(TEMPLATES) - {"atomic", "complex"}
+_CONTAINER_HEADS = frozenset(TEMPLATES) - {"atomic", "complex", "span"}
 
 
 def _count(first: Any, last: Any, value: Any) -> int:

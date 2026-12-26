@@ -490,6 +490,12 @@ class Inference(EmitterBase):
             return CType("char")
         if inner.is_array or inner.is_pointer:
             return inner.element()
+        if inner.name in ("std::vector", "vector") and len(inner.args) == 1:
+            # ``v[i]`` of a vector is one of its elements, so ``&v[i]`` is a pointer into it
+            # and ``&v[i] + n`` moves along the vector rather than adding to the element.
+            held = inner.args[0]
+            if isinstance(held, CType):
+                return held
         return self.reader_element(inner, "array")
 
     def text_answer(self, node: Expr) -> bool:

@@ -22,6 +22,8 @@ from typing import Any as Any
 
 import numpy as np
 
+from .cells import ItemRef
+
 __all__ = [
     "CharBuffer",
     "put_char",
@@ -128,6 +130,8 @@ def pointer_diff(later: Any, earlier: Any) -> int:
     where it points. Anything else (text, a cell, an object) is no array to measure in, and is
     refused."""
     later, earlier = _from_pointer(later), _from_pointer(earlier)
+    if isinstance(later, ItemRef) and isinstance(earlier, ItemRef):
+        return _items_apart(later, earlier)
     if not (isinstance(later, np.ndarray) and isinstance(earlier, np.ndarray)):
         raise TypeError(
             "the distance between two pointers is measured here only within one array of "
@@ -137,6 +141,16 @@ def pointer_diff(later: Any, earlier: Any) -> int:
         raise ValueError("the distance between two pointers into different arrays, which C "
                          "leaves undefined")  # fmt: skip
     return (_address(later) - _address(earlier)) // later.itemsize
+
+
+def _items_apart(later: ItemRef, earlier: ItemRef) -> int:
+    """How many elements apart two pointers into one container are - the difference of the
+    elements they are at, which is what a vector's ``&v[0] + n`` counts in."""
+    if later.container is not earlier.container:
+        raise ValueError(
+            "the distance between two pointers into different arrays, which C leaves undefined"
+        )
+    return int(later.key) - int(earlier.key)
 
 
 def _from_pointer(where: Any) -> Any:
@@ -275,6 +289,10 @@ def pointer_moved(pointer: Any, by: Any) -> Any:
     so these are made with their own, and can be moved back among the elements.
     """
     count = int(by)
+    if isinstance(pointer, ItemRef) and not pointer._in_memory():
+        # A pointer into a container that is not an array - a vector's element - keeps its
+        # container and moves its key, so it still points at the element it was moved to.
+        return ItemRef(pointer.container, pointer.key + count)
     if not isinstance(pointer, np.ndarray) or 0 <= count < len(pointer):
         return pointer[count:]
     whole, stride = _memory(pointer), pointer.strides[0]
@@ -295,6 +313,8 @@ def pointer_order(left: Any, right: Any) -> int:
     """
     if isinstance(left, np.ndarray) and isinstance(right, np.ndarray):
         return _address(left) - _address(right)
+    if isinstance(left, ItemRef) and isinstance(right, ItemRef):
+        return int(left.key) - int(right.key)
     if isinstance(left, str) and isinstance(right, str) and (
         left.endswith(right) or right.endswith(left)
     ):  # fmt: skip
@@ -307,6 +327,8 @@ def same_pointer(left: Any, right: Any) -> bool:
     which is what comparing two arrays asks here - and otherwise as the two compare."""
     if isinstance(left, np.ndarray) and isinstance(right, np.ndarray):
         return _address(left) == _address(right)
+    if isinstance(left, ItemRef) and isinstance(right, ItemRef):
+        return left.container is right.container and left.key == right.key
     if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
         return False
     return bool(left is right or left == right)
