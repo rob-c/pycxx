@@ -18,6 +18,21 @@ def test_value_copy_preserves_raw_floating_payloads_and_independent_storage() ->
     assert not np.shares_memory(original, copied)
 
 
+def test_a_value_copy_asks_an_object_with_its_own_copy_constructor() -> None:
+    class Collection:
+        def __init__(self, members: list[int]) -> None:
+            self.members = members
+
+        def __value_copy__(self) -> Collection:
+            return Collection(list(self.members))
+
+    original = Collection([1, 2])
+    copied = valuecopy.value_copy(original)
+    assert copied is not original and copied.members == [1, 2]
+    copied.members.append(3)
+    assert original.members == [1, 2]
+
+
 def test_numeric_vector_values_keep_nan_payloads_signed_zero_and_independent_storage() -> None:
     bits = np.array([0x80000000, 0x7F800001, 0x7FC00042, 1], dtype="uint32")
     leaf = containers.std.vector["float"]

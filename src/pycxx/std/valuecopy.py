@@ -15,6 +15,9 @@ def value_copy(value: Any) -> Any:
         return value
     if isinstance(value, np.ndarray):
         return value.copy()
+    copier = getattr(value, "__value_copy__", None)
+    if copier is not None:
+        return copier()
     try:
         return copy.deepcopy(value)
     except Exception:
