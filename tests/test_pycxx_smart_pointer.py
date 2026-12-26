@@ -130,3 +130,26 @@ def test_a_pointer_cast_naming_another_pointer_answers_that_pointer(capsys) -> N
     """
     run_source(source, "p.C")
     assert capsys.readouterr().out == "1 1\n"
+
+
+def test_returning_a_unique_ptr_hands_over_the_object_it_held(capsys) -> None:
+    """``return p`` of a ``std::unique_ptr`` hands the stored object over; a deep copy would
+    leave the raw pointer taken before the return pointing at a discarded original."""
+    source = r"""
+    #include <memory>
+    #include <cstdio>
+    struct S { int v; S(int x) : v(x) {} };
+    S *kept = nullptr;
+    std::unique_ptr<S> make() {
+      std::unique_ptr<S> p(new S(5));
+      kept = p.get();
+      return p;
+    }
+    void p() {
+      auto held = make();
+      held->v = 7;
+      printf("%d %d\n", kept->v, held.get() == kept);
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "7 1\n"

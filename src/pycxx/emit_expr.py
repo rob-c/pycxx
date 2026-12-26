@@ -2218,7 +2218,9 @@ def _lvalue(node: Expr) -> bool:
 
 
 def _copy_store(ctype: CType, node: Expr, found: CType | None) -> bool:
-    if not ctype.is_class or ctype.pointer or ctype.reference or not _lvalue(node):
+    if ctype.is_smart or not ctype.is_class or ctype.pointer or ctype.reference:
+        return False
+    if not _lvalue(node):
         return False
     return found is not None and found.is_class and not found.pointer
 
