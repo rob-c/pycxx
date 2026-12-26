@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import types
 from dataclasses import replace
 
 from pycxx import CXX, run_source, translate, using
@@ -97,3 +98,49 @@ int prog() {
     python = translate(source, "prog.C", replace(CXX, vector="LabVec"))
     assert "Take__1(sqrt(v))" in python
     assert "Take__double(sqrt(4.0))" in python
+
+
+class _LabVec:
+    """A dialect's vector, made by ``LabVec<float>()``."""
+
+    def __class_getitem__(cls, item: object) -> object:
+        return lambda *args: cls()
+
+
+def test_a_common_type_call_deduces_the_common_type_of_scalars_and_keeps_const() -> None:
+    """A dialect's common-type call folds its arguments as C++'s ``std::common_type_t`` does,
+    and ``decltype`` of a ``const auto`` local keeps the declared const."""
+    dialect = replace(CXX, common_type_calls={"Fold": "auto"})
+    source = r"""
+#include <type_traits>
+int prog() {
+   float a = 1.0f;
+   const auto x = Fold(a, 0.0);
+   return 100 * (int)std::is_same_v<decltype(x), const double>
+        + (int)std::is_same_v<decltype(Fold(a, 0.0)), double>;
+}
+"""
+    namespace = types.SimpleNamespace(Fold=lambda a, b: a - b)
+    assert run_source(source, "prog.C", dialect=dialect, namespace=namespace) == 101
+
+
+def test_a_common_type_call_builds_a_vector_or_a_scalar_from_the_arguments() -> None:
+    """``auto`` returns the vector its argument is, with the common element type; ``scalar``
+    returns the common element type even when every argument is a vector."""
+    dialect = replace(
+        CXX,
+        templates=frozenset({"LabVec"}),
+        vector="LabVec",
+        vector_namespaces=frozenset({"Lab"}),
+        common_type_calls={"Fold": "auto", "Mass": "scalar"},
+    )
+    source = r"""
+#include <type_traits>
+int prog() {
+   LabVec<float> v;
+   return 10 * (int)std::is_same_v<decltype(Fold(v, 0.0)), LabVec<double>>
+        + (int)std::is_same_v<decltype(Mass(v, 0.0)), double>;
+}
+"""
+    namespace = types.SimpleNamespace(LabVec=_LabVec)
+    assert run_source(source, "prog.C", dialect=dialect, namespace=namespace) == 11

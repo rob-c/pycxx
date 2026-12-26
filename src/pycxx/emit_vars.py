@@ -351,6 +351,8 @@ class VariableEmitter(StmtEmitter):
         if ctype.reference and found.is_class:
             # An auto reference to a dereferenced object still aliases the pointee.
             return replace(found, reference=True, const=ctype.const or found.const)
+        if ctype.const and not found.dims:
+            return replace(found, const=True)
         return found.value() if not found.dims else found
 
     def folded(self, ctype: CType, where: Any) -> CType:
@@ -849,7 +851,10 @@ def _initialiser(decl: VarDecl) -> Expr | None:
     ``decltype(m) n;``, the variable ``m``, and for ``decltype(Event::id) n;`` the member."""
     ctype = decl.ctype
     if ctype.name == "decltype" and ctype.args:
-        return Name(decl.where, str(ctype.args[0]).split("::"))
+        arg = ctype.args[0]
+        if isinstance(arg, str):
+            return Name(decl.where, arg.split("::"))
+        return arg if isinstance(arg, Expr) else None
     return decl.init if decl.init is not None else (decl.args[0] if decl.args else None)
 
 

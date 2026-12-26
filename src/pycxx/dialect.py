@@ -208,6 +208,11 @@ class Dialect:
     out_parameters: Mapping[tuple[str, int], tuple[int, ...]] = field(default_factory=dict)
     #: The library's free functions' return types: ``Form`` gives a ``char *``.
     returns: Mapping[str, CType] = field(default_factory=dict)
+    #: The library's free functions whose result is the common type of their arguments, by
+    #: name: ``"auto"`` for a vector where any argument is one and a scalar otherwise,
+    #: ``"scalar"`` for a number whatever the arguments are, and ``"vector"`` for a vector
+    #: only (none for scalar arguments).
+    common_type_calls: Mapping[str, str] = field(default_factory=dict)
     #: Namespaces of numeric functions, each with its integer and its overloaded functions.
     numeric_namespaces: Mapping[str, tuple[frozenset[str], frozenset[str]]] = field(
         default_factory=dict

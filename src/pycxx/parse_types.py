@@ -128,6 +128,10 @@ def _member_chain(named: str, cursor: TypeParser) -> str:
 class TypeParser(Cursor):
     """The part of the parser that reads types."""
 
+    def expression(self) -> Any:
+        """A full expression, which :class:`~.parse_expr.ExprParser` provides."""
+        raise NotImplementedError
+
     #: The aliases in scope, innermost last - a function's own ``using`` ends with its block.
     alias_scopes: list[dict[str, CType]]
     #: The alias templates, ``template <class T> using V = std::vector<T>``: each one's
@@ -187,7 +191,8 @@ class TypeParser(Cursor):
     def _decltype(self) -> CType:
         """``decltype(...)``: a type to be worked out - of the variable named, ``decltype(m)``,
         or of a class's data member named through its class, ``decltype(Event::id)``, which
-        is kept by name; or of an initialiser, as ``auto``'s is.
+        is kept by name; or of an expression, ``decltype(DeltaPhi(0.f, 0.0))``, kept as the
+        expression so its result type is worked out where the call is known.
 
         A member named through the type it works out, ``decltype(h)::Value_t``, is kept by
         the one name it spells, since what it is is a member of a type nothing here knows
@@ -195,12 +200,18 @@ class TypeParser(Cursor):
         """
         self.take()
         self.expect("(")
+        start = self.at
         depth, words = 1, []
         while depth:
             depth += self.at_("(") - self.at_(")")
             words.append(self.take())
         named = _member_chain(_qualified_id(words[:-1]), self)
-        return CType("decltype", [named]) if named else CType("auto")
+        if named:
+            return CType("decltype", [named])
+        self.at = start
+        operand = self.expression()
+        self.expect(")")
+        return CType("decltype", [operand])
 
     def named_type(self, strict: bool) -> CType:
         """A type by name, ``Point`` or ``std::map<int, std::string>``, typedefs looked through."""

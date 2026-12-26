@@ -598,6 +598,9 @@ class Inference(EmitterBase):
 
     def _numeric_call(self, name: str, node: Call) -> CType | None:
         """The type of ``min``, ``max`` and ``abs`` - their arguments' - and the fixed ones."""
+        common = self._common_type_call(name, node)
+        if common is not None:
+            return common
         if name in ("min", "max") and len(node.args) == 2:
             return arithmetic_result(self.typeof(node.args[0]), self.typeof(node.args[1]))
         if name == "abs" and node.args:
@@ -607,6 +610,40 @@ class Inference(EmitterBase):
             return self._class_or_return(name, node)
         vector = self._elementwise_argument(node)
         return vector if vector is not None else found
+
+    def _common_type_call(self, name: str, node: Call) -> CType | None:
+        """The common type of a call's arguments, where the dialect says its result is one."""
+        mode = active().common_type_calls.get(name)
+        if mode is None or not node.args:
+            return None
+        kinds = [self.typeof(arg) for arg in node.args]
+        if any(kind is None for kind in kinds):
+            return None
+        elements: list[CType] = []
+        vector: CType | None = None
+        for kind in kinds:
+            assert kind is not None
+            if is_elementwise(kind):
+                vector = vector if vector is not None else kind
+                held = kind.args[0] if kind.args else None
+                if not isinstance(held, CType) or not held.scalar:
+                    return None
+                elements.append(held)
+            elif kind.scalar:
+                elements.append(kind)
+            else:
+                return None
+        common = elements[0]
+        for each in elements[1:]:
+            combined = arithmetic_result(common, each)
+            if combined is None:
+                return None
+            common = combined
+        if mode == "vector" or (mode == "auto" and vector is not None):
+            if vector is None:
+                return None
+            return CType(vector.name, [common])
+        return common if mode in ("scalar", "auto") else None
 
     def _elementwise_argument(self, node: Call) -> CType | None:
         """The vector type of a maths call given one - an RVec is returned element by element."""

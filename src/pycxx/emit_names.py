@@ -414,9 +414,17 @@ class NameEmitter(Inference):
         """A type trait of types all known here - not a parameter of a template being written
         for every use - as the constant it is."""
         args = [*(node.targs or []), *(node.scope_targs or [])]
-        if any(self.generic_type(arg) for arg in args if isinstance(arg, CType)):
+        worked = [self.worked_out(arg) if isinstance(arg, CType) else arg for arg in args]
+        if any(self.generic_type(arg) for arg in worked if isinstance(arg, CType)):
             return None
-        return trait(node, self.program)
+        own = worked[: len(node.targs or [])]
+        scoped = worked[len(own):]
+        asked = replace(
+            node,
+            targs=own if node.targs else None,
+            scope_targs=scoped if node.scope_targs else None,
+        )
+        return trait(asked, self.program)
 
     def generic_type(self, arg: CType) -> bool:
         """Does a type name a parameter of a template being written generically?"""
@@ -648,7 +656,18 @@ class NameEmitter(Inference):
         with - ``MakeField<decltype(Event::id)>`` is given the member's type, not a word to
         guess from. One naming nothing the macro declares is ``auto``, as before."""
         if ctype.name == "decltype" and ctype.args:
-            found = self.typeof(Name(Where("<decltype>", 0), str(ctype.args[0]).split("::")))
+            arg = ctype.args[0]
+            if isinstance(arg, CType):
+                return self.worked_out(arg)
+            if isinstance(arg, str):
+                named = Name(Where("<decltype>", 0), arg.split("::"))
+                if len(named.parts) == 1:
+                    symbol = self.symbol(named)
+                    if symbol is not None and symbol.ctype is not None:
+                        return symbol.ctype
+                found = self.typeof(named)
+            else:
+                found = self.typeof(arg)
             return found if found is not None else CType("auto")
         if not ctype.args:
             return ctype
