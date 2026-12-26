@@ -17,13 +17,25 @@ through a ``const`` span would not have compiled in C++ either.
 
 from __future__ import annotations
 
-import operator
 from collections.abc import Iterator as Iterator
 from typing import Any as Any
 
 from .cells import ItemRef
 
 __all__ = ["span"]
+
+
+def _is_count(count: Any) -> bool:
+    """Is ``count`` a number of elements rather than the end pointer of C++'s two-pointer
+    constructor?
+
+    A number of any spelling a macro gave it - an ``int``, a ``float`` or a NumPy integer -
+    counts elements; an ``ItemRef`` (``&(v[0]) + i``) is a pointer even though it answers
+    ``__index__`` as the element it points at, and a moved array view is a tail to measure.
+    """
+    return not isinstance(count, ItemRef) and (
+        isinstance(count, (int, float)) or hasattr(count, "__index__")
+    )
 
 
 def _distance(first: Any, last: Any) -> int:
@@ -53,8 +65,8 @@ class span:
         self._data = [] if data is None else data
         if count is None:
             self._size = len(self._data)
-        elif hasattr(count, "__index__") and not isinstance(count, ItemRef):
-            self._size = operator.index(count)
+        elif _is_count(count):
+            self._size = int(count)
         else:
             self._size = _distance(self._data, count)
 

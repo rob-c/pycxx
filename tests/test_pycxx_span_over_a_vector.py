@@ -83,3 +83,8 @@ def test_a_span_of_two_vector_pointers_spans_the_elements_between() -> None:
     part[0] = 9.0
     assert values[1] == 9.0
     assert list(containers.std.span["int"](range(4)[1:], range(4)[3:])) == [1, 2]
+
+
+def test_a_count_given_as_a_float_is_still_a_count() -> None:
+    view = containers.std.span["double"]([1.0, 2.0, 3.0], float(2))
+    assert view.size() == 2 and list(view) == [1.0, 2.0]
