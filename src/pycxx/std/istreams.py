@@ -14,6 +14,7 @@ text held in one place can break what it reads.
 
 from __future__ import annotations
 
+import copy
 import re
 from pathlib import Path as Path
 from typing import Any as Any
@@ -21,8 +22,8 @@ from typing import Any as Any
 from .cerrno import failed
 from .streams import IOSTATE, Manipulator
 
-__all__ = ["istream", "ifstream", "istringstream", "stream_after", "extracted", "find_if",
-           "quoted_extract", "stream_rest"]  # fmt: skip
+__all__ = ["istream", "ifstream", "istringstream", "istream_iterator", "stream_after",
+           "extracted", "find_if", "quoted_extract", "stream_rest"]  # fmt: skip
 #: The whitespace ``>>`` reads through, which the sentry C++'s extraction
 #: constructs skips before a value: the blank characters ``<cctype>`` names.
 BLANKS = re.compile(r"\s*")
@@ -221,6 +222,67 @@ class istringstream(istream):
             self._text, self._at, self._failed, self._eof = f"{text}", 0, False, False
             return ""
         return self._text
+
+
+class istream_iterator:
+    """``std::istream_iterator<T>``: a stream's values read with ``>>``, until its end.
+
+    A constructed iterator reads its first value at once, as C++'s does, so two
+    default iterators are equal and an exhausted one equals either. ``it += 1``
+    reads the next value; the last successfully read value stays until the read
+    after it fails, which puts the iterator at the end.
+    """
+
+    #: The target type each value is extracted as, set by a class using the template.
+    _ctype: str = "std::string"
+
+    def __init__(self, stream: Any = None) -> None:
+        self._stream = stream
+        self._value: Any = None
+        self._end = stream is None
+        if stream is not None:
+            self._read()
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type[istream_iterator]:
+        return type(cls.__name__, (cls,), {"_ctype": str(kind)})
+
+    def _read(self) -> None:
+        """Read the next value, or mark the iterator at its end when none is left."""
+        value = self._stream.extract(self._ctype)
+        if self._stream.failed:
+            self._end = True
+            return
+        self._value = value
+
+    def __deref__(self) -> Any:
+        """``*it``: the value most recently read."""
+        return self._value
+
+    def __iadd__(self, step: int) -> istream_iterator:
+        """``++it`` and ``it += n``: read ``step`` more values."""
+        for _ in range(int(step)):
+            if not self._end:
+                self._read()
+        return self
+
+    def __add__(self, step: int) -> istream_iterator:
+        """``it + n``: a copy of this iterator advanced ``n`` values."""
+        after = copy.copy(self)
+        return after.__iadd__(step)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, istream_iterator):
+            return NotImplemented
+        if self._end or other._end:
+            return self._end and other._end
+        return self._stream is other._stream and self._value == other._value
+
+    def __ne__(self, other: object) -> bool:
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
+
+    __hash__ = None  # type: ignore[assignment]
 
 
 def line_of(stream: Any, delimiter: Any = "\n") -> str:

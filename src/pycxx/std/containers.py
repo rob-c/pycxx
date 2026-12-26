@@ -1543,10 +1543,35 @@ def _apart(first: Any, last: Any) -> int:
     return int((ends[1] - ends[0]) // first.strides[0])
 
 
+def _stream_range(first: Any, last: Any) -> list[Any] | None:
+    """The values between two ``istream_iterator`` s, or None for any other pair."""
+    if not (isinstance(first, _istreams.istream_iterator)
+            and isinstance(last, _istreams.istream_iterator)):
+        return None
+    values: list[Any] = []
+    at = first
+    while at != last:
+        values.append(at.__deref__())
+        at += 1
+    return values
+
+
 def _ranged(first: Any, rest: Sequence[Any]) -> Any:
     """What a vector is made of: ``first``, or the elements from iterator ``first`` up to
     iterator ``rest[0]`` of the same vector - C++'s ``vector(begin, end)``, which an array's
     ``vector(a, a + 3)`` is too."""
+    if (
+        not rest
+        and isinstance(first, (list, tuple))
+        and len(first) == 2
+        and isinstance(first[0], _istreams.istream_iterator)
+        and isinstance(first[1], _istreams.istream_iterator)
+    ):
+        first, rest = first[0], (first[1],)
+    if rest:
+        streamed = _stream_range(first, rest[0])
+        if streamed is not None:
+            return streamed
     if rest and isinstance(first, np.ndarray) and isinstance(rest[0], np.ndarray):
         return first[: _apart(first, rest[0])]
     if not (rest and isinstance(first, _VectorIterator) and isinstance(rest[0], _VectorIterator)):
@@ -3662,6 +3687,7 @@ class _Namespace:
     istream = _istreams.istream
     ifstream = _istreams.ifstream
     istringstream = _istreams.istringstream
+    istream_iterator = _istreams.istream_iterator
     #: ``std::experimental`` and ``std::chrono_literals``: namespaces whose members a
     #: macro names - ``std::experimental::simd``, ``using namespace std::chrono_literals``.
     experimental = _stdlib.experimental
