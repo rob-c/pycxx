@@ -439,3 +439,22 @@ def test_a_host_may_write_a_do_loop_its_own_way() -> None:
     with using(replace(Dialect(), do_loop=once)):
         made = translate(source)
     assert "    again = False\n" in made and "n -= 1" not in made and "n += 1" in made
+
+
+def test_a_dialect_can_mark_the_objects_new_builds() -> None:
+    source = "struct S {};\nvoid f() { S *p = new S(); }"
+    plain = translate(source, "t.C")
+    marked = translate(source, "t.C", dialect=replace(Dialect(), new_wrapper="heap_object"))
+    assert "heap_object(S())" not in plain
+    assert "p = heap_object(S())" in marked
+
+
+def test_an_assignment_expression_is_worth_the_object_it_filled() -> None:
+    dialect = replace(
+        Dialect(),
+        assigned_pattern=re.compile(r"^S$"),
+        class_pattern=re.compile(r"^S$"),
+    )
+    source = "struct S {};\nvoid f(S& s) { S *p = new S(s = 3); }"
+    written = translate(source, "t.C", dialect=dialect)
+    assert "(assign_into(s, 3), s)[1]" in written

@@ -256,6 +256,9 @@ class Dialect:
     string_methods: Mapping[str, Callable[[str, list[str]], str]] = field(default_factory=dict)
     #: The classes whose objects do something as their scope ends.
     guards: frozenset[str] = frozenset()
+    #: The runtime function a value built by ``new`` is passed through - ``heap_object(T(args))`` -
+    #: for a host whose objects record whether C++ built them on the heap, or empty for none.
+    new_wrapper: str = ""
     #: The classes whose value does something as the statement that made it ends, asked with the
     #: name the class is spelled with: the method that does it, or ``None``. C++ destroys a
     #: temporary at the ``;``, and a result wrapper nobody looked at throws there over the error

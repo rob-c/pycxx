@@ -1472,13 +1472,23 @@ class ExprEmitter(NameEmitter):
             return numeric
         listed = self._container_list_assignment(node)
         if listed is not None:
-            return listed
+            return self._assignment_value(node, listed, result)
         if isinstance(target, Call):
             return self.call_assignment(node, result)
         kept = self._kept_object_assignment(node) if node.op == "=" else None
-        if kept is not None or not self._held_through(target):
+        if kept is not None:
+            return self._assignment_value(node, kept, result)
+        if not self._held_through(target):
             return kept
         return self.store_expression(target, self.assigned_value(node))[0]
+
+    def _assignment_value(self, node: Assign, call: str, result: bool) -> str:
+        """What an assignment is worth: the target object, as a class ``operator=`` returns it."""
+        if result and isinstance(node.target, Name):
+            ctype = self.typeof(node.target)
+            if ctype is not None and not _is_atomic(ctype):
+                return f"({call}, {self.value(node.target)})[1]"
+        return call
 
     def _kept_object_assignment(self, node: Assign) -> str | None:
         """``a = v`` of an object that takes the value and goes on being itself, if it is one."""
@@ -1890,7 +1900,9 @@ class ExprEmitter(NameEmitter):
             first = node.args[0] if node.args else None
             initial = self.store(ctype, first) if first is not None else zero(ctype)
             return f"Cell({initial}, {ctype.name!r})", P.POSTFIX
-        return f"{self.class_expr(ctype)}({args})", P.POSTFIX
+        call = f"{self.class_expr(ctype)}({args})"
+        wrapper = active().new_wrapper
+        return (f"{wrapper}({call})" if wrapper else call), P.POSTFIX
 
     def _placed(self, node: New) -> str:
         """``new (where) T(args)``: a ``T`` built and put where the pointer designates.
