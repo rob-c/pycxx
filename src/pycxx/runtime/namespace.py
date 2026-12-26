@@ -35,6 +35,7 @@ __all__ = [
     "open_namespace",
     "refused_by",
     "use_namespace",
+    "namespace_member",
 ]
 
 #: What a library's namespace answers a name it has not got with: this runtime's
@@ -229,6 +230,25 @@ def use_namespace(host: Any, dotted: str) -> None:
     """What a translation's ``using namespace A::B;`` runs: the host looks in ``A.B`` too."""
     if isinstance(host, HostNamespace):
         host.use(dotted)
+
+
+_MISSING = object()
+
+
+def namespace_member(host: Any, path: str, name: str) -> Any:
+    """A name a source used unqualified inside namespace ``path``, as C++'s lookup finds it.
+
+    A declaration an earlier ``ProcessLine`` kept in that namespace lives in the interpreter's
+    namespace object (``DECLARED["ns"]``, reached as ``host.ns``), never as a flat host name;
+    a library name the source did not declare is the host's own (``gROOT``, ``cout``), and a
+    namespace object that does not exist yet falls back to the host too."""
+    space = host
+    for part in path.split("."):
+        space = getattr(space, part, _MISSING)
+        if space is _MISSING:
+            return getattr(host, name)
+    found = getattr(space, name, _MISSING)
+    return getattr(host, name) if found is _MISSING else found
 
 
 def _member(namespace: Any, dotted: str) -> Any:

@@ -561,7 +561,22 @@ class NameEmitter(Inference):
             # the host has under the qualified one: ``_1`` of ``std::placeholders``.
             return self.host_name(used) + self.targs(node.targs), P.POSTFIX
         found = dialect.associated.get(name, name)
+        if found == name:
+            within = self._enclosing_namespace()
+            if within:
+                return (
+                    f"namespace_member({dialect.host}, {'.'.join(within)!r}, {name!r})"
+                    + self.targs(node.targs)
+                ), P.POSTFIX
         return self.host_name(found.split("::")) + self.targs(node.targs), P.POSTFIX
+
+    def _enclosing_namespace(self) -> tuple[str, ...]:
+        """The namespaces of the class or function being written, outermost first."""
+        if self.scope.klass is not None:
+            info = self.program.classes.get(self.scope.klass)
+            return info.decl.namespace if info is not None else ()
+        function = self.scope.function
+        return tuple(getattr(function, "namespace", ())) if function is not None else ()
 
     def _used_parts(self, name: str) -> list[str] | None:
         """The qualified parts of ``name`` where a ``using`` of the standard's brings it in:

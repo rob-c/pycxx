@@ -33,6 +33,7 @@ from .cstdio import __all__ as _cstdio
 from .istreams import *  # noqa: F403
 from .istreams import __all__ as _istreams
 from .namespace import CXX as CXX
+from .namespace import namespace_member as namespace_member
 from .namespace import open_namespace as open_namespace
 from .namespace import use_namespace as use_namespace
 from .objects import *  # noqa: F403
@@ -79,6 +80,7 @@ LIBRARY = [
     *_unistd,
     "open_namespace",
     "use_namespace",
+    "namespace_member",
 ]
 
 __all__ = ["CXX", *LIBRARY]

@@ -17,7 +17,7 @@ import pytest
 
 from pycxx import run_source, translate
 from pycxx.dialect import Dialect
-from pycxx.runtime.namespace import CXX, DECLARED, open_namespace
+from pycxx.runtime.namespace import CXX, DECLARED, namespace_member, open_namespace
 
 
 def test_a_class_inside_a_namespace_is_that_namespace_s_in_the_layout() -> None:
@@ -271,3 +271,44 @@ def test_a_qualified_call_names_the_namespace_s_function_and_never_the_member() 
         call=False,
     )
     assert names["Holder"]().Run() == 7
+
+
+def test_a_name_an_earlier_line_declared_in_a_namespace_is_found_there_unqualified() -> None:
+    """A class member inside ``Lib::Deep`` naming a variable that only the host's namespace
+    has is looked up in that namespace first - the declaration an earlier ``ProcessLine``
+    kept in ``DECLARED["issue_15511"]["constructors"]``, never a flat host name."""
+    lib = Dialect(name="lib", host_namespace="Lib")
+    source = (
+        "namespace Lib {\nnamespace Deep {\n"
+        "struct Holder { int Get() { return value; } };\n}\n}\n"
+        "int use() { Lib::Deep::Holder h; return h.Get(); }\n"
+    )
+    python = translate(source, "use.C", dialect=lib)
+    assert "namespace_member(CXX, 'Lib.Deep', 'value')" in python
+    host = SimpleNamespace(Lib=SimpleNamespace(Deep=SimpleNamespace(value=7)))
+    assert run_source(source, "use.C", dialect=lib, namespace=host) == 7
+
+
+def test_a_namespace_function_finds_the_namespaces_names_and_falls_back_to_the_host() -> None:
+    """A free function inside a namespace looks in that namespace too, and a name the
+    namespace does not have is still the host's own - ``gROOT`` or ``cout``."""
+    lib = Dialect(name="lib", host_namespace="Lib")
+    source = (
+        "namespace Lib {\nnamespace Deep {\n"
+        "int Get() { return value; }\n"
+        "int Other() { return outside; }\n"
+        "}\n}\n"
+        "int use() { return Lib::Deep::Get() + Lib::Deep::Other(); }\n"
+    )
+    python = translate(source, "use.C", dialect=lib)
+    assert python.count("namespace_member(CXX, 'Lib.Deep', 'value')") == 1
+    assert python.count("namespace_member(CXX, 'Lib.Deep', 'outside')") == 1
+    host = SimpleNamespace(Lib=SimpleNamespace(Deep=SimpleNamespace(value=7)), outside=3)
+    assert run_source(source, "use.C", dialect=lib, namespace=host) == 10
+
+
+def test_namespace_member_answers_the_namespaces_name_or_the_hosts_own() -> None:
+    host = SimpleNamespace(outside=3, A=SimpleNamespace(B=SimpleNamespace(inside=7)))
+    assert namespace_member(host, "A.B", "inside") == 7
+    assert namespace_member(host, "A.B", "outside") == 3
+    assert namespace_member(host, "Missing.Path", "outside") == 3
