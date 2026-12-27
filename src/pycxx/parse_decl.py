@@ -734,8 +734,12 @@ class Parser(StmtParser):
                 pass
             decl.declarators = self.declarators(Specifiers(CType(name), set()))
         # An unnamed struct or union member has no name to declare a type by, and its
-        # fields are the enclosing class's storage rather than a class of their own.
-        decl.anonymous = unnamed and not typedef and not decl.declarators
+        # fields are the enclosing class's storage rather than a class of their own.  At
+        # file or block scope the same declaration has no enclosing class to belong to.
+        if unnamed and not typedef and not decl.declarators:
+            if not self.classes:
+                raise self.refuse(f"an unnamed {kind}, which has no name to make a Python class of")
+            decl.anonymous = True
         self.expect(";")
         return decl
 

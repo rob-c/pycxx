@@ -9,7 +9,9 @@ enclosing class's storage, at the offsets the Itanium ABI gives them.
 
 from __future__ import annotations
 
-from pycxx import run_source, translate
+import pytest
+
+from pycxx import Refusal, run_source, translate
 
 #: A class with a private anonymous struct and union, a private enumerator and const members.
 ANONYMOUS = r"""
@@ -112,3 +114,8 @@ def test_a_lambda_container_parameter_builds_rows_of_the_programs_class() -> Non
     text = translate(source, "t.C")
     assert "[Item(*item) if isinstance(item, list) else item for item in v]" in text
     assert run_source(source, "t.C") == 5
+
+
+def test_an_unnamed_struct_without_variables_at_file_scope_is_refused() -> None:
+    with pytest.raises(Refusal, match="an unnamed struct, which has no name"):
+        translate("struct { int a; };", "t.C")
