@@ -721,3 +721,20 @@ def test_a_vector_of_smart_pointers_unwraps_one_braced_collection_of_them() -> N
     assert held[0] is first and held[1] is second
     nested = containers.std.vector["std::vector<int>"]([[1, 2]])
     assert len(nested) == 1 and list(nested[0]) == [1, 2]
+
+
+def test_a_set_or_map_erases_a_range_through_iterators() -> None:
+    """C++ erases through a set's or map's iterator, answering an iterator at what followed."""
+    std = containers.std
+    numbers: Any = std.set["int"]([1, 2, 3, 4])
+    after = numbers.erase(numbers.begin(), numbers.end())
+    assert list(numbers) == [] and after == numbers.end()
+    first = std.set["int"]([1, 2, 3])
+    following = first.erase(first.begin())
+    assert list(first) == [2, 3] and following == first.begin()
+    mapping: Any = std.map["int", "int"]({1: 1, 2: 2, 3: 3})
+    stopped = mapping.erase(mapping.begin(), mapping.end())
+    assert mapping.items() == [] and stopped == mapping.end()
+    kept: Any = std.multiset["int"]([1, 2, 3])
+    middle = kept.erase(kept.begin() + 1, kept.end())
+    assert list(kept) == [1] and middle == kept.end()

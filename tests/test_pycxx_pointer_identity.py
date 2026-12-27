@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from pycxx import run_source, translate
-from pycxx.std.cells import address_at, same_address
+from pycxx.std.cells import address_at, address_order, same_address
 
 #: What clang 17 prints of the same program, which is a container's data pointer against
 #: another's and against its own.
@@ -57,6 +57,8 @@ def test_an_object_compared_with_itself_is_its_own_address() -> None:
     assert same_address(one, one) is True
     assert same_address(one, other) is False
     assert same_address(one, None) is False
+    assert address_order(one, one) == 0
+    assert address_order(one, other) == -address_order(other, one)
 
 
 #: What clang 17 prints of this program: the object's address, then the member the pointer
@@ -108,3 +110,24 @@ def test_a_pointer_member_is_stepped_where_it_is_as_an_expression(capsys) -> Non
     """
     run_source(source, "steps.cxx")
     assert capsys.readouterr().out == "abc bc\n"
+
+
+def test_two_pointers_to_objects_are_ordered_by_address(capsys) -> None:
+    """``this < &c``: two pointers to objects, which C++ compares by address. Left to
+    Python's ``<`` it called the class's own ``operator<`` again, endlessly."""
+    source = r"""
+    struct Hit {
+       int a;
+       bool operator<(const Hit &c) const { return this < &c; }
+    };
+    void f() {
+       Hit a, b;
+       Hit *p = &a, *q = &b;
+       printf("%d %d %d %d\n", (int)(a < b), (int)(b < a), (int)(p < q), (int)(p > q));
+    }
+    """
+    python = translate(source, "f.cxx")
+    assert "address_order(self, c) < 0" in python
+    run_source(source, "f.cxx")
+    out = capsys.readouterr().out
+    assert out in ("1 0 1 0\n", "0 1 0 1\n")

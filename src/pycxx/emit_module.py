@@ -17,9 +17,11 @@ from typing import Any as Any
 
 from .ctype import CType as CType
 from .dialect import active as active
+from .emit_expr import zero as zero
 from .emit_funcs import noted as noted
 from .emit_templates import TemplateEmitter as TemplateEmitter
 from .emit_vars import addressable as addressable
+from .emit_vars import cell_type as cell_type
 from .emit_vars import sized as sized
 from .freeops import written_type as written_type
 from .nodes import ClassDecl as ClassDecl
@@ -73,6 +75,7 @@ class Translator(TemplateEmitter):
         self._emitted: set[str] = set()
         self._pending = []
         self.module_statics = []
+        self._predeclared_cells: set[str] = set()
         #: How deep :meth:`top` is: a class's nested types are written by it too.
         self._depth = 0
         #: The Python name of the function running the macro runs, once known.
@@ -97,6 +100,7 @@ class Translator(TemplateEmitter):
         self.predeclare()
         self._usings()
         self._openings()
+        self._predeclare_values()
         for index, decl in enumerate(self.program.order):
             self._instances(index)
             self.top(decl)
@@ -163,6 +167,41 @@ class Translator(TemplateEmitter):
         for name, var in self.program.globals.items():
             cell = name in cells and addressable(var.ctype)
             add(Symbol(name, "global", self._global_python(name, var), var.ctype, cell=cell))
+
+    def _predeclare_values(self) -> None:
+        """Give every namespace-scope variable its zero value before any code runs.
+
+        C++ zero-initialises static storage before dynamic initialisation, so a
+        constructor that runs earlier may read or write a variable declared
+        below it. Binding the names here, in declaration order, keeps the
+        module's order for destroying objects at exit while letting a global
+        stand in for one whose constructor has yet to run.
+        """
+        for name, var in self.program.globals.items():
+            if id(var) in self.program.class_statics or self._defined_elsewhere(var):
+                continue
+            symbol = self.lookup(name)
+            if symbol is None or symbol.kind != "global":
+                continue
+            ctype = var.ctype
+            if ctype.is_auto or ctype.reference or ctype.dims:
+                continue
+            value = self._zero_value(ctype)
+            if symbol.cell:
+                self.out.line(f"{symbol.py} = Cell({value}{cell_type(ctype)})", var.where)
+                self._predeclared_cells.add(symbol.py)
+            else:
+                self.out.line(f"{symbol.py} = {value}", var.where)
+
+    def _zero_value(self, ctype: CType) -> str:
+        """What a namespace-scope variable of ``ctype`` holds before its initialiser."""
+        if ctype.is_string:
+            return "''"
+        if ctype.callable:
+            return "None"
+        if ctype.pointer or ctype.is_smart or ctype.scalar or ctype.is_bool or ctype.floating:
+            return zero(ctype)
+        return "Unconstructed()"
 
     def _global_python(self, name: str, var: VarDecl) -> str:
         """What a namespace-scope variable is called in Python.
@@ -232,7 +271,11 @@ class Translator(TemplateEmitter):
             assert symbol is not None
             ctype = sized(self.declared_type(var), var)
             symbol.ctype = ctype
-            self.write_variable(symbol, self.initial(var, ctype), var)
+            value = self.initial(var, ctype)
+            if symbol.py in self._predeclared_cells:
+                self.out.line(f"{symbol.py}.value = {value}", var.where)
+            else:
+                self.write_variable(symbol, value, var)
 
     def _defined_elsewhere(self, var: VarDecl) -> bool:
         """``extern T x;`` gives no storage: the definition does, here or in another file.

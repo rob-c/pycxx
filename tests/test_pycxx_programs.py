@@ -268,6 +268,43 @@ def test_a_static_worked_out_from_another_static_reads_the_bodys_own_name() -> N
     assert run_source(STATIC_FROM_STATIC, "statics.cxx") == 75
 
 
+#: An early global constructor reads a later object's field and a later scalar, as ROOT's
+#: ``TBench.cxx`` updates ``hitCount.count`` from ``THit::THit()`` before ``hitCount`` is built.
+FORWARD_GLOBALS = r"""
+#include <cstdio>
+
+struct Counter {
+   int count;
+   Counter() : count(0) {}
+};
+
+struct Early {
+   Early() {
+      later.count += 1;
+      later.count += 2;
+      printf("early %d %d\n", later.count, later_number);
+   }
+};
+
+Early early;
+Counter later;
+int later_number = 7;
+
+int main() {
+   printf("main %d %d\n", later.count, later_number);
+   return 0;
+}
+"""
+
+
+def test_a_global_constructor_reads_globals_declared_below_it(
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """Static storage is zero-initialised before dynamic initialisation; the later object is
+    only built at its declaration, after the early constructor has seen its zero fields."""
+    run_source(FORWARD_GLOBALS, "main.cxx")
+    assert capsys.readouterr().out == "early 3 0\nmain 0 7\n"
+
+
 def test_a_program_that_defines_nothing_to_start_it_by_says_so(tmp_path: Path) -> None:
     path = tmp_path / "library.cxx"
     path.write_text("int helper() { return 3; }\n", encoding="utf-8")

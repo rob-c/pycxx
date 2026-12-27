@@ -1823,10 +1823,18 @@ class _Map(_Container):
             raise IndexError(f"{key!r} is not a key of this {self.__cpp_name__}")
         return self._items[self._key(key)]
 
-    def erase(self, target: Any) -> Any:
-        """``erase(key)``: whether the key was there. ``erase(it)``: the pair at the iterator
-        taken out, and an iterator at the pair that followed it - the form a loop erasing
-        as it goes writes, and the reason ``erase`` answers a map's own iterator back."""
+    def erase(self, target: Any, last: Any = None) -> Any:
+        """``erase(key)``: whether the key was there. ``erase(it)`` or ``erase(first, last)``:
+        the pair or range taken out, and an iterator at the pair that followed it - the form
+        a loop erasing as it goes writes, and the reason ``erase`` answers a map's own
+        iterator back."""
+        if last is not None:
+            keys = self.keys()
+            start = target._position if isinstance(target, _MapIterator) else int(target)
+            stop = last._position if isinstance(last, _MapIterator) else int(last)
+            for key in keys[start:stop]:
+                self._items.pop(key, None)
+            return _MapIterator(self, min(start, len(self)))
         if isinstance(target, _MapIterator):
             key = target._key()
             at = target._position
@@ -2128,8 +2136,22 @@ class _Set(_Container):
             return
         self._items.add(kept)
 
-    def erase(self, value: Any) -> int:
-        """``erase(value)``: how many were taken out - one, or none if it was not there."""
+    def erase(self, target: Any, last: Any = None) -> Any:
+        """``erase(value)``: how many were taken out - one, or none if it was not there;
+        ``erase(it)`` or ``erase(first, last)``: an iterator at the element after the removed
+        position or range, as C++'s set erases through an iterator."""
+        if isinstance(target, _SetIterator) or last is not None:
+            order = self._ordered()
+            start = target._position if isinstance(target, _SetIterator) else int(target)
+            stop = start + 1 if last is None else (
+                last._position if isinstance(last, _SetIterator) else int(last))  # fmt: skip
+            for value in order[start:stop]:
+                self._erase_one(value)
+            return _SetIterator(self, start)
+        return self._erase_one(target)
+
+    def _erase_one(self, value: Any) -> int:
+        """``erase(value)`` of one element: how many were taken out - one, or none."""
         found = int(value in self)
         if isinstance(self._items, _OrderedKeys):
             self._items.discard(self._value(value))
@@ -2233,7 +2255,7 @@ class _ObjectSet(_Set):
         if self._at(held) is None:
             self._items.append(held)
 
-    def erase(self, value: Any) -> int:
+    def _erase_one(self, value: Any) -> int:
         """``erase(value)``: whether it was there, taken out - one entry, as a set holds one."""
         at = self._at(value)
         if at is None:
@@ -2319,7 +2341,7 @@ class _ObjectMultiset(_ObjectSet):
         at = self._at(value)
         return 0 if at is None else self._counts[at]
 
-    def erase(self, value: Any) -> int:
+    def _erase_one(self, value: Any) -> int:
         """``erase(value)``: how many copies were taken out - every one of them, as C++ does."""
         at = self._at(value)
         if at is None:
@@ -2402,7 +2424,7 @@ class _Multiset(_Set):
             found = _held(self.kind, found)
         self._counts[found] = self._counts.get(found, 0) + 1
 
-    def erase(self, value: Any) -> int:
+    def _erase_one(self, value: Any) -> int:
         """``erase(value)``: every copy of it taken out, and how many there were."""
         found = int(self.count(value))
         self._counts.pop(self._value(value), None)

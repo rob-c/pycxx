@@ -121,6 +121,7 @@ __all__ = [
     "Overloaded",
     "delete",
     "construct_at",
+    "Unconstructed",
     "construct_into",
     "construct_array_into",
     "reset_pointer",
@@ -425,6 +426,28 @@ def char_joined(left: Any, right: Any) -> Any:
     if isinstance(left, _CHARS) and isinstance(right, _TEXTS):
         return chr(left) + right
     return left + right
+
+
+class Unconstructed:
+    """The storage of a namespace-scope object before its constructor has run.
+
+    C++ zero-initialises static storage before any dynamic initialisation, so
+    a constructor that runs earlier may read or write a global declared below
+    it. A field read before the object is built is zero; a write is kept until
+    the real object replaces this stand-in at its declaration.
+    """
+
+    __slots__ = ("_fields",)
+
+    def __init__(self) -> None:
+        object.__setattr__(self, "_fields", {})
+
+    def __getattr__(self, name: str) -> Any:
+        fields = object.__getattribute__(self, "_fields")
+        return fields.get(name, 0)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        object.__getattribute__(self, "_fields")[name] = value
 
 
 def default_filled(made: Any, default: Any) -> Any:

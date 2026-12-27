@@ -753,6 +753,9 @@ class ExprEmitter(NameEmitter):
         if node.op in ("==", "!=") and self._addresses_compared(left, right):
             same = f"same_address({self.value(left)}, {self.value(right)})"
             return (same if node.op == "==" else f"not {same}"), P.COMPARE
+        if node.op in ("<", ">", "<=", ">=") and self._addresses_compared(left, right):
+            both = f"({self.value(left)}, {self.value(right)})"
+            return f"address_order{both} {node.op} 0", P.COMPARE
         if node.op in ("==", "!="):
             kept = self._casts_compared(left, right)
             if kept is not None:

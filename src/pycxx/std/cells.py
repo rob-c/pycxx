@@ -27,8 +27,9 @@ from typing import Any as Any
 import numpy as np
 
 __all__ = ["Cell", "Static", "ItemRef", "AttrRef", "address_of", "address_at", "same_address",
-           "pointer_at", "integer_cast", "byte_offset", "ObjectAddress", "pointer_now", "load",
-           "store", "Dangling", "is_holding", "number_bytes", "byte_of", "set_byte"]
+           "address_order", "pointer_at", "integer_cast", "byte_offset", "ObjectAddress",
+           "pointer_now", "load", "store", "Dangling", "is_holding", "number_bytes", "byte_of",
+           "set_byte"]
 
 
 def _alone(value: Any, dtype: Any, copy: bool | None) -> np.ndarray[Any, Any]:
@@ -364,6 +365,11 @@ def address_at(value: Any) -> int:
 def same_address(left: Any, right: Any) -> bool:
     """``p == q`` of two pointers: is the address each names the other's?"""
     return address_at(left) == address_at(right)
+
+
+def address_order(left: Any, right: Any) -> int:
+    """``p < q`` of two pointers to objects: of the addresses each names, as C++ compares them."""
+    return address_at(left) - address_at(right)
 
 
 class Dangling:
