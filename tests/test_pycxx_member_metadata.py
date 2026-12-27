@@ -149,3 +149,17 @@ def test_cxx_method_meta_carries_access_defaults_variadic_and_template_parameter
     ) in text
     assert "_cxx_uses_ = ((('B', 'f'), 'public'),)" in text
     assert "_cxx_template_ = (['OUTER', 'Args'], [None, None], [False, True])" in text
+
+
+def test_cxx_bases_carries_each_bases_access() -> None:
+    """``_cxx_bases_`` records the qualified base name and the access it is inherited with."""
+    source = r"""
+    namespace N { struct Base { int a; }; }
+    struct Pub : public N::Base { int p; };
+    struct Prot : protected N::Base { int q; };
+    struct Priv : private N::Base { int r; };
+    """
+    text = translate(source, "t.C")
+    assert "_cxx_bases_ = (('N::Base', 'public'),)" in text
+    assert "_cxx_bases_ = (('N::Base', 'protected'),)" in text
+    assert "_cxx_bases_ = (('N::Base', 'private'),)" in text

@@ -733,7 +733,7 @@ class Parser(StmtParser):
         self.types.add(name)
         specialises = self.template_args() if self.at_("<") else None
         self.accept("final")
-        bases = self._bases() if self.accept(":") else []
+        bases = self._bases("private" if kind == "class" else "public") if self.accept(":") else []
         decl = ClassDecl(where, name, kind, bases, self._members(name, kind == "class"))
         decl.specialises, decl.aligned = specialises, aligned
         if typedef:
@@ -790,14 +790,15 @@ class Parser(StmtParser):
             if not self.accept(","):
                 return
 
-    def _bases(self) -> list[Base]:
+    def _bases(self, default: str) -> list[Base]:
         bases: list[Base] = []
         while True:
             where = self.where
-            access = "private"
+            access = default
             while self.at_("public", "private", "protected", "virtual"):
                 word = self.take().text
-                access = access if word == "virtual" else word
+                if word != "virtual":
+                    access = word
             bases.append(Base(where, self.named_type(False), access))
             if not self.accept(","):
                 return bases

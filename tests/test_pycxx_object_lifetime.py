@@ -452,3 +452,35 @@ def test_dereferencing_a_new_array_copies_its_first_element(capsys) -> None:
         "p.C",
     )
     assert capsys.readouterr().out == "1 0 1\n"
+
+
+def test_a_using_constructor_forwards_arguments_and_initialises_fields():
+    """``using Base::Base`` gives the derived class an ``__init__`` that calls its base."""
+    source = r"""
+    struct Base { int x; Base(int v) { x = v; } };
+    struct Derived : Base { using Base::Base; int y = 5; };
+    """
+    module = run_source(source, "using.cxx", call=False)
+    made = module["Derived"](7)
+    assert (made.x, made.y) == (7, 5)
+    python = translate(source, "using.cxx")
+    assert "_cxx_bases_ = (('Base', 'public'),)" in python
+    assert "Base.__init__(self, v)" in python
+
+
+def test_a_destructor_destroys_members_and_bases_after_its_body():
+    """``_destruct`` runs the class's own destructor body, then its fields and bases once."""
+    source = r"""
+    struct Part { static int gone; ~Part() { ++gone; } };
+    int Part::gone = 0;
+    struct Base { static int gone; ~Base() { ++gone; } };
+    int Base::gone = 0;
+    struct Derived : Base { Part part; int plain; ~Derived() {} };
+    """
+    module = run_source(source, "destroy.cxx", call=False)
+    made = module["Derived"]()
+    assert (module["Part"].gone, module["Base"].gone) == (0, 0)
+    made._destruct()
+    assert (module["Part"].gone, module["Base"].gone) == (1, 1)
+    made._destruct()
+    assert (module["Part"].gone, module["Base"].gone) == (1, 1)

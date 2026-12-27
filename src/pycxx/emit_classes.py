@@ -217,6 +217,18 @@ class ClassEmitter(FunctionEmitter):
         values = _enumerators(self._lineage(info))
         self.out.line(
             f"_cxx_layout_ = {_layout(info, spellings, self.program, values)!r}", info.decl.where)
+        bases = tuple(
+            (
+                spellings.get(
+                    base.ctype.name,
+                    self.program.qualified_as(base.ctype.name, info.decl.namespace),
+                ),
+                base.access,
+            )
+            for base in info.decl.bases
+        )
+        if bases:
+            self.out.line(f"_cxx_bases_ = {bases!r}", info.decl.where)
         self.out.line(
             f"_cxx_offsets_ = {member_offsets(info, self.program)!r}", info.decl.where
         )
@@ -363,7 +375,8 @@ class ClassEmitter(FunctionEmitter):
     def _constructors(self, info: ClassInfo) -> None:
         ctors = [f for f in info.methods.get(info.name, []) if f.kind == "constructor"]
         defined = [func for func in ctors if func.body is not None]
-        if not defined:
+        inherited = self._inherited_constructors(info)
+        if not defined and not inherited:
             self._default_init(info, aggregate=not ctors and not info.decl.bases)
             return
         # ``T() = default;`` beside one with a body is a constructor to choose like any other,
@@ -373,8 +386,69 @@ class ClassEmitter(FunctionEmitter):
             for func in ctors
             if func.special == "default" and not func.params
         ]
+        inherited_bases = {id(func): base for base, func in inherited}
+        defined += [func for _, func in inherited]
         self.out.blank()
-        self.overloaded("__init__", "__init__", defined, self._constructor(info), method=True)
+
+        def write(func: Function, py: str) -> None:
+            base = inherited_bases.get(id(func))
+            if base is not None:
+                self._inherited_constructor(info, base, func, py)
+            else:
+                self._constructor(info)(func, py)
+
+        self.overloaded("__init__", "__init__", defined, write, method=True)
+
+    def _inherited_constructors(self, info: ClassInfo) -> list[tuple[Any, Function]]:
+        """The base constructors a ``using Base::Base;`` makes this class's own.
+
+        Copy and move constructors stay the compiler's, as C++ keeps them out of inherited
+        constructors; a constructor with another default parameter is not one of them.
+        """
+        found: list[tuple[Any, Function]] = []
+        seen: set[int] = set()
+        for use in info.uses:
+            parts = list(use.parts)
+            if len(parts) < 2 or parts[-1].rsplit("::", 1)[-1] != parts[-2].rsplit("::", 1)[-1]:
+                continue
+            wanted = "::".join(parts[:-1])
+            for base in info.decl.bases:
+                name = base.ctype.name
+                if name != wanted and name.rsplit("::", 1)[-1] != wanted.rsplit("::", 1)[-1]:
+                    continue
+                other = self._class_below(name)
+                if other is None:
+                    continue
+                for func in other.methods.get(other.name, []):
+                    if func.kind != "constructor" or func.body is None or id(func) in seen:
+                        continue
+                    if _copy_or_move_constructor(func, other.name):
+                        continue
+                    seen.add(id(func))
+                    found.append((base, func))
+        return found
+
+    def _inherited_constructor(
+        self, info: ClassInfo, base: Any, func: Function, py: str
+    ) -> None:
+        """A constructor forwarding its arguments to the base it was inherited from."""
+        synthetic = dataclasses.replace(func, body=Block(func.where, []), name=info.name)
+        names = [param.name or f"arg{index}" for index, param in enumerate(func.params)]
+
+        def prologue() -> None:
+            symbols = [self.lookup(name) for name in names]
+            forwarded = [
+                symbol.py if symbol else name
+                for symbol, name in zip(symbols, names, strict=True)
+            ]
+            args = ", ".join(["self", *forwarded])
+            self.out.line(f"{self._base(base.ctype)}.__init__({args})", func.where)
+            for var in info.fields.values():
+                self.out.line(
+                    f"self.{member_name(var.name)} = {self.field_value(var, {})}", var.where
+                )
+
+        self.function(synthetic, py, method=True, prologue=prologue)
 
     def _constructor(self, info: ClassInfo) -> Callable[[Function, str], None]:
         """How each constructor of ``info`` is written: as it is, or - a member template, whose
@@ -459,23 +533,41 @@ class ClassEmitter(FunctionEmitter):
         for func in funcs:
             named.setdefault(self._method_name(func), []).append(func)
         for py, group in named.items():
-            self._method_set(name, py, group, derived=bool(info.decl.bases))
+            self._method_set(info, name, py, group, derived=bool(info.decl.bases))
 
     def _method_set(
-        self, name: str, py: str, funcs: list[Function], *, derived: bool = False
+        self,
+        info: ClassInfo,
+        name: str,
+        py: str,
+        funcs: list[Function],
+        *,
+        derived: bool = False,
     ) -> None:
         static = funcs[0].static
         self.out.blank()
         decorator = "@staticmethod" if static and len(funcs) == 1 else None
 
-        once = self._destroyed_once if py == "_destruct" else None
-
         def prologue_for(func: Function) -> Callable[[], None] | None:
-            if once is not None:
-                return once
             return self._comparison_guard(py, func) if derived else None
 
+        def write_destructor() -> None:
+            self.function(
+                funcs[0],
+                "_cxx_destroy_own",
+                method=True,
+                epilogue=lambda: self._destroy_members(info),
+            )
+            self.out.blank()
+            self.out.line("def _destruct(self):", funcs[0].where)
+            with self.out.indented():
+                self._destroyed_once()
+                self.out.line("self._cxx_destroy_own()")
+
         def write() -> None:
+            if py == "_destruct":
+                write_destructor()
+                return
             self.overloaded(
                 name,
                 py,
@@ -486,7 +578,7 @@ class ClassEmitter(FunctionEmitter):
                     method=not static,
                     decorator=decorator,
                     prologue=prologue_for(func),
-                    epilogue=self._releases(func) if py != "_destruct" else None,
+                    epilogue=self._releases(func),
                 ),
                 method=not static,
                 static=static,
@@ -507,6 +599,28 @@ class ClassEmitter(FunctionEmitter):
         with self.out.indented():
             self.out.line("return")
         self.out.line("self._cxx_destroyed = True")
+
+    def _destroy_members(self, info: ClassInfo) -> None:
+        """Destroy the members and bases after a destructor's body, as C++ does."""
+        for var in info.fields.values():
+            own = member_name(var.name)
+            self.out.line(f"_cxx_member = getattr(self, {own!r}, None)", var.where)
+            self.out.line("if _cxx_member is not None and hasattr(_cxx_member, '_destruct'):")
+            with self.out.indented():
+                self.out.line("_cxx_member._destruct()")
+        for base in info.decl.bases:
+            other = self._class_below(base.ctype.name)
+            if other is None:
+                continue
+            if any(func.body is not None for func in other.methods.get("~" + other.name, [])):
+                self.out.line(f"{self._base(base.ctype)}._cxx_destroy_own(self)", base.where)
+
+    def _class_below(self, name: str) -> ClassInfo | None:
+        """The ClassInfo a written base type names, qualified or by its last component."""
+        found = self.program.classes.get(name)
+        if found is None:
+            found = self.program.classes.get(name.rsplit("::", 1)[-1])
+        return found
 
     def _comparison_guard(self, py: str, func: Function) -> Callable[[], None] | None:
         """Return ``NotImplemented`` when a class comparison gets an incompatible operand."""
@@ -861,6 +975,17 @@ def _using_through(
         if found is not None:
             return found
     return None
+
+
+def _copy_or_move_constructor(func: Function, base_name: str) -> bool:
+    """Whether ``func`` is the base's copy or move constructor, which using never inherits."""
+    if len(func.params) != 1:
+        return False
+    param = func.params[0]
+    if not param.ctype.reference or param.ctype.pointer:
+        return False
+    value = param.ctype.value()
+    return value.name.rsplit("::", 1)[-1] == base_name.rsplit("::", 1)[-1]
 
 
 def _lineage_info(info: ClassInfo, program: Program, seen: set[int]):
