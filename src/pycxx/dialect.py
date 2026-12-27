@@ -239,6 +239,9 @@ class Dialect:
     refilling: frozenset[str] = frozenset()
     #: The classes of the variables those methods change with no address given at all.
     refilled: frozenset[str] = frozenset()
+    #: The classes whose ``operator>>`` reads its right operand through a reference, as a
+    #: stream's extraction does: a ``TBuffer`` fills the variable it is handed.
+    extracting_classes: frozenset[str] = frozenset()
     #: The string classes a C string stored into one is converted to.
     string_classes: frozenset[str] = frozenset()
     #: The library's classes a C string builds, and a parameter of one takes as its argument:

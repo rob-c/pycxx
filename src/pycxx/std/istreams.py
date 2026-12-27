@@ -350,6 +350,9 @@ def extracted(stream: Any, current: Any, ctype: str) -> Any:
     if isinstance(current, Manipulator):
         current.apply(stream)
         return current
+    extract = getattr(stream, "extract_for", None)
+    if extract is not None:
+        return extract(ctype, current)
     if stream.failed or stream.eof():
         stream.setstate(IOSTATE["failbit"])
         return current

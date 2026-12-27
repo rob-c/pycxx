@@ -631,6 +631,9 @@ class StmtEmitter(CallEmitter):
             if self._held_through(target):
                 self.out.line(self.store_expression(target, read)[0], expr.where)
             else:
+                symbol = self.symbol(target) if isinstance(target, Name) else None
+                if symbol is not None:
+                    self.assigned(symbol)
                 self.out.line(f"{self.value(target)} = {read}", expr.where)
         return True
 

@@ -86,3 +86,14 @@ def test_ios_base_answers_the_format_flags_and_the_state_bits() -> None:
     assert streams.ios_base.basefield == (
         streams.ios_base.dec | streams.ios_base.oct | streams.ios_base.hex
     )
+
+
+def test_a_stream_that_extracts_through_its_target_gets_the_first_say() -> None:
+    """A buffer-like stream may fill its target itself - ``TBuffer >> x`` - and answers
+    the value rather than reading text out of the stream."""
+
+    class Buffer:
+        def extract_for(self, ctype: str, current: int) -> int:
+            return current + len(ctype)
+
+    assert istreams.extracted(Buffer(), 4, "int") == 7

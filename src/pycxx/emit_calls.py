@@ -2117,7 +2117,7 @@ def _streambuf(node: Expr) -> Expr | None:
 
 #: ``std::string``'s members, as the Python over a ``str`` that does what each does.
 STRING_METHODS: dict[str, Callable[[str, list[str]], str]] = {
-    "c_str": lambda obj, args: obj,
+    "c_str": lambda obj, args: f"cstr({obj})",
     "data": lambda obj, args: obj,
     "size": lambda obj, args: f"len({obj})",
     "capacity": lambda obj, args: f"capacity({obj})",

@@ -97,3 +97,25 @@ def test_a_string_reached_through_a_pointer_is_changed_where_its_cell_is() -> No
     }
     """
     assert run_source(source, "cleared.cxx") == 2
+
+
+def test_c_str_of_a_set_element_is_python_text() -> None:
+    """A ``std::set<std::string>`` keeps its elements as mutable ``std::string`` objects, so
+    ``name.c_str()`` must convert the element to a Python ``str`` rather than hand the
+    wrapper to a function expecting C text - the form a translated macro passes to a host
+    method that asks for ``const char *``."""
+    from types import SimpleNamespace
+
+    source = r"""
+    #include <set>
+    #include <string>
+    void p() {
+       std::set<std::string> names;
+       names.insert("alpha");
+       for (const auto &name : names) Check(name.c_str());
+    }
+    """
+    seen: list[tuple[str, str]] = []
+    host = SimpleNamespace(Check=lambda text: seen.append((type(text).__name__, text)))
+    run_source(source, "p.C", namespace=host)
+    assert seen == [("str", "alpha")]

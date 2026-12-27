@@ -966,7 +966,11 @@ class ExprEmitter(NameEmitter):
         found = self.typeof(root)
         if isinstance(root, Name) and root.parts[0] == "std" and root.last in ("cout", "cerr"):
             return True
-        return found is not None and "stream" in found.name
+        if found is None:
+            return False
+        if node.op == ">>" and found.name.split("::")[-1] in active().extracting_classes:
+            return True
+        return "stream" in found.name
 
     def _shift(self, node: Binary) -> Out:
         if node.op == ">>":

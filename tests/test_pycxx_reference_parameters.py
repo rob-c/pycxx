@@ -150,7 +150,7 @@ def test_an_rvalue_reference_parameter_is_the_value_and_never_a_cell(capsys) -> 
     }
     """
     python = translate(source, "r.C")
-    assert "def take(name):\n    printf('%s\\n', name)" in python
+    assert "def take(name):\n    printf('%s\\n', cstr(name))" in python
     assert "name.value += '!'" in python
     run_source(source, "r.C")
     assert capsys.readouterr().out == "hi!\nhi!\n"

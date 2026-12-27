@@ -345,3 +345,17 @@ def test_member_getline_writes_the_line_into_the_char_buffer() -> None:
     assert stream.getline(second, 80) is stream and str(second) == "beta"
     assert first[5] == 0  # the NUL that ends the C string, one behind its letters
     assert not stream.fail() and not stream.eof()  # the last delimiter was found, not the end
+
+
+def test_a_buffer_class_in_the_dialect_extracts_through_its_target() -> None:
+    """``b >> p`` on a dialect's buffer class is an extraction: it fills ``p`` and a
+    global target is rebound rather than assigned as a local."""
+    from dataclasses import replace
+
+    from pycxx import Dialect, translate
+
+    dialect = replace(Dialect(), extracting_classes=frozenset({"LabBuf"}))
+    source = "struct LabBuf {};\nint p = 0;\nvoid f() { LabBuf b; b >> p; }\n"
+    made = translate(source, "buffer.C", dialect)
+    assert "global p\n" in made
+    assert "p = extracted(b, p, 'int')" in made
