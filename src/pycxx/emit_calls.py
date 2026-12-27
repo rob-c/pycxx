@@ -1731,19 +1731,22 @@ class CallEmitter(ExprEmitter):
         return f"{name} := {self.value(target.args[0])}[{at}].value"
 
     def _tie_assignment(self, func: Name, target: Call, value: str) -> str:
-        """``std::tie(a, b) = pair``: the names take their parts. The callee is handed a
-        cell in each declared name's place and the name takes the cell's value back once
-        the call has run - the one way Python can hand a callee a place to write, and the
-        same idiom the text writers and the atomic exchanges use. A name the program did
-        not declare (``std::ignore``) goes as it is."""
+        """``std::tie(a, b) = pair``: the targets take their parts. The callee is handed a
+        cell in each plain name's place and the name takes the cell's value back once the call
+        has run - the one way Python can hand a callee a place to write, and the same idiom
+        the text writers and the atomic exchanges use. A member of an object cannot be a
+        walrus target, so its :class:`~.std.cells.AttrRef` writes the member itself.
+        A name the program did not declare (``std::ignore``) goes as it is."""
         cells, given_back = [], []
         for index, arg in enumerate(target.args):
             held = f"tie_{index}"
-            if isinstance(arg, Name) and self.symbol(arg) is not None:
+            name = self.local_name(arg) if isinstance(arg, Name) else None
+            if name is not None:
                 cells.append(f"{held} := Cell({self.value(arg)})")
-                given_back.append(f"{self.value(arg)} := {held}.value")
-            else:
-                cells.append(self.value(arg))
+                given_back.append(f"{name} := {held}.value")
+                continue
+            reference = self._name_reference(arg) if isinstance(arg, Name) else None
+            cells.append(reference if reference is not None else self.value(arg))
         call = f"assign_call({self.at(func, P.POSTFIX)}, ({', '.join(cells)}), {value})"
         return f"written_after({call}, {', '.join(given_back)})" if given_back else call
 

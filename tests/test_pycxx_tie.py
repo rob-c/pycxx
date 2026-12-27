@@ -25,6 +25,30 @@ def test_tie_distributes_a_pair_into_declared_names(capsys) -> None:
     assert capsys.readouterr().out == "7 8 0\n8 9\n"
 
 
+def test_tie_writes_a_member_through_its_reference_not_a_walrus(capsys) -> None:
+    """A member is not a walrus target, so ``std::tie(a, b)`` inside a method hands the
+    callee an ``AttrRef`` for each member and the member is written in place."""
+    source = r"""
+    #include <tuple>
+    #include <utility>
+    #include <cstdio>
+    struct S {
+       int a = 0;
+       int b = 0;
+       void fill() {
+          std::tie(a, b) = std::make_pair(4, 5);
+       }
+    };
+    void p() {
+       S s;
+       s.fill();
+       printf("%d %d\n", s.a, s.b);
+    }
+    """
+    run_source(source, "p.C")
+    assert capsys.readouterr().out == "4 5\n"
+
+
 def test_forward_as_tuple_gathers_the_arguments_of_the_call(capsys) -> None:
     """``std::forward_as_tuple(x, d)`` is the tuple of the arguments, which ``std::get``
     reads back - the gather of the call it is handed to."""
