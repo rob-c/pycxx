@@ -176,6 +176,9 @@ def _operated(op: str, left: CType | None, right: CType | None) -> CType | None:
     """What an arithmetic, shift or pointer ``left op right`` is."""
     if op in ("<<", ">>"):
         return arithmetic_result(left, INT) if left is not None and left.scalar else left
+    if op == "-" and left is not None and right is not None:
+        if (left.is_pointer or left.is_array) and (right.is_pointer or right.is_array):
+            return CType(STD_TYPEDEFS.get("ptrdiff_t", "long"))
     if op in ("+", "-") and left is not None and (left.is_pointer or left.is_array):
         return left
     return arithmetic_result(left, right)

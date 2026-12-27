@@ -173,7 +173,8 @@ class FunctionEmitter(VariableEmitter):
         name a macro's class inherits: the list is built as the class is defined, where
         there is no ``self`` to ask, and C++ reads the default in the class's own scope.
         """
-        return not self._constant(param.default) or _mentions(default, "self")
+        return (not self._constant(param.default) or _mentions(default, "self")
+                or self.generic_type(param.ctype))  # fmt: skip
 
     def _constant(self, node: Expr | None) -> bool:
         """Is a default the same at every call: a literal, or a name of a constant?"""

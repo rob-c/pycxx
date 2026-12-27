@@ -538,7 +538,30 @@ class CallEmitter(ExprEmitter):
         named = self.own_class(CType("::".join(node.func.parts)))
         return named is not None and named == self.own_class(ctype)
 
+    def _decltype_call(self, func: Name, node: Call) -> Out | None:
+        """``decltype(T() - T())()`` of an instantiated template: the type the expression has.
+
+        A class template's ``using Delta_t = decltype(T() - T())`` is substituted for the
+        instance's argument as a name the runtime has not got; the call builds a ``double`` or an
+        ``int``, as the resolved type's own default does. A type still depending on an
+        uninstantiated parameter is left to the stand-in's refusal.
+        """
+        if len(func.parts) != 1 or func.parts[0] != "decltype" or not func.targs:
+            return None
+        resolved = self.worked_out(CType("decltype", list(func.targs)))
+        if resolved.name in ("decltype", "auto"):
+            return None
+        if not node.args and (resolved.scalar or resolved.pointer):
+            return zero(resolved), P.ATOM
+        if len(node.args) == 1 and (resolved.scalar or resolved.pointer):
+            return self.store(resolved, node.args[0]), P.POSTFIX
+        built = self.constructor_arguments(resolved, node.args)
+        return f"{self.class_expr(resolved)}({built})", P.POSTFIX
+
     def named_call(self, func: Name, node: Call) -> Out:
+        declared = self._decltype_call(func, node)
+        if declared is not None:
+            return declared
         symbol = self.symbol(func)
         instance = self._instance_call(func, node, symbol)
         if instance is not None:

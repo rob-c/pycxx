@@ -34,6 +34,7 @@ from .nodes import Member as Member
 from .nodes import Name as Name
 from .nodes import Param as Param
 from .nodes import Return as Return
+from .nodes import Typedef as Typedef
 from .nodes import Unary as Unary
 from .nodes import UsingDecl as UsingDecl
 from .nodes import VarDecl as VarDecl
@@ -308,9 +309,15 @@ class ClassEmitter(FunctionEmitter):
         for name, var in info.statics.items():
             scope.add(Symbol(name, "static", member_name(name), self.declared_type(var)))
 
+    def _dependent_aliases(self, info: ClassInfo) -> set[str]:
+        """The template's own aliases whose type names a template parameter."""
+        return {member.name for member in info.decl.members
+                if isinstance(member, Typedef) and self.generic_type(member.ctype)}
+
     def _enumerators_and_statics(self, info: ClassInfo) -> None:
         """An enumerator's line and a static member's initialiser, in the order the class
         declares them - which is the order C++ needs, a static naming only what came before."""
+        dependent_aliases = self._dependent_aliases(info)
         for enum in _scoped_enums(info.decl):  # written before the class: its name here too
             own = python_name(str(enum.name))
             self.out.line(f"{own} = {own}", enum.where)
@@ -322,6 +329,13 @@ class ClassEmitter(FunctionEmitter):
             ctype = self.declared_type(var)
             initial = self.initial(var, ctype)
             found = _UNRESOLVED.match(initial)
+            tail = ctype.name.split("::")[-1] if ctype is not None else ""
+            dependent = (ctype is None or self.generic_type(ctype)
+                         or tail in dependent_aliases)
+            if found is None and dependent and info.decl.template:
+                parameter = info.decl.template[0]
+                initial = (f"unresolved_static({member_name(name)!r}, 'a dependent type', "
+                           f"{parameter!r})")
             if found is not None:
                 # A static of the stand-in whose value is the size of a template parameter: the
                 # class body runs its members' initialisers when it is made, so the refusing
@@ -801,9 +815,10 @@ class ClassEmitter(FunctionEmitter):
         return chosen
 
 
-def _unchanging(ctype: CType) -> bool:
-    """Is a variable of this type a constant itself - not a pointer to one, which may move?"""
-    return ctype.const and not ctype.pointer
+def _unchanging(ctype: CType | None) -> bool:
+    """Is a variable of this type a constant itself - not a pointer to one, which may move?
+    A type the translation cannot name is not known to be constant, so it stays writable."""
+    return ctype is not None and ctype.const and not ctype.pointer
 
 
 def _scoped_enums(decl: ClassDecl) -> list[EnumDecl]:

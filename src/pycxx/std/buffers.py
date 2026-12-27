@@ -22,7 +22,7 @@ from typing import Any as Any
 
 import numpy as np
 
-from .cells import ItemRef
+from .cells import ItemRef, is_holding
 
 __all__ = [
     "CharBuffer",
@@ -128,7 +128,9 @@ def pointer_diff(later: Any, earlier: Any) -> int:
     they are. A pointer at one element of an array - ``auto pos = buffer; pos += 3`` - is
     measured as well: it is the array from its own element on, so the distance is counted from
     where it points. Anything else (text, a cell, an object) is no array to measure in, and is
-    refused."""
+    refused - except one cell against itself, the distance between a place and itself, zero."""
+    if later is earlier and is_holding(later):
+        return 0
     later, earlier = _from_pointer(later), _from_pointer(earlier)
     if isinstance(later, ItemRef) and isinstance(earlier, ItemRef):
         return _items_apart(later, earlier)

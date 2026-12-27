@@ -466,7 +466,17 @@ class NameEmitter(Inference):
         """Does a type name a parameter of a template being written generically?"""
         if {arg.name, arg.name.split("::")[0]} & self.template_names:
             return True
-        return any(self.generic_type(inner) for inner in arg.args if isinstance(inner, CType))
+        for inner in (*arg.args, *arg.scope_args):
+            if isinstance(inner, CType):
+                if self.generic_type(inner):
+                    return True
+                continue
+            from .program import walk
+
+            if any(isinstance(node, Name) and node.last in self.template_names
+                   for node in walk(inner)):
+                return True
+        return False
 
     #: Template parameter names in scope, in a template written for every use.
     template_names: set[str]
