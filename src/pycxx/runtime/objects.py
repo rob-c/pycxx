@@ -172,6 +172,7 @@ __all__ = [
     "INTEGRAL",
     "REAL",
     "AN_OBJECT",
+    "require_concrete",
     "uninstantiated",
     "typeid_unresolved",
     "sizeof_unresolved",
@@ -453,6 +454,27 @@ def sizeof_value(value: Any) -> int:
         "sizeof of a value the translation could not type, which at run is neither a real "
         "nor a NumPy scalar; write the type out or pass a typed value instead"
     )
+
+
+def require_concrete(obj: Any) -> None:
+    """Refuse an instance of a C++ class that still leaves a pure virtual member unimplemented.
+
+    A Python subclass that supplies the member is concrete, as a C++ derived class that
+    overrides it is; the walk reads the `_cxx_pure_` and `_cxx_methods_` markers the class
+    generator emits, and a name in a Python subclass's own dictionary counts as an override.
+    """
+    missing: set[str] = set()
+    for klass in reversed(type(obj).__mro__):
+        own = set(klass.__dict__.get("_cxx_pure_", ()))
+        missing |= own
+        for row in klass.__dict__.get("_cxx_methods_", ()):
+            if row[0] not in own:
+                missing.discard(row[0])
+        for name in list(missing):
+            if name in klass.__dict__ and name not in own:
+                missing.discard(name)
+    if missing:
+        raise TypeError("Missing pure virtual overrides for " + ", ".join(sorted(missing)) + ".")
 
 
 def uninstantiated(template: str, why: str) -> None:

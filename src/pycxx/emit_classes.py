@@ -372,6 +372,22 @@ class ClassEmitter(FunctionEmitter):
                 self.out.line("return")
             self.out.line("self._destruct()", info.decl.where)
 
+    def _abstract_names(self, info: ClassInfo) -> tuple[str, ...]:
+        """The pure virtual members this class still leaves for a derived class to write."""
+        pure: set[str] = set()
+        for klass in reversed(self._lineage(info)):
+            own = {func.name for func in klass.overloads.values() if func.special == "0"}
+            pure |= own
+            for name, funcs in klass.methods.items():
+                if any(func.special != "0" and func.body is not None for func in funcs):
+                    pure.discard(name)
+        return tuple(sorted(pure))
+
+    def _refuse_abstract(self, info: ClassInfo) -> None:
+        """Emit the runtime check that refuses instantiating an abstract class."""
+        if self._abstract_names(info):
+            self.out.line("require_concrete(self)", info.decl.where)
+
     def _constructors(self, info: ClassInfo) -> None:
         ctors = [f for f in info.methods.get(info.name, []) if f.kind == "constructor"]
         defined = [func for func in ctors if func.body is not None]
@@ -436,6 +452,7 @@ class ClassEmitter(FunctionEmitter):
         names = [param.name or f"arg{index}" for index, param in enumerate(func.params)]
 
         def prologue() -> None:
+            self._refuse_abstract(info)
             symbols = [self.lookup(name) for name in names]
             forwarded = [
                 symbol.py if symbol else name
@@ -457,8 +474,12 @@ class ClassEmitter(FunctionEmitter):
         class's other constructors there to call, which ROOT's ``TClass::New`` still needs."""
 
         def write(func: Function, py: str) -> None:
+            def prologue() -> None:
+                self._refuse_abstract(info)
+                self.initialise(info, func)
+
             def build() -> None:
-                self.function(func, py, method=True, prologue=lambda: self.initialise(info, func))
+                self.function(func, py, method=True, prologue=prologue)
 
             if func.template is None:
                 build()
@@ -476,6 +497,7 @@ class ClassEmitter(FunctionEmitter):
         self.out.blank()
         self.out.line(f"def __init__({', '.join(params)}):", info.decl.where)
         with self.out.indented(), self.scoped("function"):
+            self._refuse_abstract(info)
             self._base_inits(info, {})
             for var in fields:
                 value = self.field_value(var, None)
