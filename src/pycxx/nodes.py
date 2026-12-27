@@ -67,6 +67,7 @@ __all__ = [
     "EnumDecl",
     "Namespace",
     "Typedef",
+    "UsingDecl",
     "Unit",
     "Decl",
 ]
@@ -318,6 +319,14 @@ class VarDecl(Stmt):
     storage: frozenset[str] = field(default_factory=frozenset)
     #: A data member declared private or protected, which makes its class no plain old data.
     hidden: bool = False
+    #: The access label of a class member: ``public``, ``protected`` or ``private``.
+    access: str = "public"
+    #: A ``constexpr`` variable, which ROOT's reflection marks ``kIsConstexpr``.
+    constexpr: bool = False
+    #: The anonymous union whose storage this member shares, when it is one.
+    union_group: int | None = None
+    #: A member flattened out of an unnamed struct or union into its enclosing class.
+    anonymous: bool = False
 
 
 @dataclass(eq=False)
@@ -515,6 +524,10 @@ class ClassDecl(Stmt):
     #: {...}; }``: what qualifies its name in a file, where C++'s scope rules give the class
     #: the name a dictionary resolves the bare one to.
     namespace: tuple[str, ...] = ()
+    #: The access label of the class as a member of another class.
+    access: str = "public"
+    #: An unnamed struct or union member: its fields belong to the enclosing class.
+    anonymous: bool = False
 
 
 @dataclass(eq=False)
@@ -525,18 +538,31 @@ class EnumDecl(Stmt):
     declarators: list[VarDecl] = field(default_factory=list)
     #: The integer type written after ``:``, ``enum class E : char``, whose size the enum has.
     underlying: CType | None = None
+    #: The access label of the enumeration as a class member.
+    access: str = "public"
 
 
 @dataclass(eq=False)
 class Namespace(Stmt):
     name: str | None
     body: list[Stmt]
+    #: ``inline namespace``: its names are also the enclosing namespace's.
+    inline: bool = False
 
 
 @dataclass(eq=False)
 class Typedef(Stmt):
     name: str
     ctype: CType
+
+
+@dataclass(eq=False)
+class UsingDecl(Stmt):
+    """A ``using``-declaration, ``using Base::member;``, by its qualified name."""
+
+    parts: list[str]
+    #: The access label of the using-declaration as a class member.
+    access: str = "public"
 
 
 Decl = Stmt

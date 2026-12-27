@@ -108,6 +108,8 @@ class CType:
     pointer: int = 0
     reference: bool = False
     const: bool = False
+    #: A pointer that is itself ``const``, as in ``int *const p``.
+    const_pointer: bool = False
     dims: list[Any] = field(default_factory=list)
     #: A pointer to a function or a ``std::function``: something to call.
     callable: bool = False

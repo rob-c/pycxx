@@ -90,6 +90,9 @@ from .nodes import (
     Unit as Unit,
 )
 from .nodes import (
+    UsingDecl as UsingDecl,
+)
+from .nodes import (
     VarDecl as VarDecl,
 )
 
@@ -140,6 +143,8 @@ class ClassInfo:
     types: list[ClassDecl] = field(default_factory=list)
     #: The class template this class is an instance of, if it is one.
     origin: str | None = None
+    #: The ``using``-declarations written directly in the class body, in order.
+    uses: list[UsingDecl] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -492,11 +497,46 @@ class Program:
                 (info.statics if var.static else info.fields)[var.name] = var
         elif isinstance(member, EnumDecl):
             self._enum(member, info)
+        elif isinstance(member, UsingDecl):
+            info.uses.append(member)
+        elif isinstance(member, ClassDecl) and member.anonymous:
+            self._anonymous(info, member, member.access or "public")
         elif isinstance(member, ClassDecl) and _partial(member):
             self.templates.partial(member)
         elif isinstance(member, ClassDecl):
             if member.specialises is not None:
                 member = self.templates.explicit(member)
+            info.types.append(member)
+            self._class(member)
+
+    def _anonymous(self, info: ClassInfo, member: ClassDecl, access: str) -> None:
+        """An unnamed struct or union member: its fields belong to ``info`` with ``access``."""
+        group = member.where.line if member.kind == "union" else None
+        for inner in member.members:
+            self._anonymous_member(info, inner, access, group)
+
+    def _anonymous_member(
+        self, info: ClassInfo, member: Stmt, access: str, group: int | None
+    ) -> None:
+        if isinstance(member, DeclStmt):
+            for var in member.decls:
+                if access != "public":
+                    var.access = access
+                if group is not None:
+                    var.union_group = group
+                var.anonymous = True
+                (info.statics if var.static else info.fields)[var.name] = var
+        elif isinstance(member, EnumDecl):
+            if access != "public":
+                member.access = access
+            self._enum(member, info)
+        elif isinstance(member, UsingDecl):
+            if access != "public":
+                member.access = access
+            info.uses.append(member)
+        elif isinstance(member, ClassDecl) and member.anonymous:
+            self._anonymous(info, member, access)
+        elif isinstance(member, ClassDecl):
             info.types.append(member)
             self._class(member)
 

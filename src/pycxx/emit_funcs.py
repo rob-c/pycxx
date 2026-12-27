@@ -357,9 +357,27 @@ class FunctionEmitter(VariableEmitter):
         for param in params:
             symbol = self.lookup(param.name or "")
             if symbol is not None and _receives_a_list(param.ctype):
-                made = self.class_expr(param.ctype)
-                line = f"if isinstance({symbol.py}, list): {symbol.py} = {made}({symbol.py})"
-                self.out.line(line, param.where)
+                self._container_parameter(param, symbol.py)
+
+    def _container_parameter(self, param: Param, name: str) -> None:
+        """One lambda parameter taken as a standard container, with its own elements built."""
+        made = self.class_expr(param.ctype)
+        values = self._list_elements(param.ctype, name)
+        line = f"if isinstance({name}, list): {name} = {made}({values})"
+        self.out.line(line, param.where)
+
+    def _list_elements(self, ctype: CType, name: str) -> str:
+        """A list as the container's elements: a class of the program's built from each row."""
+        first = ctype.args[0] if len(ctype.args) == 1 else None
+        own = (
+            isinstance(first, CType)
+            and not is_container(first)
+            and self.own_class(first) is not None
+        )
+        if not own:
+            return name
+        made = self.class_expr(first)
+        return f"[{made}(*item) if isinstance(item, list) else item for item in {name}]"
 
     def _declare_scopes(self, context: Context, head: int, node: Any) -> None:
         if context.nonlocals:

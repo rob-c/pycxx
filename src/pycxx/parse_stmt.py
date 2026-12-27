@@ -90,6 +90,9 @@ from .nodes import (
     Typedef as Typedef,
 )
 from .nodes import (
+    UsingDecl as UsingDecl,
+)
+from .nodes import (
     VarDecl as VarDecl,
 )
 from .nodes import (
@@ -201,7 +204,8 @@ class StmtParser(ExprParser):
             where = self.where
             name, ctype = self.declarator(spec.ctype)
             decl = VarDecl(where, name, ctype, static=spec.static,
-                           storage=frozenset(spec.words & {"static", "thread_local", "extern"}))
+                           storage=frozenset(spec.words & {"static", "thread_local", "extern"}),
+                           constexpr=bool(spec.words & {"constexpr", "consteval"}))
             self.initializer(decl)
             self._note_constant(decl, spec)
             self.declare(name)
@@ -449,7 +453,7 @@ class StmtParser(ExprParser):
         finally:
             self.pop()
 
-    def _using(self, member: bool = False) -> Stmt:
+    def _using(self, member: bool = False, keep: bool | None = None) -> Stmt:
         where = self.take().where
         if self.accept("namespace"):
             self._used(True)
@@ -464,7 +468,9 @@ class StmtParser(ExprParser):
         if len(parts) > 1 and self.at_(";") and not member:
             self.using_names[parts[-1]] = self.unaliased(parts)
         self.skip_to(";")
-        return Empty(where)
+        if keep is None:
+            keep = member
+        return UsingDecl(where, parts) if keep else Empty(where)
 
     def _using_declared(self) -> list[str]:
         """``ns::Name`` of ``using ns::Name;``, read up to where it ends: a name a

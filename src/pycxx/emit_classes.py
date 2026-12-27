@@ -34,6 +34,7 @@ from .nodes import Name as Name
 from .nodes import Param as Param
 from .nodes import Return as Return
 from .nodes import Unary as Unary
+from .nodes import UsingDecl as UsingDecl
 from .nodes import VarDecl as VarDecl
 from .operators import DUNDERS as DUNDERS
 from .operators import conversion as conversion
@@ -222,6 +223,9 @@ class ClassEmitter(FunctionEmitter):
         self.out.line(f"_cxx_decl_ = {(where.file, where.line, info.decl.kind)!r}", where)
         self.out.line(f"_cxx_size_ = {size_of(CType(info.name), self.program)!r}", where)
         self.out.line(f"_cxx_methods_ = {_methods_layout(info, spellings)!r}", info.decl.where)
+        meta = _member_metadata(info, spellings, values, self.program)
+        if meta:
+            self.out.line(f"_cxx_member_meta_ = {meta!r}", info.decl.where)
         pure = tuple(sorted({func.name for func in info.overloads.values() if func.special == "0"}))
         if pure:
             self.out.line(f"_cxx_pure_ = {pure!r}", info.decl.where)
@@ -754,6 +758,128 @@ Layout = tuple[str, tuple[str, ...], tuple[tuple[str, str, str, tuple[int | None
 Method = tuple[str, str, tuple[str, ...], bool, bool, bool, bool, bool, str]
 
 
+#: One data member a class body declares, flattened through anonymous structs and unions:
+#: its name, type as ROOT's reflection spells it, trailing comment, array dimensions,
+#: whether it is a field, static or using-declaration, its access, and flags.
+MemberMeta = tuple[
+    str, str, str, tuple[int | None, ...], str, str, tuple[str, ...]
+]
+
+
+def _member_metadata(
+    info: ClassInfo, spellings: dict[str, str], values: dict[str, int], program: Program
+) -> tuple[MemberMeta, ...]:
+    """A class's data members in declaration order, with the access labels a TDataMember reads."""
+    enum_access = _enum_accesses(info)
+    found: list[MemberMeta] = []
+    for name, var in info.fields.items():
+        flags = _member_flags(var)
+        found.append((
+            name, _declared_type(var.ctype, spellings), var.comment,
+            _dimensions(var, values), "field", var.access, flags,
+        ))
+    for name, var in info.statics.items():
+        flags = _member_flags(var)
+        if var.constexpr:
+            flags = (*flags, "constexpr")
+        found.append((
+            name, _declared_type(var.ctype, spellings), var.comment,
+            _dimensions(var, values), "static", var.access, flags,
+        ))
+    for name in info.constants:
+        found.append((name, "", "", (), "enum", enum_access.get(name, "public"), ()))
+    for use in info.uses:
+        target = _using_target(info, use, program)
+        if target is not None:
+            name, var = target
+            flags = _member_flags(var)
+            if var.static:
+                flags = (*flags, "static")
+            found.append((
+                use.parts[-1], _declared_type(var.ctype, spellings), var.comment,
+                _dimensions(var, values), "using", use.access, flags,
+            ))
+    return tuple(found)
+
+
+def _using_target(
+    info: ClassInfo, use: UsingDecl, program: Program, seen: set[int] | None = None
+) -> tuple[str, VarDecl] | None:
+    """The data member a class's ``using Base::member`` pulls in, or none for a function.
+
+    A using-declaration naming a member another using-declaration brought in is resolved
+    through that declaration, as ``Rederived::publicStatic`` names ``Derived``'s use of
+    ``Base::publicStatic`` and ROOT reports the base's own member.
+    """
+    wanted = use.parts[-1]
+    owner = use.parts[-2] if len(use.parts) > 1 else ""
+    seen = set() if seen is None else seen
+    for current in _lineage_info(info, program, set()):
+        if owner and current.name != owner and current.name.rsplit("::", 1)[-1] != owner:
+            continue
+        var = current.fields.get(wanted) or current.statics.get(wanted)
+        if var is not None:
+            return wanted, var
+        found = _using_through(current, wanted, program, seen)
+        if found is not None:
+            return found
+    return None
+
+
+def _using_through(
+    info: ClassInfo, wanted: str, program: Program, seen: set[int]
+) -> tuple[str, VarDecl] | None:
+    """A member ``info`` pulls in by a using-declaration of its own: follow it to its owner."""
+    for inside in info.uses:
+        if inside.parts[-1] != wanted or id(inside) in seen:
+            continue
+        seen.add(id(inside))
+        found = _using_target(info, inside, program, seen)
+        if found is not None:
+            return found
+    return None
+
+
+def _lineage_info(info: ClassInfo, program: Program, seen: set[int]):
+    """A class and its bases' ClassInfo, breadth-first, once each."""
+    todo = [info]
+    while todo:
+        current = todo.pop(0)
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        for base in current.decl.bases:
+            found = program.classes.get(base.ctype.name)
+            if found is None:
+                found = program.classes.get(base.ctype.name.rsplit("::", 1)[-1])
+            if found is not None:
+                todo.append(found)
+
+
+def _member_flags(var: VarDecl) -> tuple[str, ...]:
+    """What the type alone says about a member: its constness and an anonymous union's grouping."""
+    flags: list[str] = []
+    if var.ctype.const:
+        flags.append("const")
+    if var.union_group is not None:
+        flags.append("union")
+    if var.anonymous:
+        flags.append("anonymous")
+    return tuple(flags)
+
+
+def _enum_accesses(info: ClassInfo) -> dict[str, str]:
+    """The access label of each enumerator declared directly in ``info``'s body."""
+    found: dict[str, str] = {}
+    for member in info.decl.members:
+        if isinstance(member, EnumDecl):
+            if not member.scoped:
+                for name, _ in member.items:
+                    found[name] = member.access
+    return found
+
+
 def _methods_layout(info: ClassInfo, spellings: dict[str, str]) -> tuple[Method, ...]:
     """A class's functions as a reflection dictionary describes them, so that the ``TMethod``
     made from one knows its signature - what a program searching the class by prototype and
@@ -894,5 +1020,6 @@ def _spelled(
     name = ctype.written or spellings.get(ctype.name, ctype.name)
     if program is not None:
         name = program.qualified_as(name, where)
-    return (f"{name}<{args}>" if ctype.args else name) + "*" * ctype.pointer
+    stars = "*" * ctype.pointer + ("const" if ctype.const_pointer else "")
+    return (f"{name}<{args}>" if ctype.args else name) + stars
 

@@ -292,8 +292,8 @@ def _measured(info: Any, program: Any) -> Layout | None:
     start = _start(info, program)
     if start is None:
         return None
-    fields = [_member_type(var.ctype) for var in info.fields.values()]
-    return _laid(fields, program, start[0], start[1])
+    placed = _field_offsets(info.fields, program, start[0], start[1])
+    return None if placed is None else placed[:2]
 
 
 def _start(info: Any, program: Any) -> Layout | None:
@@ -347,21 +347,48 @@ def member_offsets(info: Any, program: Any) -> dict[str, int] | None:
     placed = _placement(info, program)
     if placed is None:
         return None
-    offset = placed[0]
     for ctype, at in placed[2]:
         inherited = _base_members(ctype, program, at)
         if inherited is None:
             return None
         found.update(inherited)
-    for name, var in info.fields.items():
-        laid = layout(_member_type(var.ctype), program)
+    fields = _field_offsets(info.fields, program, placed[0], placed[1])
+    if fields is None:
+        return None
+    found.update(fields[2])
+    return found
+
+
+def _field_offsets(
+    members: dict[str, VarDecl], program: Any, offset: int, align: int
+) -> tuple[int, int, dict[str, int]] | None:
+    """The fields' end, strictest alignment and offsets; an anonymous union's take one place."""
+    found: dict[str, int] = {}
+    active: int | None = None
+    at = 0
+    for name, var in members.items():
+        group = var.union_group
+        if group is not None and group == active:
+            found[name] = at
+            continue
+        if group is not None:
+            laid = _union(
+                [_member_type(one.ctype) for one in members.values() if one.union_group == group],
+                program,
+            )
+            active = group
+        else:
+            laid = layout(_member_type(var.ctype), program)
+            active = None
         if laid is None:
             return None
         size, own = laid
         offset = _aligned(offset, own)
+        at = offset
         found[name] = offset
         offset += size
-    return found
+        align = max(align, own)
+    return offset, align, found
 
 
 def _base_members(ctype: CType, program: Any, at: int) -> dict[str, int] | None:

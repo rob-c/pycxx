@@ -73,6 +73,9 @@ from .nodes import (
     Unit as Unit,
 )
 from .nodes import (
+    UsingDecl as UsingDecl,
+)
+from .nodes import (
     VarDecl as VarDecl,
 )
 from .parse_stmt import StmtParser as StmtParser
@@ -114,7 +117,7 @@ def _enumerator_values(items: list[tuple[str, Expr | None]]) -> dict[str, int]:
     return found
 
 
-def _reached(member: Stmt, hidden: bool) -> None:
+def _reached(member: Stmt, hidden: bool, access: str = "public") -> None:
     """How the member just read is reached: ``public`` unless the access label above it hid it.
 
     A data member keeps its own (``VarDecl.hidden``, which lays its class out); a function's
@@ -122,6 +125,12 @@ def _reached(member: Stmt, hidden: bool) -> None:
     """
     if isinstance(member, Function):
         member.hidden = hidden
+    elif isinstance(member, DeclStmt):
+        for var in member.decls:
+            var.hidden = hidden
+            var.access = access
+    elif isinstance(member, (VarDecl, ClassDecl, EnumDecl, UsingDecl)):
+        member.access = access
 
 
 class Parser(StmtParser):
@@ -406,7 +415,7 @@ class Parser(StmtParser):
         ";": StmtParser._empty,
         "namespace": _namespace,
         "inline": lambda self: self._inline_namespace(),
-        "using": StmtParser._using,
+        "using": lambda self: self._top_using(),
         "typedef": StmtParser._typedef,
         "static_assert": StmtParser._static_assert,
         "template": _template,
@@ -420,8 +429,15 @@ class Parser(StmtParser):
     def _inline_namespace(self) -> Stmt:
         if self.peek(1).is_("namespace"):
             self.take()
-            return self._namespace()
+            found = self._namespace()
+            if isinstance(found, Namespace):
+                found.inline = True
+            return found
         return self.function_or_variable()
+
+    def _top_using(self) -> Stmt:
+        """A namespace-scope ``using``-declaration, kept for reflection of a namespace."""
+        return StmtParser._using(self, member=False, keep=True)
 
     # -- functions and variables ----------------------------------------------
 
@@ -467,7 +483,8 @@ class Parser(StmtParser):
         # nothing a translation does, wherever on the declaration it comes.
         self.attributes()
         first = VarDecl(where, name, ctype, static=spec.static,
-                        storage=frozenset(spec.words & {"static", "thread_local", "extern"}))
+                        storage=frozenset(spec.words & {"static", "thread_local", "extern"}),
+                        constexpr=bool(spec.words & {"constexpr", "consteval"}))
         self.initializer(first)
         self._note_constant(first, spec)
         if self.at_(":"):
@@ -716,9 +733,9 @@ class Parser(StmtParser):
             while self.accept("const", "volatile"):
                 pass
             decl.declarators = self.declarators(Specifiers(CType(name), set()))
-        elif unnamed:
-            # Its members are the scope's around it, which a Python class cannot give.
-            raise self.refuse(f"an unnamed {kind}, which has no name to make a Python class of")
+        # An unnamed struct or union member has no name to declare a type by, and its
+        # fields are the enclosing class's storage rather than a class of their own.
+        decl.anonymous = unnamed and not typedef and not decl.declarators
         self.expect(";")
         return decl
 
@@ -779,27 +796,33 @@ class Parser(StmtParser):
         self.push()
         members: list[Stmt] = []
         outer, self.hidden = self.hidden, hidden
+        outer_access, self.access = self.access, "private" if hidden else "public"
         try:
             while not self.accept("}"):
                 member = self.member()
                 if member is not None:
-                    _reached(member, self.hidden)
+                    _reached(member, self.hidden, self.access)
                     members.append(member)
         finally:
             self.class_members[name] = set(self.variables[-1])
             self.pop()
             self.classes.pop()
             self.hidden = outer
+            self.access = outer_access
         return members
 
     #: Whether the class body being read is in a private or protected part.
     hidden = False
+    #: The access label of the part of the class body being read.
+    access = "public"
 
     def member(self) -> Stmt | None:
         """One member of a class body, or ``None`` for an access label or a stray ``;``."""
         self.attributes()
         if self.at_(*ACCESS):
-            self.hidden = self.take().text != "public"
+            word = self.take().text
+            self.hidden = word != "public"
+            self.access = word if word in ("public", "private", "protected") else "public"
             self.accept("slots")
             self.expect(":")
             return None

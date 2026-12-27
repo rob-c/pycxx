@@ -369,8 +369,10 @@ class TypeParser(Cursor):
         while True:
             if self.accept("*"):
                 ctype = replace(ctype, pointer=ctype.pointer + 1)
-                while self.accept("const", "volatile", "__restrict", "restrict"):
-                    pass
+                qualifiers = {"const", "volatile", "__restrict", "restrict"}
+                while self.at_(*qualifiers):
+                    if self.take().text == "const":
+                        ctype = replace(ctype, const_pointer=True)
             elif self.at_("&", "&&"):
                 # An rvalue reference binds to a temporary: it is a reference for spelling and
                 # for choosing overloads, but never a name the caller's variable is written

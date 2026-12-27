@@ -1,0 +1,114 @@
+"""A class's members carry the access, kind and storage a reflection dictionary reads.
+
+ROOT's ``TDataMember::Property`` is answered from what the C++ declaration wrote, not only from
+its type: whether a member is public, protected or private, a field, a static or pulled in by a
+``using``-declaration, whether it lives in an anonymous union, and whether its pointer is const.
+An unnamed struct or union member has no class of its own in the translation; its fields are the
+enclosing class's storage, at the offsets the Itanium ABI gives them.
+"""
+
+from __future__ import annotations
+
+from pycxx import run_source, translate
+
+#: A class with a private anonymous struct and union, a private enumerator and const members.
+ANONYMOUS = r"""
+struct Outer {
+private:
+   struct { int inner; };
+   union { int a; float b; };
+   enum { kOne = 1 };
+   const int ci = 3;
+   static constexpr int sc = 4;
+public:
+   int pub;
+};
+"""
+
+#: A base and a chain of using-declarations that reaches the base's own member.
+USING = r"""
+struct Base {
+public:
+   static int publicStatic;
+   int publicVar;
+protected:
+   int protectedVar;
+};
+struct Derived : Base {
+public:
+   using Base::publicStatic;
+protected:
+   using Base::protectedVar;
+};
+struct Rederived : Derived {
+public:
+   using Derived::publicStatic;
+};
+"""
+
+
+def test_cxx_member_meta_carries_access_kind_and_const_flags() -> None:
+    source = r"""
+    struct PT {
+       int a[3];
+       const int ci = 1;
+       int *const cp = nullptr;
+       const int *pc = nullptr;
+       int &r = a[0];
+       static constexpr int sc = 4;
+       enum { kOne = 1 };
+    private:
+       int hidden;
+    };
+    """
+    text = translate(source, "t.C")
+    assert (
+        "_cxx_member_meta_ = (('a', 'int', '', (3,), 'field', 'public', ()), "
+        "('ci', 'const int', '', (), 'field', 'public', ('const',)), "
+        "('cp', 'int*const', '', (), 'field', 'public', ()), "
+        "('pc', 'const int*', '', (), 'field', 'public', ('const',)), "
+        "('r', 'int&', '', (), 'field', 'public', ()), "
+        "('hidden', 'int', '', (), 'field', 'private', ()), "
+        "('sc', 'const int', '', (), 'static', 'public', ('const', 'constexpr')), "
+        "('kOne', '', '', (), 'enum', 'public', ()))"
+    ) in text
+
+
+def test_an_unnamed_struct_and_union_are_laid_out_in_their_enclosing_class() -> None:
+    text = translate(ANONYMOUS, "t.C")
+    assert "_cxx_offsets_ = {'inner': 0, 'a': 4, 'b': 4, 'ci': 8, 'pub': 12}" in text
+    assert "_cxx_size_ = 16" in text
+    assert (
+        "_cxx_member_meta_ = (('inner', 'int', '', (), 'field', 'private', ('anonymous',)), "
+        "('a', 'int', '', (), 'field', 'private', ('union', 'anonymous')), "
+        "('b', 'float', '', (), 'field', 'private', ('union', 'anonymous')), "
+        "('ci', 'const int', '', (), 'field', 'private', ('const',)), "
+        "('pub', 'int', '', (), 'field', 'public', ()), "
+        "('sc', 'const int', '', (), 'static', 'private', ('const', 'constexpr')), "
+        "('kOne', '', '', (), 'enum', 'private', ()))"
+    ) in text
+
+
+def test_a_using_declaration_through_another_using_declaration_finds_the_base_member() -> None:
+    text = translate(USING, "t.C")
+    lines = [line for line in text.splitlines() if "_cxx_member_meta_" in line]
+    assert lines[-2:] == [
+        "    _cxx_member_meta_ = (('publicStatic', 'int', '', (), 'using', 'public', "
+        "('static',)), ('protectedVar', 'int', '', (), 'using', 'protected', ()))",
+        "    _cxx_member_meta_ = (('publicStatic', 'int', '', (), 'using', 'public', "
+        "('static',)),)",
+    ]
+
+
+def test_a_lambda_container_parameter_builds_rows_of_the_programs_class() -> None:
+    source = r"""
+    #include <vector>
+    struct Item { int x; int y; };
+    int t() {
+       auto f = [](std::vector<Item> v) { return v[0].x + v[1].y; };
+       return f({{1, 2}, {3, 4}});
+    }
+    """
+    text = translate(source, "t.C")
+    assert "[Item(*item) if isinstance(item, list) else item for item in v]" in text
+    assert run_source(source, "t.C") == 5
