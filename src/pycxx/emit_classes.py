@@ -13,6 +13,7 @@ destructor ``_destruct`` (which ``delete`` calls). ``ClassDef`` and
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 from collections.abc import Callable as Callable
 from typing import Any as Any
@@ -223,6 +224,15 @@ class ClassEmitter(FunctionEmitter):
         self.out.line(f"_cxx_decl_ = {(where.file, where.line, info.decl.kind)!r}", where)
         self.out.line(f"_cxx_size_ = {size_of(CType(info.name), self.program)!r}", where)
         self.out.line(f"_cxx_methods_ = {_methods_layout(info, spellings)!r}", info.decl.where)
+        method_meta = _methods_meta(info, spellings)
+        if method_meta:
+            self.out.line(f"_cxx_method_meta_ = {method_meta!r}", info.decl.where)
+        template = _class_template(info, spellings)
+        if template is not None:
+            self.out.line(f"_cxx_template_ = {template!r}", info.decl.where)
+        uses = tuple((tuple(use.parts), use.access) for use in info.uses)
+        if uses:
+            self.out.line(f"_cxx_uses_ = {uses!r}", info.decl.where)
         meta = _member_metadata(info, spellings, values, self.program)
         if meta:
             self.out.line(f"_cxx_member_meta_ = {meta!r}", info.decl.where)
@@ -765,6 +775,19 @@ MemberMeta = tuple[
     str, str, str, tuple[int | None, ...], str, str, tuple[str, ...]
 ]
 
+#: One function's reflection metadata beyond the ``_cxx_methods_`` row: its access, its
+#: ``= delete``/``= default``/``= 0`` spelling, parameter names and defaults, template parameter
+#: names/defaults/packs, whether it is variadic and whether it is ``constexpr``.
+MethodMeta = tuple[
+    str,
+    str | None,
+    tuple[str, ...],
+    tuple[str | None, ...],
+    tuple[tuple[str, str | None, bool], ...],
+    bool,
+    bool,
+]
+
 
 def _member_metadata(
     info: ClassInfo, spellings: dict[str, str], values: dict[str, int], program: Program
@@ -894,6 +917,76 @@ def _methods_layout(info: ClassInfo, spellings: dict[str, str]) -> tuple[Method,
             bool(func.virtual), func.template is not None, func.kind,
         ))
     return tuple(found)
+
+
+def _methods_meta(info: ClassInfo, spellings: dict[str, str]) -> tuple[MethodMeta, ...]:
+    """The reflection details of each method, in the same order as ``_cxx_methods_``."""
+    found: list[MethodMeta] = []
+    for func in info.overloads.values():
+        found.append((
+            func.access,
+            func.special,
+            tuple(param.name or "" for param in func.params),
+            tuple(_default_text(param.default, spellings) for param in func.params),
+            _template_parameters(func.template, func.defaults, func.template_packs, spellings),
+            bool(func.variadic),
+            bool(func.constant_evaluation),
+        ))
+    return tuple(found)
+
+
+def _template_parameters(
+    names: list[str] | None, defaults: list[Any], packs: list[bool], spellings: dict[str, str]
+) -> tuple[tuple[str, str | None, bool], ...]:
+    """Each template parameter's name, default text and whether it is a pack."""
+    if names is None:
+        return ()
+    found: list[tuple[str, str | None, bool]] = []
+    for index, name in enumerate(names):
+        default = defaults[index] if index < len(defaults) else None
+        pack = packs[index] if index < len(packs) else False
+        found.append((name, _default_text(default, spellings), bool(pack)))
+    return tuple(found)
+
+
+def _class_template(
+    info: ClassInfo, spellings: dict[str, str]
+) -> tuple[list[str], list[str | None], list[bool]] | None:
+    """A class template's parameter names, default texts and packs, or ``None``."""
+    names = info.decl.template
+    if names is None:
+        return None
+    defaults = info.decl.defaults
+    packs = info.decl.template_packs
+    rendered = [_default_text(defaults[i], spellings) if i < len(defaults) else None
+                for i in range(len(names))]  # fmt: skip
+    flags = [bool(packs[i]) if i < len(packs) else False for i in range(len(names))]
+    return list(names), rendered, flags
+
+
+def _default_text(value: Any, spellings: dict[str, str]) -> str | None:
+    """A default argument as C++ writes it, or ``None`` when there is none."""
+    if value is None:
+        return None
+    if isinstance(value, CType):
+        return _declared_type(value, spellings)
+    if isinstance(value, Literal):
+        if value.kind == "str":
+            return json.dumps(value.value)
+        if value.kind == "char":
+            return repr(chr(value.value)) if isinstance(value.value, int) else str(value.value)
+        if value.kind == "bool":
+            return "true" if value.value else "false"
+        if value.kind == "null":
+            return "nullptr"
+        return str(value.value)
+    if isinstance(value, Unary) and value.op == "-":
+        inner = _default_text(value.operand, spellings)
+        return None if inner is None else f"-{inner}"
+    if isinstance(value, Name):
+        return value.text
+    known = _constant(value)
+    return None if known is None else str(known)
 
 
 def _function_return(info: ClassInfo, func: Function, spellings: dict[str, str]) -> str:

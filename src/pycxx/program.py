@@ -222,6 +222,10 @@ def _merged(declared: Function, defined: Function) -> Function:
     defined.virtual = defined.virtual or declared.virtual
     defined.inlined = defined.inlined or declared.inlined
     defined.constant_evaluation |= declared.constant_evaluation
+    defined.access = declared.access
+    defined.hidden = declared.hidden
+    if not defined.template_packs:
+        defined.template_packs = list(declared.template_packs)
     return defined
 
 

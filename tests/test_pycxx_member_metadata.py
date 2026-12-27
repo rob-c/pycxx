@@ -119,3 +119,33 @@ def test_a_lambda_container_parameter_builds_rows_of_the_programs_class() -> Non
 def test_an_unnamed_struct_without_variables_at_file_scope_is_refused() -> None:
     with pytest.raises(Refusal, match="an unnamed struct, which has no name"):
         translate("struct { int a; };", "t.C")
+
+
+def test_cxx_method_meta_carries_access_defaults_variadic_and_template_parameters() -> None:
+    """A method's reflection record says what ``_cxx_methods_`` cannot: its access label, the
+    ``= delete`` spelling, parameter names and defaults, template parameters and packs."""
+    source = r"""
+    struct A {
+    protected:
+       void prot(int x = 42);
+    private:
+       int priv() { return 1; }
+    public:
+       A(const char *s = "abc");
+       A() = delete;
+       template <class X = int, class... Ts> int tm(float f = 1.5, ...);
+       using B::f;
+    };
+    template <class OUTER, class... Args> struct T { template <class X = OUTER> int Ya(); };
+    """
+    text = translate(source, "t.C")
+    assert (
+        "_cxx_method_meta_ = (('protected', None, ('x',), ('42',), (), False, False), "
+        "('private', None, (), (), (), False, False), "
+        "('public', None, ('s',), ('\"abc\"',), (), False, False), "
+        "('public', 'delete', (), (), (), False, False), "
+        "('public', None, ('f',), ('1.5',), (('X', 'int', False), ('Ts', None, True)), "
+        "True, False))"
+    ) in text
+    assert "_cxx_uses_ = ((('B', 'f'), 'public'),)" in text
+    assert "_cxx_template_ = (['OUTER', 'Args'], [None, None], [False, True])" in text

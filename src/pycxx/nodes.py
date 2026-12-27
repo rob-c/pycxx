@@ -473,6 +473,8 @@ class Function(Stmt):
     #: The *template* parameters, ``C`` of ``template <template <class T> class C>``: it stands for
     #: a class template and not a type, so ``C<double>`` is that template with ``double`` given.
     class_templates: list[str] = field(default_factory=list)
+    #: Whether each template parameter is a pack, ``class... Args`` of ``template <class... Args>``.
+    template_packs: list[bool] = field(default_factory=list)
     #: ``= 0``, ``= default``, ``= delete``: declared, and never to be given a body.
     special: str | None = None
     #: The template's value parameters, ``N`` of ``template <unsigned N>``, as parameters.
@@ -490,6 +492,8 @@ class Function(Stmt):
     friend_receiver: Param | None = None
     #: A member declared private or protected: how ``.Class`` reaches it.
     hidden: bool = False
+    #: The access label of a class member: ``public``, ``protected`` or ``private``.
+    access: str = "public"
     #: The namespaces the function is declared inside, as a class's are.
     namespace: tuple[str, ...] = ()
 
@@ -509,6 +513,8 @@ class ClassDecl(Stmt):
     template: list[str] | None = None
     #: The *template* parameters, ``C`` of ``template <template <class T> class C>``.
     class_templates: list[str] = field(default_factory=list)
+    #: Whether each template parameter is a pack, ``class... Args`` of ``template <class... Args>``.
+    template_packs: list[bool] = field(default_factory=list)
     #: Variables declared after the closing brace, ``struct P {...} p;``.
     declarators: list[VarDecl] = field(default_factory=list)
     #: The default of each template parameter, ``None`` where it has none.

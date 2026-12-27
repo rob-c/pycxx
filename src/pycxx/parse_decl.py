@@ -125,6 +125,7 @@ def _reached(member: Stmt, hidden: bool, access: str = "public") -> None:
     """
     if isinstance(member, Function):
         member.hidden = hidden
+        member.access = access
     elif isinstance(member, DeclStmt):
         for var in member.decls:
             var.hidden = hidden
@@ -258,24 +259,26 @@ class Parser(StmtParser):
         names = self.template_parameters()
         values, defaults = self.template_values, self.template_defaults
         class_templates = self.template_class_params
+        packs = self.template_packs
         if self.at_("using"):
             return self._alias_template(where, names)
         if self.at_("class", "struct", "union") and self._defines_type():
             decl = self.class_declaration()
             decl.template, decl.values, decl.defaults = names, values, defaults
             decl.class_templates = class_templates
+            decl.template_packs = packs
             return decl
         if self._declared_only() or self.at_("friend"):
             self.skip_to(";")
             return Empty(where)
         return self._body_with_values(
-            where, (names, values, defaults, class_templates), values
+            where, (names, values, defaults, class_templates, packs), values
         )
 
     def _body_with_values(
         self,
         where: Where,
-        template: tuple[list[str], list[Param], list[Any], list[str]],
+        template: tuple[list[str], list[Param], list[Any], list[str], list[bool]],
         values: list[Param],
     ) -> Stmt:
         """A function template's declaration read with each **value** parameter a value in it.
@@ -303,7 +306,7 @@ class Parser(StmtParser):
     def _template_rest(
         self,
         where: Where,
-        template: tuple[list[str], list[Param], list[Any], list[str]],
+        template: tuple[list[str], list[Param], list[Any], list[str], list[bool]],
         stmt: Stmt,
     ) -> Stmt:
         """A function template, or a class template's static member defined outside it."""
@@ -318,6 +321,7 @@ class Parser(StmtParser):
             stmt.values,
             stmt.defaults,
             stmt.class_templates,
+            stmt.template_packs,
         ) = template
         if not names:
             stmt.specialises = self.declared_args
@@ -342,6 +346,7 @@ class Parser(StmtParser):
         self.angle += 1
         self.template_defaults = []
         self.template_class_params = []
+        self.template_packs = []
         try:
             names = self.listed(self._template_parameter, ">")
             self.split_shift()
@@ -358,6 +363,7 @@ class Parser(StmtParser):
         if typename:
             name = self.identifier() if self.peek().kind == "id" else "_"
             self.types.add(name)
+            self.template_packs.append(pack)
             self.template_defaults.append(
                 None if pack else (self.type_id() if self.accept("=") else None)
             )
@@ -368,11 +374,13 @@ class Parser(StmtParser):
             pack = True
         if self.at_("=", ",", ">"):
             # ``std::enable_if_t<...> = 0``: unnamed, choosing overloads, and nothing to pass.
+            self.template_packs.append(pack)
             self.template_defaults.append(self.constant() if self.accept("=") else None)
             return "_"
         name, ctype = self.declarator(ctype)
         default = None if pack else (self.constant() if self.accept("=") else None)
         self.template_values.append(Param(where, name, ctype, default, pack=pack))
+        self.template_packs.append(pack)
         self.template_defaults.append(default)
         return name
 
@@ -396,10 +404,11 @@ class Parser(StmtParser):
             self.angle -= 1
         if not self.accept("typename", "class"):
             raise self.refuse("a template template parameter that names a value")
-        self.accept("...")
+        pack = self.accept("...")
         name = self.identifier() if self.peek().kind == "id" else "_"
         self.types.add(name)
         self.template_class_params.append(name)
+        self.template_packs.append(pack)
         self.template_defaults.append(self.type_id() if self.accept("=") else None)
         return name
 
