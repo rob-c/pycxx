@@ -3748,6 +3748,7 @@ class _Namespace:
     streampos = _streams.streampos
     streamsize = _streams.streamsize
     istreambuf_iterator = _streams.istreambuf_iterator
+    ostream_iterator = _streams.ostream_iterator
     #: ``std::regex``, ``std::regex_search`` and ``std::regex_replace``: Python's ``re``.
     regex = _stdlib.regex
     regex_search = staticmethod(_stdlib.regex_search)
@@ -3855,7 +3856,7 @@ INLINE_NAMESPACES = frozenset({"__cxx11", "__1"})
 #: The names of :mod:`.streams` ``std`` has, besides the two its class holds itself.
 STREAM_NAMES = frozenset({"ostream", "ostringstream", "clog", "flush", "fixed", "scientific",
                           "setw", "setprecision", "setfill", "left", "right", "boolalpha", "ios",
-                          "hex", "dec", "oct"})  # fmt: skip
+                          "hex", "dec", "oct", "ostream_iterator"})  # fmt: skip
 
 #: ``ROOT.std``.
 std = _Namespace()

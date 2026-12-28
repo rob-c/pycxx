@@ -55,6 +55,7 @@ __all__ = [
     "Manipulator",
     "stream_formatter",
     "pointer_text",
+    "ostream_iterator",
 ]
 
 #: ``std::ios_base::fmtflags``, the numbers libc++ gives the flags on the reference
@@ -770,6 +771,40 @@ class streambuf:
 #: ``std::streampos`` and ``std::streamsize``: a position and a count of characters.
 streampos = int
 streamsize = int
+
+
+class ostream_iterator:
+    """``std::ostream_iterator<T>``: each value assigned through it is written to a stream.
+
+    C++ assigns through an output iterator - ``*it = value`` or ``std::copy(..., it)`` - so
+    the object stores into slot zero by writing the value and then its delimiter. The
+    element type is taken from the template argument, though writing through ``<<`` already
+    follows the stream's own formatting.
+    """
+
+    #: The target type named by the template argument, kept for the class's own record.
+    _ctype: str = "double"
+
+    def __init__(self, stream: Any, delimiter: Any = "") -> None:
+        self._stream = stream
+        self._delimiter = str(delimiter)
+
+    @classmethod
+    def __class_getitem__(cls, kind: Any) -> type[ostream_iterator]:
+        return type(cls.__name__, (cls,), {"_ctype": str(kind)})
+
+    def __setitem__(self, index: Any, value: Any) -> None:
+        self._stream << value
+        if self._delimiter:
+            self._stream << self._delimiter
+
+    def __deref__(self) -> ostream_iterator:
+        """``*it``: the iterator itself, which the assignment writes through."""
+        return self
+
+    def __iadd__(self, step: Any = 1) -> ostream_iterator:
+        """``++it``: an output iterator does not advance."""
+        return self
 
 
 class istreambuf_iterator:
