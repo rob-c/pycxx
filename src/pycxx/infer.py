@@ -447,6 +447,12 @@ class Inference(EmitterBase):
         own = self._free_result(node.op, [left, right])
         if own is not None:
             return own
+        if (
+            left is not None
+            and right is not None
+            and (left.name, node.op) in active().right_result_operators
+        ):
+            return right
         if node.op in ("&&", "||") and is_predicate(left):
             return left
         vector = _vector_result(node.op, left, right)

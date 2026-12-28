@@ -220,6 +220,9 @@ class Dialect:
     #: What the library's classes give back by value, by class and method; ``T`` there is the
     #: class's first template argument, as ``T*`` is of a ``Tensor<float>`` a ``float*``.
     method_returns: Mapping[tuple[str, str], str] = field(default_factory=dict)
+    #: Binary operators of the library's classes whose result is the right operand's own type:
+    #: a rotation multiplied by a vector is a vector of that vector's class.
+    right_result_operators: frozenset[tuple[str, str]] = frozenset()
     #: The types of the library's classes' data members, by class and member.
     data_members: Mapping[tuple[str, str], str] = field(default_factory=dict)
     #: The library's methods whose whole number may be an address, as that of one that runs a
