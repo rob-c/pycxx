@@ -224,6 +224,13 @@ def copied(buffer: Any, source: Any, count: Any, offset: Any = 0) -> Any:
         kept = str(buffer)
         text = data.decode("latin-1", "replace")
         return kept[: int(offset)] + text + kept[int(offset) + len(data):]
+    if buffer.dtype.itemsize > 1:
+        # A copy of bytes into a numeric array writes whole elements' worth of memory, not
+        # one element per byte, as ``memcpy`` does.
+        raw = memoryview(buffer).cast("B")
+        start = int(offset) * buffer.dtype.itemsize
+        raw[start: start + len(data)] = data
+        return buffer
     data = data[: len(buffer) - int(offset)]
     buffer[int(offset): int(offset) + len(data)] = np.frombuffer(
         data, dtype=np.uint8).astype(buffer.dtype)

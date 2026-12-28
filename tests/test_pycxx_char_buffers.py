@@ -458,6 +458,17 @@ def test_a_memcpy_into_a_librarys_array_writes_its_items() -> None:
     assert list(held) == [110, 116, 112, 108]
 
 
+def test_a_memcpy_into_a_numeric_array_writes_whole_elements() -> None:
+    """A typed array's elements are wider than a byte, so the copied bytes fill whole
+    elements instead of being spread one element per byte."""
+    from pycxx.std.buffers import copied
+
+    held = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float64)
+    source = np.array([9.0, 10.0], dtype=np.float64)
+    assert copied(held, source, source.nbytes, 1) is held
+    assert held.tolist() == [1.0, 9.0, 10.0, 4.0]
+
+
 def test_an_array_of_bytes_is_the_memory_a_page_sink_fills() -> None:
     """``new std::byte[n]`` is memory and not a list of objects: ``std::byte`` is an
     enumeration of ``unsigned char``, so its array is that many bytes."""
